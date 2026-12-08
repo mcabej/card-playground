@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isAiRequestId, isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newAiRequestId, newRoomId, parseClientMessage } from './protocol.ts'
+import { MAX_AI_RESULT_MESSAGE, parseAiResult } from './protocol.ts'
 import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, NOTE_MAX, TRACKER_LIMITS } from './game.ts'
 
 import { createGame } from './game.ts'
@@ -522,5 +523,43 @@ describe('saved scenario messages', () => {
       expect(parse({ type: 'renameSavedScenario', id: bad, name: 'X' })).toBeNull()
     }
     expect(parse({ type: 'renameSavedScenario', id })).toBeNull()
+  })
+})
+
+describe('parseAiResult', () => {
+  const good = { type: 'aiResult', id: 'request-1', ok: true, reason: 'ok', message: 'Done.', changes: 2 }
+
+  it('takes a well-formed result, without its type', () => {
+    expect(parseAiResult(good)).toEqual({ id: 'request-1', ok: true, reason: 'ok', message: 'Done.', changes: 2 })
+    expect(parseAiResult({ ...good, ok: false, reason: 'busy', changes: 0 })).toMatchObject({ ok: false, reason: 'busy' })
+  })
+
+  it('rejects a malformed one, so it neither crashes the panel nor settles a request', () => {
+    for (const bad of [
+      null,
+      'aiResult',
+      { ...good, type: 'ai' },
+      { ...good, id: undefined },
+      { ...good, id: 'short' },
+      { ...good, ok: 'yes' },
+      { ...good, reason: 'exploded' },
+      { ...good, reason: 'toString' },
+      // ok and reason must agree: only `ok` is a success.
+      { ...good, ok: false },
+      { ...good, ok: true, reason: 'failed' },
+      { ...good, message: {} },
+      { ...good, message: undefined },
+      { ...good, changes: -1 },
+      { ...good, changes: 1.5 },
+      { ...good, changes: '2' },
+    ]) {
+      expect(parseAiResult(bad)).toBeNull()
+    }
+  })
+
+  it('shortens a very long message', () => {
+    const result = parseAiResult({ ...good, message: 'x'.repeat(MAX_AI_RESULT_MESSAGE * 3) })
+    expect(result?.message.length).toBe(MAX_AI_RESULT_MESSAGE)
+    expect(result?.message.endsWith('…')).toBe(true)
   })
 })

@@ -171,8 +171,10 @@ button {
 /* With the panel beside it, a row of 5 or 6 slots is wider than the field: its cards shrink until it
    fits, rather than spill over the side column. The field takes the table's size under another name,
    since a variable can't be worked out from itself. The width left is the screen less the panel, the
-   side column, and the field's and row's padding and borders (34px); the slots have 8px gaps. */
-@media (min-width: 861px) {
+   side column, and the field's and row's padding and borders (34px); the slots have 8px gaps.
+   The panel sits beside the board only from 980px wide: 6 slots then get (980 - 320 - 250 - 34 - 40) / 6
+   = 56px, the smallest card that still reads. Narrower, it goes under the board (see below). */
+@media (min-width: 980px) {
   .board.has-ai .battle {
     --table-card-h: var(--card-h);
   }
@@ -423,25 +425,15 @@ button {
   font-size: 13px;
 }
 
-/* Narrow screens (an iPad upright): a sheet over the bottom part of the screen, under the board rows. */
-@media (max-width: 860px) {
+/* Narrower than 980px (an iPad upright, a small window): a sheet over the bottom part of the screen,
+   under the board rows. Beside the board, cards in a row of 6 would be too small to read. */
+@media (max-width: 979px) {
   .board.has-ai {
     --ai-h: 38dvh;
     /* Smaller cards, so the four rows and the team still fit above the panel. */
     --card-h: clamp(60px, calc((100dvh - var(--ai-h) - 290px) / 4.7), 140px);
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) auto;
-  }
-
-  /* Whatever doesn't fit (the side areas) scrolls, rather than spilling under the panel. The side
-     column keeps its full height under the board, as on the draft screen, so it can't shrink to nothing. */
-  .board.has-ai .battle {
-    grid-template-rows: max-content max-content;
-    overflow-y: auto;
-  }
-
-  .board.has-ai .side {
-    overflow: visible;
   }
 
   .ai-panel .ai-input {
@@ -474,6 +466,20 @@ button {
   /* Only a note to read (practice, or not set up): no need to take the space. */
   .ai-panel:not(:has(.ai-compose)) {
     height: auto;
+  }
+}
+
+/* Where the battle is one column, whatever doesn't fit (the side areas) scrolls, rather than spilling
+   under the panel. The side column keeps its full height under the board, as on the draft screen, so
+   it can't shrink to nothing. */
+@media (max-width: 860px) {
+  .board.has-ai .battle {
+    grid-template-rows: max-content max-content;
+    overflow-y: auto;
+  }
+
+  .board.has-ai .side {
+    overflow: visible;
   }
 }
 
@@ -1852,7 +1858,10 @@ button {
     --card-sm-h: calc(var(--card-h) * 0.7);
     --card-sm-w: calc(var(--card-sm-h) * 0.72);
   }
+}
 
+/* Wherever the AI panel goes under the board (see the AI helper panel). */
+@media (max-width: 979px) {
   .board.has-ai:has(.table-strip) {
     --card-h: clamp(60px, calc((100dvh - var(--ai-h) - 290px - 49px) / 4.7), 140px);
     --card-w: calc(var(--card-h) * 0.72);

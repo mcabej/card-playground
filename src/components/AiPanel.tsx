@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { GameState, Seat } from '../../shared/game.ts'
-import { MAX_AI_PASSCODE, MAX_AI_TEXT, newAiRequestId, type AiEntry, type AiReason } from '../../shared/protocol.ts'
+import { MAX_AI_PASSCODE, MAX_AI_TEXT, newAiRequestId } from '../../shared/protocol.ts'
+import { entryOf, outcomeOf, undoTakesBack } from '../game/aiOutcome.ts'
 import { forgetPasscode, readPasscode, savePasscode } from '../game/aiPasscode.ts'
-import type { AiChat, AiResult } from '../game/useLocalGame.ts'
+import type { AiChat } from '../game/useLocalGame.ts'
 
 interface Props {
   /** Null in a practice game: there is no room to run the helper. */
@@ -27,16 +28,6 @@ interface Pending {
   newPasscode: string | null
 }
 
-/** How a request ended: from its result, or from its reply in the chat when the result was lost (a reconnect). */
-interface Outcome {
-  ok: boolean
-  reason: AiReason
-  message: string
-  changed: boolean
-  /** Its reply is in the chat, so the chat already says what went wrong. */
-  inChat: boolean
-}
-
 type Notice = { kind: 'error' | 'info'; text: string }
 
 const EXAMPLES = [
@@ -58,19 +49,6 @@ const COUNT_FROM = MAX_AI_TEXT - 100
 /** How close to the bottom (in px) still counts as reading the newest entry. */
 const NEAR_BOTTOM = 48
 
-/** This seat's entry for the request, by id. The seat too, since the other player could copy an id they saw. */
-const isEntryOf = (pending: Pending, seat: Seat, from: AiEntry['from']) => (entry: AiEntry) =>
-  entry.from === from && entry.seat === seat && entry.requestId === pending.id
-
-function outcomeOf(pending: Pending, seat: Seat, transcript: AiEntry[], result: AiResult | null): Outcome | null {
-  const reply = transcript.find(isEntryOf(pending, seat, 'ai'))
-  if (result?.id === pending.id) {
-    return { ok: result.ok, reason: result.reason, message: result.message, changed: result.changes > 0, inChat: reply !== undefined }
-  }
-  if (!reply) return null
-  return { ok: !reply.error, reason: reply.error ? 'failed' : 'ok', message: reply.text, changed: reply.changed === true, inChat: true }
-}
-
 /**
  * The AI helper chat, beside the table rather than over it, so players watch the table change as
  * they ask. Shared by both players; the passcode is asked for once and remembered in this browser.
@@ -85,8 +63,8 @@ export function AiPanel({ ai, state, seat, canUndo, open, onClose }: Props) {
   const [pending, setPending] = useState<Pending | null>(null)
   // The id of a pending request that has taken long enough to say so.
   const [slowId, setSlowId] = useState<string | null>(null)
-  // The newest log entry of this player's last request that changed the table, while Undo would take it back.
-  const [undoMark, setUndoMark] = useState<number | null>(null)
+  // The id of this browser's last request that changed the table. The hint shows only while Undo would still take it back.
+  const [undoRequest, setUndoRequest] = useState<string | null>(null)
   // A keyboard with a mouse sends on Enter. A touch keyboard's Enter adds a line, and Send sends.
   const [sendsOnEnter] = useState(() => window.matchMedia?.('(hover: hover) and (pointer: fine)').matches ?? false)
   const panel = useRef<HTMLElement>(null)
@@ -104,7 +82,6 @@ export function AiPanel({ ai, state, seat, canUndo, open, onClose }: Props) {
   const thinking = ai?.thinking ?? null
   const connected = ai?.connected ?? false
   const nameOf = (who: Seat) => (who === seat ? 'You' : state.players[who].name)
-  const myLastLogId = state.log.findLast((entry) => entry.seat === seat)?.id ?? 0
 
   // The room took a request, so its passcode was right: remember it and stop asking.
   function rememberPasscode(code: string) {
@@ -114,8 +91,8 @@ export function AiPanel({ ai, state, seat, canUndo, open, onClose }: Props) {
   }
 
   // Only this request's own question, result or reply counts: never another tab's, or an older request's.
-  const tookIt = pending !== null && (pending.accepted || transcript.some(isEntryOf(pending, seat, 'player')))
-  const outcome = pending ? outcomeOf(pending, seat, transcript, ai?.lastResult ?? null) : null
+  const tookIt = pending !== null && (pending.accepted || entryOf(transcript, seat, pending.id, 'player') !== undefined)
+  const outcome = pending ? outcomeOf(pending.id, seat, transcript, ai?.lastResult ?? null) : null
   if (pending && outcome) {
     setPending(null)
     if (pending.newPasscode && (tookIt || outcome.ok)) rememberPasscode(pending.newPasscode)
@@ -123,7 +100,7 @@ export function AiPanel({ ai, state, seat, canUndo, open, onClose }: Props) {
       setNotice(null)
       // Once taken, the box was cleared and anything in it now was typed since: it stays.
       if (!pending.accepted) setDraft('')
-      if (outcome.changed) setUndoMark(myLastLogId)
+      if (outcome.changed) setUndoRequest(pending.id)
     } else {
       // Refused or failed: the request goes back in the box to try again, unless something new is there.
       setDraft((draft) => draft || pending.text)
@@ -190,7 +167,7 @@ export function AiPanel({ ai, state, seat, canUndo, open, onClose }: Props) {
 
   // Newest at the bottom, followed as entries arrive while the reader is there; someone reading older ones is left alone.
   const lastEntryId = transcript.at(-1)?.id
-  const showUndoHint = undoMark !== null && canUndo && myLastLogId === undoMark
+  const showUndoHint = undoTakesBack(undoRequest, seat, transcript, state.log, canUndo)
   const toBottom = () => {
     if (list.current) list.current.scrollTop = list.current.scrollHeight
   }
@@ -262,7 +239,7 @@ export function AiPanel({ ai, state, seat, canUndo, open, onClose }: Props) {
       return
     }
     setNotice(null)
-    setUndoMark(null)
+    setUndoRequest(null)
     following.current = true
     setPending({ id, text, sentAt: Date.now(), accepted: false, newPasscode: askingPasscode ? code : null })
   }

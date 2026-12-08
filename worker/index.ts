@@ -29,6 +29,7 @@ import {
 } from '../shared/savedScenarios.ts'
 import { parseScenario, scenarioFromState } from '../shared/scenario.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
+import { checkRequest, lastLogOf, socketsOnSeat } from './aiRequests.ts'
 import { addEntry, loadTranscript } from './transcript.ts'
 
 const ROOM_SOCKET = /^\/api\/rooms\/([^/]+)\/ws$/
@@ -113,6 +114,8 @@ export class GameRoom extends DurableObject<Env> {
    * instance restarts, the request is gone and the room must not stay "thinking".
    */
   private aiSeat: Seat | null = null
+  /** The id of the request running now, so a resend of it neither runs it again nor ends it. In memory, like aiSeat. */
+  private aiRequestId: string | null = null
   /** Seats whose passcode is being checked. Only one check per seat at a time, so a burst can't race the lock. */
   private checking = new Set<Seat>()
   /**
@@ -337,19 +340,25 @@ export class GameRoom extends DurableObject<Env> {
    * the game as it is then, all at once, as one undo step for the player who asked.
    */
   private async askAi(ws: WebSocket, seat: Seat, id: string, text: string, passcode: string) {
-    // To every socket of this seat, not just the one that asked: after a reconnect the asker is on a
-    // new one. The id tells the asking tab its own answer apart from another tab's.
-    const answer = (reason: AiReason, message: string, changes = 0) => {
+    const seatOf = (socket: WebSocket) => (socket.deserializeAttachment() as SocketInfo).seat
+    // A request refused before it ran: only the socket that sent it hears, and only while it is
+    // still on the seat. No other tab does, so a resent id can't make the tab that is waiting for
+    // that request stop waiting.
+    const toAsker = (result: ServerMessage) => {
+      if (seatOf(ws) === seat) this.send(ws, result)
+    }
+    const refuse = (reason: AiReason, message: string) => toAsker({ type: 'aiResult', id, ok: false, reason, message, changes: 0 })
+    // A request that ran: every socket on the seat now, not just the one that asked, since after a
+    // reconnect the asker is on a new one. Not a socket that has moved to the other seat.
+    const answer = (reason: AiReason, message: string, changes: number) => {
       const result: ServerMessage = { type: 'aiResult', id, ok: reason === 'ok', reason, message, changes }
-      for (const socket of this.ctx.getWebSockets()) {
-        if (socket === ws || (socket.deserializeAttachment() as SocketInfo).seat === seat) this.send(socket, result)
-      }
+      for (const socket of socketsOnSeat(this.ctx.getWebSockets(), seatOf, seat)) this.send(socket, result)
     }
     const locked = () => this.aiGuard.lockedUntil[seat] > Date.now()
-    if (!aiConfigured(this.env)) return answer('notSetUp', 'The AI helper is not set up for this game.')
-    if (locked()) return answer('locked', 'Too many wrong passcodes. Try again in a few minutes.')
+    if (!aiConfigured(this.env)) return refuse('notSetUp', 'The AI helper is not set up for this game.')
+    if (locked()) return refuse('locked', 'Too many wrong passcodes. Try again in a few minutes.')
     // One check per seat at a time, so a burst of guesses can't all start before the lock is set.
-    if (this.checking.has(seat)) return answer('checking', 'Still checking your last passcode. Wait a moment.')
+    if (this.checking.has(seat)) return refuse('checking', 'Still checking your last passcode. Wait a moment.')
     this.checking.add(seat)
     let matches: boolean
     try {
@@ -359,7 +368,7 @@ export class GameRoom extends DurableObject<Env> {
     }
     // From here on nothing waits until the request is marked as running, so two can't both start.
     // The lock may have been set while the check waited, so look again.
-    if (locked()) return answer('locked', 'Too many wrong passcodes. Try again in a few minutes.')
+    if (locked()) return refuse('locked', 'Too many wrong passcodes. Try again in a few minutes.')
     const now = Date.now()
     const { fails, lockedUntil } = this.aiGuard
     if (!matches) {
@@ -371,11 +380,16 @@ export class GameRoom extends DurableObject<Env> {
         lockedUntil: lock ? { ...lockedUntil, [seat]: now + PASSCODE_LOCK_MS } : lockedUntil,
       }
       if (this.save(() => this.ctx.storage.kv.put('ai:guard', guard))) this.aiGuard = guard
-      return answer('wrongPasscode', 'Wrong passcode.')
+      return refuse('wrongPasscode', 'Wrong passcode.')
     }
-    if (this.aiSeat) return answer('busy', 'The AI is still working on a request. Wait for it to finish.')
+    // Only past the passcode does the id count, so a wrong passcode learns nothing about ids. An id
+    // runs once: the running one is left to end by itself, and a finished one gets its stored outcome.
+    const check = checkRequest(this.transcript, this.aiRequestId, seat, id)
+    if (check.kind === 'ignore') return
+    if (check.kind === 'resend') return toAsker(check.result)
+    if (this.aiSeat) return refuse('busy', 'The AI is still working on a request. Wait for it to finish.')
     const recent = this.aiGuard.recent.filter((at) => at > now - HOUR_MS)
-    if (recent.length >= MAX_AI_REQUESTS_PER_HOUR) return answer('hourlyLimit', 'This game has asked the AI a lot this hour. Try again later.')
+    if (recent.length >= MAX_AI_REQUESTS_PER_HOUR) return refuse('hourlyLimit', 'This game has asked the AI a lot this hour. Try again later.')
 
     const guard: AiGuard = { fails: { ...fails, [seat]: 0 }, lockedUntil: { ...lockedUntil, [seat]: 0 }, recent: [...recent, now] }
     const before = this.transcript
@@ -384,10 +398,11 @@ export class GameRoom extends DurableObject<Env> {
       this.ctx.storage.kv.put('ai:guard', guard)
       this.ctx.storage.kv.put('ai:transcript', asked)
     })
-    if (!saved) return answer('saveFailed', 'Something went wrong. Try again.')
+    if (!saved) return refuse('saveFailed', 'Something went wrong. Try again.')
     this.aiGuard = guard
     this.transcript = asked
     this.aiSeat = seat
+    this.aiRequestId = id
     this.broadcastAi()
 
     let reply: AiEntry['text'] = 'Something went wrong, so nothing was changed. Try again.'
@@ -415,7 +430,9 @@ export class GameRoom extends DurableObject<Env> {
             const { history, dropped } = pushHistory(this.history, { state: this.game, by: seat })
             const added = history.at(-1)!
             // The reply goes in the same transaction: changes never land next to an unanswered question.
-            const chat = addEntry(this.transcript, { seat, from: 'ai', text, requestId: id, changed: true })
+            // With the newest log line the changes wrote, so the browser can tell whether Undo still takes them back.
+            const lastLog = lastLogOf(next)
+            const chat = addEntry(this.transcript, { seat, from: 'ai', text, requestId: id, changed: true, ...(lastLog ? { lastLog } : {}) })
             const ok = this.save(() => {
               this.ctx.storage.kv.put('game', next)
               this.ctx.storage.kv.put(added.key, added.value)
@@ -439,6 +456,7 @@ export class GameRoom extends DurableObject<Env> {
     } finally {
       clearTimeout(timer)
       this.aiSeat = null
+      this.aiRequestId = null
       if (!answered) {
         const chat = addEntry(this.transcript, { seat, from: 'ai', text: reply, requestId: id, ...(failed ? { error: true as const } : {}) })
         if (this.save(() => this.ctx.storage.kv.put('ai:transcript', chat))) this.transcript = chat

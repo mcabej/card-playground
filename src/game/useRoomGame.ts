@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Action, GameState, Seat } from '../../shared/game.ts'
-import type { ClientMessage, ServerMessage } from '../../shared/protocol.ts'
+import { parseAiResult, type ClientMessage, type ServerMessage } from '../../shared/protocol.ts'
 import type { SavedScenarioInfo } from '../../shared/savedScenarios.ts'
 import type { Scenario } from '../../shared/scenario.ts'
 import type { SavedScenarios } from './savedScenarios.ts'
@@ -65,7 +65,9 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
           return
         }
         if (message.type === 'aiResult') {
-          setAiResult({ id: message.id, ok: message.ok, reason: message.reason, message: message.message, changes: message.changes })
+          // Checked, so a malformed result can neither crash the panel nor settle a request.
+          const result = parseAiResult(message)
+          if (result) setAiResult(result)
           return
         }
         setLatest(message)

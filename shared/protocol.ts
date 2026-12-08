@@ -95,6 +95,36 @@ export type AiReason =
   /** Taken, but the model call or storing its changes failed: nothing changed. */
   | 'failed'
 
+// Every reason, as a record, so adding one to AiReason without adding it here fails to compile.
+const AI_REASONS: Record<AiReason, true> = {
+  ok: true,
+  notSetUp: true,
+  locked: true,
+  checking: true,
+  wrongPasscode: true,
+  busy: true,
+  hourlyLimit: true,
+  saveFailed: true,
+  failed: true,
+}
+
+/** Longest result message a browser shows. The room's longest is a 2,000-letter reply. */
+export const MAX_AI_RESULT_MESSAGE = 2000
+
+/**
+ * Checks an AI result from the room before the browser acts on it. Null for anything malformed
+ * (an unknown reason, a message that is not text...), so it can neither crash the panel nor settle
+ * a request. A long message is cut short.
+ */
+export function parseAiResult(value: unknown): Omit<Extract<ServerMessage, { type: 'aiResult' }>, 'type'> | null {
+  if (!isObject(value) || value.type !== 'aiResult' || !isAiRequestId(value.id) || typeof value.message !== 'string') return null
+  const { ok, reason, changes } = value
+  if (typeof reason !== 'string' || !Object.hasOwn(AI_REASONS, reason) || ok !== (reason === 'ok')) return null
+  if (typeof changes !== 'number' || !Number.isInteger(changes) || changes < 0) return null
+  const message = value.message.length > MAX_AI_RESULT_MESSAGE ? `${value.message.slice(0, MAX_AI_RESULT_MESSAGE - 1)}…` : value.message
+  return { id: value.id, ok, reason: reason as AiReason, message, changes }
+}
+
 /** One line in the AI helper chat both players see. */
 export interface AiEntry {
   id: number
@@ -109,6 +139,11 @@ export interface AiEntry {
   requestId?: string
   /** Set on a reply whose request changed the table (one undo step for the player who asked). */
   changed?: true
+  /**
+   * On a reply that changed the table: the newest game log line the changes wrote. While it is still
+   * the game's newest line, Undo takes back this request. Missing in chats stored before.
+   */
+  lastLog?: { id: number; at: number }
 }
 
 export type ServerMessage =
