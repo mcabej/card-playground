@@ -33,7 +33,7 @@ interface ZoneProps {
 /** A loose area of the table (team, pool, defeated) that cards can be dropped into. */
 export function Zone({ id, state, label, size, empty, onSelect, onQuickAction, mouseHint, note, className = '' }: ZoneProps) {
   const seat = useSeat()
-  const { setNodeRef, isOver } = useDroppable({ id, disabled: !canUseZone(id, seat) })
+  const { setNodeRef, isOver } = useDroppable({ id, disabled: !canUseZone(state, id, seat) })
   const cards = state.zones[id]
   return (
     <section ref={setNodeRef} className={`zone zone-${size}${isOver ? ' is-over' : ''} ${className}`}>
@@ -98,7 +98,7 @@ function Slot({ zone, slot, state, dragFrom, onSelect }: SlotProps) {
   const fromRow = dragFrom !== null && isRowZone(dragFrom)
   // A character arriving from off the board also needs room under the board limit.
   const room = fromRow || !boardFull(state, zoneOwner(zone)!)
-  const accepts = canUseZone(zone, seat) && room && (!cardId || fromRow)
+  const accepts = canUseZone(state, zone, seat) && room && (!cardId || fromRow)
   const { setNodeRef, isOver } = useDroppable({ id: slotDropId(zone, slot), disabled: !accepts })
   return (
     <div ref={setNodeRef} className={`slot${isOver ? ' is-over' : ''}${cardId ? ' is-filled' : ''}`}>

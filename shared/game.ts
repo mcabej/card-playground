@@ -2,7 +2,8 @@
 //
 // Everything that happens on the table is an Action. `applyAction` takes the current
 // state and an action and returns the next state. It enforces no game rules: it only
-// moves cards and changes counters, like hands on a real table would.
+// moves cards and changes counters, like hands on a real table would. The few limits it does
+// keep (turns, the board limit, own side only) are table rules the players can switch off.
 
 export type Seat = 'p1' | 'p2'
 export const SEATS: readonly Seat[] = ['p1', 'p2']
@@ -128,8 +129,41 @@ export const reserveZone = (mode: DraftMode, seat: Seat): ZoneId => (usesPool(mo
 /** What players call that place: a pool, unless it is an "Own deck" game. */
 export const reserveName = (mode: DraftMode) => (mode === 'ownDecks' ? 'deck' : 'pool')
 
-/** Only "Take turns" has a pick order; in the other modes both players draft whenever they like. */
-export const hasTurns = (mode: DraftMode) => mode === 'sharedPool'
+/** Limits the table keeps, each of which the players can switch off to try a different game. */
+export type TableRule = 'turnOrder' | 'boardLimit' | 'ownSideOnly'
+export const TABLE_RULES: readonly TableRule[] = ['turnOrder', 'boardLimit', 'ownSideOnly']
+export type TableRules = Record<TableRule, boolean>
+
+/** Every rule on: the table as it has always played. */
+export const DEFAULT_RULES: TableRules = { turnOrder: true, boardLimit: true, ownSideOnly: true }
+
+export const TABLE_RULE_INFO: Record<TableRule, { name: string; description: string }> = {
+  turnOrder: {
+    name: 'Turn order',
+    description: 'In a "Take turns" draft, players pick one at a time. Off: either player takes from the pool whenever they like.',
+  },
+  boardLimit: {
+    name: 'Board limit',
+    description: 'Caps how many characters each player has on the board. Off: only the free slots limit it.',
+  },
+  ownSideOnly: {
+    name: 'Own side only',
+    description: "Players move cards and change energy only on their own side. Off: anyone can move any card they can see, to either side.",
+  },
+}
+
+/** How the log names each rule: "turned off the board limit". */
+const RULE_LOG_NAMES: Record<TableRule, string> = {
+  turnOrder: 'the turn order',
+  boardLimit: 'the board limit',
+  ownSideOnly: 'the own-side rule',
+}
+
+/** Whether this draft has a pick order: only "Take turns", and only while the turn order rule is on. */
+export const hasTurns = (state: GameState) => state.mode === 'sharedPool' && state.rules.turnOrder
+
+/** Whether `seat` may take a card from the shared pool or their choices right now. */
+export const canPick = (state: GameState, seat: Seat) => !hasTurns(state) || state.draftTurn === seat
 
 /** Each player is either drafting characters or playing on the board. */
 export type Screen = 'draft' | 'battle'
@@ -177,6 +211,8 @@ export interface GameState {
   /** Whose pick it is in a "Take turns" draft. Only that player can take a card from the pool. */
   draftTurn: Seat
   screenSync: ScreenSync
+  /** Which table rules are on. A new game or card set keeps them. */
+  rules: TableRules
   defs: Record<string, CharacterDef>
   cards: Record<string, CardInstance>
   zones: Record<ZoneId, string[]>
@@ -207,6 +243,7 @@ export type Action =
   /** Switch to the draft or the battle screen: both players, or just this one, depending on `screenSync`. */
   | { type: 'setScreen'; screen: Screen }
   | { type: 'setScreenSync'; sync: ScreenSync }
+  | { type: 'setRule'; rule: TableRule; on: boolean }
 
 export interface ActionContext {
   /** Who did it. */
@@ -224,6 +261,7 @@ export interface GameOptions {
   slotsPerRow?: number
   boardLimit?: number
   screenSync?: ScreenSync
+  rules?: TableRules
   names?: Record<Seat, { name: string }>
 }
 
@@ -236,6 +274,7 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     boardLimit,
     draftTurn: 'p1',
     screenSync,
+    rules: { ...(options.rules ?? DEFAULT_RULES) },
     defs: Object.fromEntries(defs.map((def) => [def.id, def])),
     cards: {},
     zones: Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>,
@@ -264,9 +303,12 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
  */
 export function upgradeGame(state: GameState): GameState {
   const old = state as Partial<GameState> & Pick<GameState, 'players'>
-  if (old.screenSync && SEATS.every((seat) => old.players[seat].screen)) return state
+  const hasRules = old.rules && TABLE_RULES.every((rule) => typeof old.rules![rule] === 'boolean')
+  if (old.screenSync && hasRules && SEATS.every((seat) => old.players[seat].screen)) return state
   const next = structuredClone(state)
   next.screenSync ??= 'together'
+  // Rooms saved before table rules played with every rule on.
+  next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
   return next
 }
@@ -287,7 +329,7 @@ export function applyAction(state: GameState, action: Action, ctx: ActionContext
  */
 function passPickFromFinishedDrafter(state: GameState) {
   const other = otherSeat(state.draftTurn)
-  if (hasTurns(state.mode) && draftDone(state, state.draftTurn) && !draftDone(state, other)) state.draftTurn = other
+  if (hasTurns(state) && draftDone(state, state.draftTurn) && !draftDone(state, other)) state.draftTurn = other
 }
 
 /**
@@ -298,6 +340,7 @@ const NOT_DRAFT_MOVES = new Set<Action['type']>([
   'newGame',
   'setScreen',
   'setScreenSync',
+  'setRule',
   'editCharacter',
   'addCharacter',
   'removeCharacter',
@@ -332,11 +375,16 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const from = findZone(state, action.cardId)
       const to = action.to
       if (!card || !from || !(to in state.zones)) return false
-      // Players only move cards on their own side (or out of the shared pool), and only onto their own side.
-      if (!canUseZone(from, ctx.seat) || !canUseZone(to, ctx.seat)) return false
+      // Your own side and the pool, or (own-side rule off) any card you can see, to either side.
+      if (!canTakeFrom(state, from, ctx.seat) || !canUseZone(state, to, ctx.seat)) return false
+      // A face-down card of your own may only go where you see it, so the log can name it to you.
+      if (isSecretFrom(from, ctx.seat) && isSecretFrom(to, ctx.seat)) return false
       // Taking a card out of the pool or your choices is a draft pick, and only allowed on your pick.
       const drafting = isDraftSource(from) && !isDraftSource(to)
-      if (drafting && hasTurns(state.mode) && state.draftTurn !== ctx.seat) return false
+      if (drafting && !canPick(state, ctx.seat)) return false
+      // The other player learns the card only if they could see it before or after the move.
+      const other = otherSeat(ctx.seat)
+      const unseen = isSecretFrom(from, other) && isSecretFrom(to, other)
 
       if (!isRowZone(to)) {
         if (from === to) return false
@@ -349,11 +397,12 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         }
         if (drafting) {
           finishDraft(state, ctx, card.id, from, to)
-        } else if (zoneKind(from) === 'team' && (to === 'pool' || zoneKind(to) === 'deck')) {
+        } else if (zoneKind(from) === 'team' && (to === 'pool' || to === zoneId(ctx.seat, 'deck'))) {
           const where = reserveLabel(state, to)
           log(state, ctx, `put ${cardName(state, card.id)} back in ${where}`, { publicText: `put a character back in ${where}` })
         } else {
-          log(state, ctx, `moved ${cardName(state, card.id)} to ${zoneLabel(state, to)}`)
+          const where = zoneLabel(state, to)
+          log(state, ctx, `moved ${cardName(state, card.id)} to ${where}`, unseen ? { publicText: `moved a character to ${where}` } : {})
         }
         return true
       }
@@ -379,8 +428,9 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         return true
       }
 
-      // A new arrival on the board (not a move between your own rows) must fit under the limit.
-      if (!isRowZone(from) && boardFull(state, zoneOwner(to)!)) return false
+      // A new arrival on a player's board (not a move between their own rows) must fit under the limit.
+      const arriving = !isRowZone(from) || zoneOwner(from) !== zoneOwner(to)
+      if (arriving && boardFull(state, zoneOwner(to)!)) return false
       if (from !== to) {
         removeFrom(state.zones[from], card.id)
         state.zones[to].push(card.id)
@@ -398,7 +448,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       // A card you can't see can't be edited: the log would name it.
       if (isSecretFrom(findZone(state, card.id)!, ctx.seat)) return false
       // Anyone can change HP (attacks hit the other side); energy belongs to the card's owner.
-      if (action.type === 'adjustEnergy' && !canMoveCard(state, card.id, ctx.seat)) return false
+      if (action.type === 'adjustEnergy' && !canChangeEnergy(state, card.id, ctx.seat)) return false
       const field = action.type === 'adjustHp' ? 'hp' : 'energy'
       const before = card[field]
       const after = Math.max(0, before + action.delta)
@@ -422,11 +472,11 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
 
     case 'randomPick': {
       const pool = state.zones.pool
-      if (pool.length === 0 || action.seat !== ctx.seat || state.draftTurn !== ctx.seat) return false
+      if (pool.length === 0 || action.seat !== ctx.seat || !canPick(state, ctx.seat)) return false
       const [cardId] = pool.splice(Math.floor(ctx.random() * pool.length), 1)
       state.zones[zoneId(action.seat, 'team')].push(cardId)
       log(state, ctx, `randomly picked ${cardName(state, cardId)}`, { publicText: 'randomly picked a character' })
-      state.draftTurn = otherSeat(action.seat)
+      if (hasTurns(state)) state.draftTurn = otherSeat(action.seat)
       return true
     }
 
@@ -463,7 +513,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const screenSync = SCREEN_SYNCS.find((sync) => sync === action.screenSync) ?? state.screenSync
       const fresh = createGame(
         Object.values(state.defs),
-        { mode: action.mode, slotsPerRow, boardLimit, screenSync, names: state.players },
+        { mode: action.mode, slotsPerRow, boardLimit, screenSync, rules: state.rules, names: state.players },
         ctx.random,
       )
       Object.assign(state, fresh, { log: state.log })
@@ -551,7 +601,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         taken[def.id] = def
         defs.push(def)
       }
-      const options = { mode: state.mode, slotsPerRow: state.slotsPerRow, boardLimit: state.boardLimit, screenSync: state.screenSync }
+      const { mode, slotsPerRow, boardLimit, screenSync, rules } = state
+      const options = { mode, slotsPerRow, boardLimit, screenSync, rules }
       const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
@@ -583,6 +634,22 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       } else {
         log(state, ctx, 'let each player switch screens on their own')
       }
+      return true
+    }
+
+    case 'setRule': {
+      const { rule, on } = action
+      if (!TABLE_RULES.includes(rule) || typeof on !== 'boolean' || state.rules[rule] === on) return false
+      state.rules[rule] = on
+      // Picks don't pass while the turn order is off, so when it comes back on the pick goes to
+      // whoever has fewer characters (a tie leaves it where it was), and never to a finished drafter.
+      if (rule === 'turnOrder' && on) {
+        const [mine, theirs] = [draftedCount(state, state.draftTurn), draftedCount(state, otherSeat(state.draftTurn))]
+        if (theirs < mine) state.draftTurn = otherSeat(state.draftTurn)
+        passPickFromFinishedDrafter(state)
+      }
+      const pick = rule === 'turnOrder' && hasTurns(state) ? `. It's ${state.players[state.draftTurn].name}'s pick` : ''
+      log(state, ctx, `turned ${on ? 'on' : 'off'} ${RULE_LOG_NAMES[rule]}${pick}`)
       return true
     }
   }
@@ -674,10 +741,10 @@ function finishDraft(state: GameState, ctx: ActionContext, cardId: string, from:
   const where =
     zoneKind(to) === 'team' ? '' : ` into ${zoneLabel(state, to)}${card.slot !== undefined ? ` slot ${card.slot + 1}` : ''}`
   const verb = from === 'pool' ? 'drafted' : 'kept'
-  // A pick that goes straight onto the board is face up; one that goes to the team stays secret.
-  const publicText = zoneKind(to) === 'team' ? `${verb} a character${rest}` : undefined
+  // A pick that goes straight onto the board is face up; one that goes where the other player can't see stays secret.
+  const publicText = isSecretFrom(to, otherSeat(ctx.seat)) ? `${verb} a character${rest}` : undefined
   log(state, ctx, `${verb} ${cardName(state, cardId)}${where}${rest}`, publicText ? { publicText } : {})
-  if (hasTurns(state.mode)) state.draftTurn = otherSeat(ctx.seat)
+  if (hasTurns(state)) state.draftTurn = otherSeat(ctx.seat)
 }
 
 /** "the pool", or "their pool" / "their deck" for a player's own one (the log already names who did it). */
@@ -712,17 +779,36 @@ export function viewFor(state: GameState, viewer: Seat): GameState {
   return view
 }
 
-/** The shared pool is open to everyone; every other zone belongs to one player. */
-export function canUseZone(zone: ZoneId, seat: Seat): boolean {
+/**
+ * Whether `seat` may drop cards into this zone. The shared pool is open to everyone and every other
+ * zone belongs to one player, unless the own-side rule is off.
+ */
+export function canUseZone(state: GameState, zone: ZoneId, seat: Seat): boolean {
   const owner = zoneOwner(zone)
-  return owner === null || owner === seat
+  return owner === null || owner === seat || !state.rules.ownSideOnly
 }
 
-/** Whether `seat` may pick up this card: it is on their own side, or in the pool on their pick. */
+/** Whether `seat` may take cards out of this zone: as `canUseZone`, but never the other side's face-down cards. */
+function canTakeFrom(state: GameState, zone: ZoneId, seat: Seat): boolean {
+  if (!canUseZone(state, zone, seat)) return false
+  return zoneOwner(zone) === seat || !isSecretFrom(zone, seat)
+}
+
+/**
+ * Whether `seat` may pick up this card: it is on their own side (or any card they can see, with the
+ * own-side rule off), and a pool card only on their pick.
+ */
 export function canMoveCard(state: GameState, cardId: string, seat: Seat): boolean {
   const zone = findZone(state, cardId)
-  if (zone === null || !canUseZone(zone, seat)) return false
-  return !isDraftSource(zone) || !hasTurns(state.mode) || state.draftTurn === seat
+  if (zone === null || !canTakeFrom(state, zone, seat)) return false
+  return !isDraftSource(zone) || canPick(state, seat)
+}
+
+/** Whether `seat` may change this card's energy: a card they can move, or any card they can see with the own-side rule off. */
+export function canChangeEnergy(state: GameState, cardId: string, seat: Seat): boolean {
+  const zone = findZone(state, cardId)
+  if (zone === null || isSecretFrom(zone, seat)) return false
+  return !state.rules.ownSideOnly || canMoveCard(state, cardId, seat)
 }
 
 export function findZone(state: GameState, cardId: string): ZoneId | null {
@@ -737,8 +823,9 @@ export function boardCount(state: GameState, seat: Seat): number {
   return state.zones[zoneId(seat, 'vanguard')].length + state.zones[zoneId(seat, 'rearguard')].length
 }
 
+/** Whether `seat` can't put another character on the board. Never, with the board limit rule off. */
 export function boardFull(state: GameState, seat: Seat): boolean {
-  return boardCount(state, seat) >= state.boardLimit
+  return state.rules.boardLimit && boardCount(state, seat) >= state.boardLimit
 }
 
 /** Characters `seat` has drafted so far and not lost: their team plus the board. */
@@ -746,7 +833,11 @@ export function draftedCount(state: GameState, seat: Seat): number {
   return boardCount(state, seat) + state.zones[zoneId(seat, 'team')].length
 }
 
-/** A player's draft is done once they have enough characters to fill the board, or nothing is left to take. */
+/**
+ * A player's draft is done once they have enough characters to fill the board, or nothing is left to take.
+ * With the board limit rule off the limit still sets the team size for the draft, so the draft ends
+ * as it always did; players who want more can go back to the draft and keep taking cards.
+ */
 export function draftDone(state: GameState, seat: Seat): boolean {
   const left = state.zones[reserveZone(state.mode, seat)].length + state.zones[zoneId(seat, 'offer')].length
   return draftedCount(state, seat) >= state.boardLimit || left === 0

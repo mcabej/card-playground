@@ -3,11 +3,15 @@ import {
   applyAction,
   boardCount,
   boardFull,
+  canChangeEnergy,
   canMoveCard,
+  canUseZone,
   cardInSlot,
+  cardName,
   createGame,
   draftDone,
   findZone,
+  hasTurns,
   MAX_CHARACTERS,
   mergeCharacterEdit,
   upgradeGame,
@@ -940,6 +944,233 @@ describe('loading a card set', () => {
     expect(applyAction(state, load([quill, { ...wren, name: '' }]), ctx())).toBe(state)
     expect(applyAction(state, load(Array(MAX_CHARACTERS + 1).fill(quill)), ctx())).toBe(state)
     expect(Object.keys(applyAction(state, load(Array(MAX_CHARACTERS).fill(quill)), ctx()).defs)).toHaveLength(MAX_CHARACTERS)
+  })
+})
+
+describe('table rules', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  const off = (state: GameState, rule: 'turnOrder' | 'boardLimit' | 'ownSideOnly') =>
+    applyAction(state, { type: 'setRule', rule, on: false }, ctx())
+
+  it('starts with every rule on, and keeps them through a new game or card set', () => {
+    let state = sharedGame()
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: true, ownSideOnly: true })
+    state = off(off(state, 'boardLimit'), 'ownSideOnly')
+    state = applyAction(state, { type: 'newGame', mode: 'ownDecks' }, ctx())
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false })
+    const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    state = applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx())
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false })
+  })
+
+  it('logs a switch in plain words and ignores a switch that changes nothing or an unknown rule', () => {
+    const state = off(sharedGame(), 'boardLimit')
+    expect(state.rules.boardLimit).toBe(false)
+    expect(state.log.at(-1)?.text).toBe('turned off the board limit')
+    expect(off(state, 'boardLimit')).toBe(state)
+    expect(applyAction(state, { type: 'setRule', rule: 'gravity', on: false } as unknown as Action, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'setRule', rule: 'boardLimit', on: 'yes' } as unknown as Action, ctx())).toBe(state)
+    expect(off(sharedGame(), 'ownSideOnly').log.at(-1)?.text).toBe('turned off the own-side rule')
+  })
+
+  describe('turn order off', () => {
+    it('lets either player take from the pool or pick at random at any time, without passing the pick', () => {
+      let state = off(sharedGame(), 'turnOrder')
+      expect(hasTurns(state)).toBe(false)
+      expect(canMoveCard(state, firstPoolCard(state), 'p2')).toBe(true)
+      state = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p2.team' }, asP2)
+      state = applyAction(state, { type: 'randomPick', seat: 'p2' }, asP2)
+      state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())
+      expect(state.zones['p2.team']).toHaveLength(2)
+      expect(state.zones['p1.team']).toHaveLength(1)
+      expect(state.draftTurn).toBe('p1')
+      // Still only for yourself.
+      expect(applyAction(state, { type: 'randomPick', seat: 'p1' }, asP2)).toBe(state)
+    })
+
+    it('gives the pick to whoever has fewer characters when it comes back on', () => {
+      let state = off(sharedGame(), 'turnOrder')
+      state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())
+      state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())
+      state = applyAction(state, { type: 'setRule', rule: 'turnOrder', on: true }, ctx())
+      expect(state.draftTurn).toBe('p2')
+      expect(state.log.at(-1)?.text).toBe("turned on the turn order. It's Player 2's pick")
+      expect(applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())).toBe(state)
+    })
+
+    it('leaves the pick where it was on a tie', () => {
+      let state = off(sharedGame(), 'turnOrder')
+      state = applyAction(state, { type: 'randomPick', seat: 'p2' }, asP2)
+      state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())
+      state = applyAction(state, { type: 'setRule', rule: 'turnOrder', on: true }, asP2)
+      expect(state.draftTurn).toBe('p1')
+    })
+
+    it('does not mention a pick outside a take-turns draft', () => {
+      const state = off(createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0), 'turnOrder')
+      const back = applyAction(state, { type: 'setRule', rule: 'turnOrder', on: true }, ctx())
+      expect(back.log.at(-1)?.text).toBe('turned on the turn order')
+    })
+  })
+
+  describe('board limit off', () => {
+    // Player 1 with 4 drafted characters and a board limit of 2.
+    const setup = () => {
+      let state = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool', boardLimit: 2, slotsPerRow: 3 }, () => 0)
+      state = off(state, 'turnOrder')
+      for (let i = 0; i < 4; i++) state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())
+      return state
+    }
+
+    it('lets a player fill their rows, limited only by free slots', () => {
+      let state = off(setup(), 'boardLimit')
+      const ids = state.zones['p1.team'].slice()
+      for (const cardId of ids.slice(0, 3)) state = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard' }, ctx())
+      expect(boardCount(state, 'p1')).toBe(3)
+      expect(boardFull(state, 'p1')).toBe(false)
+      // The row itself is full.
+      expect(applyAction(state, { type: 'move', cardId: ids[3], to: 'p1.vanguard' }, ctx())).toBe(state)
+      expect(boardCount(applyAction(state, { type: 'move', cardId: ids[3], to: 'p1.rearguard' }, ctx()), 'p1')).toBe(4)
+    })
+
+    it('still counts the draft as done at the limit', () => {
+      const state = off(setup(), 'boardLimit')
+      expect(draftDone(state, 'p1')).toBe(true)
+      expect(state.players.p1.screen).toBe('draft')
+    })
+
+    it('limits the board again when turned back on, without taking anyone off it', () => {
+      let state = off(setup(), 'boardLimit')
+      const ids = state.zones['p1.team'].slice()
+      for (const cardId of ids.slice(0, 3)) state = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard' }, ctx())
+      state = applyAction(state, { type: 'setRule', rule: 'boardLimit', on: true }, ctx())
+      expect(boardCount(state, 'p1')).toBe(3)
+      expect(applyAction(state, { type: 'move', cardId: ids[3], to: 'p1.rearguard' }, ctx())).toBe(state)
+    })
+  })
+
+  describe('own side only off', () => {
+    // Player 1 has Aldric in their Vanguard and Marla in their (secret) team.
+    const setup = () => {
+      let state = sharedGame()
+      const [onBoard, inTeam] = state.zones.pool
+      state = applyAction(state, { type: 'move', cardId: onBoard, to: 'p1.vanguard', slot: 0 }, ctx())
+      state = applyAction(state, { type: 'move', cardId: state.zones.pool[1], to: 'p2.team' }, asP2)
+      state = applyAction(state, { type: 'move', cardId: inTeam, to: 'p1.team' }, ctx())
+      return { state: off(state, 'ownSideOnly'), onBoard, inTeam }
+    }
+
+    it("lets a player move a card they can see anywhere on either side", () => {
+      const { state, onBoard } = setup()
+      expect(canMoveCard(state, onBoard, 'p2')).toBe(true)
+      expect(canUseZone(state, 'p1.rearguard', 'p2')).toBe(true)
+      for (const to of ['p1.rearguard', 'p1.defeated', 'p2.vanguard', 'p2.defeated', 'p2.team', 'p1.team', 'pool'] as const) {
+        const next = applyAction(state, { type: 'move', cardId: onBoard, to }, asP2)
+        expect(findZone(next, onBoard)).toBe(to)
+      }
+      const moved = applyAction(state, { type: 'move', cardId: onBoard, to: 'p2.vanguard', slot: 1 }, asP2)
+      expect(moved.log.at(-1)?.text).toBe("moved Aldric to Player 2's Vanguard slot 2")
+    })
+
+    it('lets a player put a pool card on the other side, on their pick', () => {
+      const { state } = setup()
+      expect(state.draftTurn).toBe('p2')
+      expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p2.team' }, ctx())).toBe(state)
+      const next = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.team' }, asP2)
+      expect(next.zones['p1.team']).toHaveLength(2)
+      expect(next.draftTurn).toBe('p1')
+    })
+
+    it("lets either player change the energy of any card they can see", () => {
+      const { state, onBoard, inTeam } = setup()
+      expect(canChangeEnergy(state, onBoard, 'p2')).toBe(true)
+      expect(applyAction(state, { type: 'adjustEnergy', cardId: onBoard, delta: 2 }, asP2).cards[onBoard].energy).toBe(2)
+      expect(canChangeEnergy(state, inTeam, 'p2')).toBe(false)
+      expect(applyAction(state, { type: 'adjustEnergy', cardId: inTeam, delta: 1 }, asP2)).toBe(state)
+    })
+
+    it("never lets a player touch a card hidden from them", () => {
+      const { state, inTeam } = setup()
+      expect(canMoveCard(state, inTeam, 'p2')).toBe(false)
+      for (const to of ['p1.defeated', 'p2.team', 'pool', 'p1.vanguard'] as const) {
+        expect(applyAction(state, { type: 'move', cardId: inTeam, to }, asP2)).toBe(state)
+      }
+      expect(applyAction(state, { type: 'adjustHp', cardId: inTeam, delta: -1 }, asP2)).toBe(state)
+      const decks = off(createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0), 'ownSideOnly')
+      const offered = applyAction(decks, { type: 'offer', seat: 'p1', count: 2 }, ctx())
+      for (const cardId of [offered.zones['p1.offer'][0], offered.zones['p1.deck'][0]]) {
+        expect(canMoveCard(offered, cardId, 'p2')).toBe(false)
+        expect(applyAction(offered, { type: 'move', cardId, to: 'p2.team' }, asP2)).toBe(offered)
+      }
+    })
+
+    it("still counts a card coming from the other player's row against the board limit", () => {
+      let state = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool', boardLimit: 1 }, () => 0)
+      state = off(off(state, 'ownSideOnly'), 'turnOrder')
+      const [a, b] = state.zones.pool
+      state = applyAction(state, { type: 'move', cardId: a, to: 'p1.vanguard' }, ctx())
+      state = applyAction(state, { type: 'move', cardId: b, to: 'p2.vanguard', slot: 0 }, asP2)
+      expect(applyAction(state, { type: 'move', cardId: a, to: 'p2.vanguard', slot: 1 }, asP2)).toBe(state)
+      // A swap keeps both counts the same.
+      const swapped = applyAction(state, { type: 'move', cardId: a, to: 'p2.vanguard', slot: 0 }, asP2)
+      expect(findZone(swapped, a)).toBe('p2.vanguard')
+      expect(findZone(swapped, b)).toBe('p1.vanguard')
+    })
+
+    it("keeps a card put into the other player's deck secret from them", () => {
+      const { state, inTeam } = setup()
+      const next = applyAction(state, { type: 'move', cardId: inTeam, to: 'p2.deck' }, ctx())
+      expect(findZone(next, inTeam)).toBe('p2.deck')
+      expect(viewFor(next, 'p1').log.at(-1)?.text).toBe("moved Marla to Player 2's Deck")
+      expect(viewFor(next, 'p2').log.at(-1)?.text).toBe("moved a character to Player 2's Deck")
+      expect(viewFor(next, 'p2').cards[inTeam].hidden).toBe(true)
+    })
+
+    it("names a secret card to the other player only once it is in their sight", () => {
+      const { state, inTeam } = setup()
+      const given = applyAction(state, { type: 'move', cardId: inTeam, to: 'p2.team' }, ctx())
+      expect(viewFor(given, 'p2').log.at(-1)?.text).toBe("moved Marla to Player 2's Team")
+      expect(viewFor(given, 'p1').cards[inTeam].hidden).toBe(true)
+      const defeated = applyAction(state, { type: 'move', cardId: inTeam, to: 'p1.defeated' }, ctx())
+      expect(viewFor(defeated, 'p2').log.at(-1)?.text).toBe("moved Marla to Player 1's Defeated")
+    })
+
+    it("does not let a player send a face-down card of their own where they can't see it", () => {
+      const decks = off(createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0), 'ownSideOnly')
+      const top = decks.zones['p1.deck'][0]
+      expect(applyAction(decks, { type: 'move', cardId: top, to: 'p2.team' }, ctx())).toBe(decks)
+      expect(applyAction(decks, { type: 'move', cardId: top, to: 'p2.deck' }, ctx())).toBe(decks)
+      const onBoard = applyAction(decks, { type: 'move', cardId: top, to: 'p2.vanguard' }, ctx())
+      expect(viewFor(onBoard, 'p2').log.at(-1)?.text).toBe(`moved ${cardName(decks, top)} to Player 2's Vanguard slot 1`)
+    })
+  })
+
+  describe('secrets with every rule on', () => {
+    it('does not name a card taken from your own deck into your team to the other player', () => {
+      const decks = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
+      const cardId = decks.zones['p1.deck'][0]
+      const next = applyAction(decks, { type: 'move', cardId, to: 'p1.team' }, ctx())
+      expect(viewFor(next, 'p1').log.at(-1)?.text).toBe(`moved ${cardName(decks, cardId)} to Player 1's Team`)
+      expect(viewFor(next, 'p2').log.at(-1)?.text).toBe("moved a character to Player 1's Team")
+    })
+
+    it('does not name a choice put back in your own pool to the other player', () => {
+      const decks = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
+      const offered = applyAction(decks, { type: 'offer', seat: 'p1', count: 2 }, ctx())
+      const next = applyAction(offered, { type: 'move', cardId: offered.zones['p1.offer'][0], to: 'p1.deck' }, ctx())
+      expect(viewFor(next, 'p2').log.at(-1)?.text).toBe('kept a character (1 went back to their pool)')
+    })
+  })
+
+  it('fills in the rules for a game saved before they existed', () => {
+    const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
+    delete old.rules
+    const state = upgradeGame(old as unknown as GameState)
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: true, ownSideOnly: true })
+    expect(state.screenSync).toBe('together')
+    const partly = structuredClone(sharedGame()) as unknown as { rules: Record<string, boolean> }
+    partly.rules = { boardLimit: false }
+    expect(upgradeGame(partly as unknown as GameState).rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: true })
   })
 })
 

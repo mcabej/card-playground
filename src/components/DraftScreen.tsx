@@ -180,7 +180,7 @@ function DraftStatus({ state, seat, opponent }: Omit<Props, 'game' | 'onSelect'>
       </p>
     )
   }
-  if (!hasTurns(state.mode)) return null
+  if (!hasTurns(state)) return null
   const myPick = state.draftTurn === seat
   return (
     <p className={`draft-turn${myPick ? ' is-mine' : ''}`}>{myPick ? 'Your pick' : `Waiting for ${them} to pick`}</p>

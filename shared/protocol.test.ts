@@ -37,6 +37,20 @@ describe('parseClientMessage', () => {
     })
   })
 
+  it('accepts a table rule switch, and nothing loose', () => {
+    expect(parse({ type: 'action', action: { type: 'setRule', rule: 'boardLimit', on: false, extra: 1 } })).toEqual({
+      type: 'action',
+      action: { type: 'setRule', rule: 'boardLimit', on: false },
+    })
+    expect(parse({ type: 'action', action: { type: 'setRule', rule: 'turnOrder', on: true } })).not.toBeNull()
+    expect(parse({ type: 'action', action: { type: 'setRule', rule: 'ownSideOnly', on: 'false' } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'setRule', rule: 'ownSideOnly', on: 0 } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'setRule', rule: 'ownSideOnly' } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'setRule', rule: 'gravity', on: false } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'setRule', rule: 'toString', on: false } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'setRule', on: false } })).toBeNull()
+  })
+
   it('accepts an edited character and tidies it', () => {
     const def = { name: ' Aldric ', role: 'Knight', hp: 14, trait: '', abilities: [{ name: 'Strike', cost: 0, text: 'Hit.', sneaky: 1 }] }
     expect(parse({ type: 'action', action: { type: 'editCharacter', defId: 'aldric', def: { ...def, id: 'other' } } })).toEqual({

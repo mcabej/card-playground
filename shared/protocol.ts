@@ -10,6 +10,7 @@ import {
   SCREEN_SYNCS,
   SCREENS,
   SEATS,
+  TABLE_RULES,
   type Action,
   type CharacterEdit,
   type GameState,
@@ -161,6 +162,10 @@ function parseAction(value: unknown): Action | null {
     case 'setScreenSync': {
       const sync = SCREEN_SYNCS.find((s) => s === value.sync)
       return sync ? { type: 'setScreenSync', sync } : null
+    }
+    case 'setRule': {
+      const rule = TABLE_RULES.find((r) => r === value.rule)
+      return rule && typeof value.on === 'boolean' ? { type: 'setRule', rule, on: value.on } : null
     }
     case 'setName':
       return isSeat(value.seat) && typeof value.name === 'string'
