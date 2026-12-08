@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { RandomResult } from '../../shared/game.ts'
-import { MAX_SEEN, QUICK_ROLL_PAUSE_MS, notice, quickRollAllowed, startSeen, type Seen } from './randomSeen.ts'
+import { QUICK_ROLL_PAUSE_MS, dismissBanner, followBanner, notice, quickRollAllowed, startBanner, startSeen, type Banner, type Seen } from './randomSeen.ts'
 
-const result = (id: string, at: number): RandomResult => ({ id, at, seat: 'p1', kind: 'coin', text: 'flipped a coin: heads', coin: 'heads' })
+// `at` is the clock of whoever made it, so each test gives times that would mislead an order by clock.
+const result = (id: string, n: number, at = 0): RandomResult => ({ id, n, at, seat: 'p1', kind: 'coin', text: 'flipped a coin: heads', coin: 'heads' })
 
 /** Feeds states one by one, as the banner sees them, and lists the ids it would show. */
 function run(steps: { result: RandomResult | null; connected?: boolean }[], from: Seen = startSeen()) {
@@ -18,42 +19,48 @@ function run(steps: { result: RandomResult | null; connected?: boolean }[], from
 
 describe('notice', () => {
   it('does not show what the first state of a connection already holds', () => {
-    expect(run([{ result: result('rr-old', 5_000) }]).shown).toEqual([])
+    expect(run([{ result: result('rr-old', 5) }]).shown).toEqual([])
   })
 
-  it('shows a new result after the first state, whatever the times are compared with this browser', () => {
-    // Times far in the past or future (a room whose clock differs from the tablet's) still count.
+  it('shows a new result after the first state', () => {
     expect(run([{ result: null }, { result: result('rr-a', 1) }]).shown).toEqual(['rr-a'])
-    expect(run([{ result: result('rr-old', 10) }, { result: result('rr-a', 9e15) }]).shown).toEqual(['rr-a'])
+    expect(run([{ result: result('rr-old', 10) }, { result: result('rr-a', 11) }]).shown).toEqual(['rr-a'])
+  })
+
+  it('shows a new result made on a clock set back, so no roll is swallowed', () => {
+    const a = result('rr-a', 10, 9_000_000)
+    const b = result('rr-b', 11, 9_000_000 - 3_600_000)
+    const c = result('rr-c', 12, 1)
+    expect(run([{ result: null }, { result: a }, { result: b }, { result: c }]).shown).toEqual(['rr-a', 'rr-b', 'rr-c'])
   })
 
   it('shows a result once, even when the same state arrives twice', () => {
-    const a = result('rr-a', 100)
+    const a = result('rr-a', 10)
     expect(run([{ result: null }, { result: a }, { result: a }, { result: a }]).shown).toEqual(['rr-a'])
   })
 
-  it('does not show an older result that an undo brings back', () => {
-    const a = result('rr-a', 100)
-    const b = result('rr-b', 200)
+  it('does not show an older result that an undo brings back, whatever its clock says', () => {
+    const a = result('rr-a', 10, 500)
+    const b = result('rr-b', 11, 100)
     // b shown, then undone back to a (already seen).
     expect(run([{ result: null }, { result: a }, { result: b }, { result: a }]).shown).toEqual(['rr-a', 'rr-b'])
     // An undo back to a result from before this connection: never seen here, but older than the baseline.
-    expect(run([{ result: result('rr-x', 50) }, { result: result('rr-y', 60) }, { result: result('rr-w', 40) }]).shown).toEqual(['rr-y'])
+    expect(run([{ result: result('rr-x', 50) }, { result: result('rr-y', 60) }, { result: result('rr-w', 40, 9e15) }]).shown).toEqual(['rr-y'])
   })
 
   it('does not show a result undone and then brought back by a redo of the same state', () => {
-    const a = result('rr-a', 100)
+    const a = result('rr-a', 10)
     expect(run([{ result: null }, { result: a }, { result: null }, { result: a }]).shown).toEqual(['rr-a'])
   })
 
-  it('shows a result made at the same time as the last one shown', () => {
-    expect(run([{ result: null }, { result: result('rr-a', 100) }, { result: result('rr-b', 100) }]).shown).toEqual(['rr-a', 'rr-b'])
+  it('treats a stored result from before results were numbered (0) as old', () => {
+    expect(run([{ result: null }, { result: result('rr-a', 5) }, { result: result('rr-old', 0) }]).shown).toEqual(['rr-a'])
   })
 
   it('does not replay the last result on a reconnect, and takes the first state after it as the new baseline', () => {
-    const a = result('rr-a', 100)
-    const b = result('rr-b', 200)
-    const c = result('rr-c', 300)
+    const a = result('rr-a', 10)
+    const b = result('rr-b', 20)
+    const c = result('rr-c', 30)
     const { shown } = run([
       { result: null },
       { result: a },
@@ -66,20 +73,62 @@ describe('notice', () => {
   })
 
   it('shows nothing while disconnected', () => {
-    expect(run([{ result: null }, { result: result('rr-a', 100), connected: false }]).shown).toEqual([])
+    expect(run([{ result: null }, { result: result('rr-a', 10), connected: false }]).shown).toEqual([])
   })
 
   it('returns the same object when nothing changes, so a render can call it freely', () => {
-    const first = run([{ result: result('rr-a', 100) }]).seen
-    expect(notice(first, result('rr-a', 100), true).seen).toBe(first)
+    const first = run([{ result: result('rr-a', 10) }]).seen
+    expect(notice(first, result('rr-a', 10), true).seen).toBe(first)
     expect(notice(first, null, true).seen).toBe(first)
   })
+})
 
-  it('keeps a bounded list of ids', () => {
-    let seen = run([{ result: null }]).seen
-    for (let i = 0; i < MAX_SEEN * 3; i++) seen = notice(seen, result(`rr-${i}`, i), true).seen
-    expect(seen.ids.length).toBe(MAX_SEEN)
-    expect(seen.ids.at(-1)).toBe(`rr-${MAX_SEEN * 3 - 1}`)
+describe('followBanner', () => {
+  /** Feeds states one by one and lists what the banner holds after each (an id, or null). */
+  function shownAfter(steps: { result: RandomResult | null; connected?: boolean; dismiss?: boolean }[]) {
+    let banner: Banner = startBanner()
+    return steps.map((step) => {
+      if (step.dismiss) banner = dismissBanner(banner)
+      banner = followBanner(banner, step.result, step.connected ?? true)
+      return banner.shown?.id ?? null
+    })
+  }
+
+  it('holds a new result until it is dismissed', () => {
+    const a = result('rr-a', 10)
+    expect(shownAfter([{ result: null }, { result: a }, { result: a }, { result: a, dismiss: true }])).toEqual([null, 'rr-a', 'rr-a', null])
+  })
+
+  it('drops the result when the connection does, so a later undo back to it does not replay it', () => {
+    const a = result('rr-a', 10)
+    const b = result('rr-b', 20)
+    expect(
+      shownAfter([
+        { result: null },
+        { result: a },
+        { result: a, connected: false },
+        // Back with b, rolled while away: the baseline, not shown.
+        { result: b },
+        // The other player undoes b: a is the newest again, but its banner is long over.
+        { result: a },
+      ]),
+    ).toEqual([null, 'rr-a', null, null, null])
+  })
+
+  it('drops the result once it stops being the newest, so an undo back to it does not replay it', () => {
+    const a = result('rr-a', 10)
+    const b = result('rr-b', 20)
+    // a shown, b rolled (shown instead), b undone: a is not shown again.
+    expect(shownAfter([{ result: null }, { result: a }, { result: b }, { result: a }])).toEqual([null, 'rr-a', 'rr-b', null])
+    // a undone (nothing), then the same state again by a redo: still nothing.
+    expect(shownAfter([{ result: null }, { result: a }, { result: null }, { result: a }])).toEqual([null, 'rr-a', null, null])
+  })
+
+  it('returns the same object when nothing changes', () => {
+    const a = result('rr-a', 10)
+    let banner = followBanner(startBanner(), null, true)
+    banner = followBanner(banner, a, true)
+    expect(followBanner(banner, a, true)).toBe(banner)
   })
 })
 

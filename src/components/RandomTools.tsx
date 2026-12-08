@@ -14,7 +14,7 @@ import {
   type RandomResult,
   type Seat,
 } from '../../shared/game.ts'
-import { notice, quickRollAllowed, startSeen } from '../game/randomSeen.ts'
+import { dismissBanner, followBanner, quickRollAllowed, startBanner } from '../game/randomSeen.ts'
 
 interface Props {
   state: GameState
@@ -250,22 +250,16 @@ interface BannerProps {
  * tap through to the table (and goes away on any tap), so it never stands in the way of a move.
  */
 export function RandomBanner({ state, seat, connected }: BannerProps) {
-  const last = state.lastRandom
-  const [seen, setSeen] = useState(startSeen)
-  const [shown, setShown] = useState<RandomResult | null>(null)
+  const [banner, setBanner] = useState(startBanner)
 
-  const next = notice(seen, last, connected)
-  if (next.seen !== seen) {
-    setSeen(next.seen)
-    if (next.show) setShown(next.show)
-  }
+  // Undone, replaced or disconnected: the banner goes for good, so it can't come back with a fresh timer.
+  const next = followBanner(banner, state.lastRandom, connected)
+  if (next !== banner) setBanner(next)
 
-  // Undone (or replaced): the banner goes with it.
-  const visible = shown && last?.id === shown.id ? shown : null
-
+  const visible = next.shown
   if (!visible) return null
   // Keyed by the result, so each new one gets its own timer and entrance.
-  return <ResultBanner key={visible.id} result={visible} state={state} seat={seat} onDone={() => setShown(null)} />
+  return <ResultBanner key={visible.id} result={visible} state={state} seat={seat} onDone={() => setBanner(dismissBanner)} />
 }
 
 function ResultBanner({ result, state, seat, onDone }: { result: RandomResult; state: GameState; seat: Seat; onDone: () => void }) {

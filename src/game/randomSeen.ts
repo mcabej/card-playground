@@ -1,48 +1,63 @@
 import type { RandomResult } from '../../shared/game.ts'
 
 /**
- * What the result banner has already seen. It never reads this browser's clock: a tablet with a
- * wrong clock would otherwise show old results or hide new ones. Results are compared only with
- * each other, by id and by the room's own `at`.
+ * What the result banner has already seen. Results are ordered by their number `n`, which only goes
+ * up, not by `at`: that is the clock of whoever made it (in practice mode this device's), and a
+ * clock set back would otherwise hide every new result until it caught up.
  */
 export interface Seen {
-  /** Ids already seen, newest last, at most MAX_SEEN. */
-  ids: string[]
-  /** The `at` of the newest result seen, or null before any. */
-  lastAt: number | null
+  /** The number of the newest result seen, or null before any. */
+  lastN: number | null
   /** Waiting for the first state of a connection, which sets what counts as old. */
   waiting: boolean
 }
 
-/** Enough to cover any run of undos a player would make; older ones are also caught by `at`. */
-export const MAX_SEEN = 50
+export const startSeen = (): Seen => ({ lastN: null, waiting: true })
 
-export const startSeen = (): Seen => ({ ids: [], lastAt: null, waiting: true })
-
-function remember(seen: Seen, result: RandomResult): Seen {
-  return {
-    ids: [...seen.ids, result.id].slice(-MAX_SEEN),
-    lastAt: seen.lastAt === null ? result.at : Math.max(seen.lastAt, result.at),
-    waiting: false,
-  }
-}
+const remember = (seen: Seen, result: RandomResult): Seen => ({
+  lastN: seen.lastN === null ? result.n : Math.max(seen.lastN, result.n),
+  waiting: false,
+})
 
 /**
  * Takes the newest result in a state and says whether it is news to show. The first state of each
  * connection (practice mode has one) is old news, so opening, reloading or reconnecting never
- * replays a result. After that, a result is new when its id has not been seen and it is not older
- * than the newest one seen, so an undo that brings an older result back, or the same state arriving
- * twice, shows nothing. Returns the same `seen` when nothing changed, so a render can call it freely.
+ * replays a result. After that, a result is new when its number is above every one seen, so an undo
+ * that brings an older result back, or the same state arriving twice, shows nothing, and a result
+ * made later always shows. Returns the same `seen` when nothing changed, so a render can call it freely.
  */
 export function notice(seen: Seen, result: RandomResult | null, connected: boolean): { seen: Seen; show: RandomResult | null } {
   if (!connected) return { seen: seen.waiting ? seen : { ...seen, waiting: true }, show: null }
   if (seen.waiting) {
     return { seen: result ? remember(seen, result) : { ...seen, waiting: false }, show: null }
   }
-  if (!result || seen.ids.includes(result.id)) return { seen, show: null }
-  const fresh = seen.lastAt === null || result.at >= seen.lastAt
-  return { seen: remember(seen, result), show: fresh ? result : null }
+  if (!result || (seen.lastN !== null && result.n <= seen.lastN)) return { seen, show: null }
+  return { seen: remember(seen, result), show: result }
 }
+
+/** The banner: what it has seen, and the result it is showing, if any. */
+export interface Banner {
+  seen: Seen
+  shown: RandomResult | null
+}
+
+export const startBanner = (): Banner => ({ seen: startSeen(), shown: null })
+
+/**
+ * The banner after a new state. A result stays up only while the connection is up and it is the
+ * table's newest: once it goes, it is over for good, so an undo that makes it the newest again
+ * can't bring it back with a fresh timer. Returns the same banner when nothing changed.
+ */
+export function followBanner(banner: Banner, result: RandomResult | null, connected: boolean): Banner {
+  const next = notice(banner.seen, result, connected)
+  const still = banner.shown && connected && result?.id === banner.shown.id ? banner.shown : null
+  const shown = next.show ?? still
+  if (next.seen === banner.seen && shown === banner.shown) return banner
+  return { seen: next.seen, shown }
+}
+
+/** Tapped away or timed out. */
+export const dismissBanner = (banner: Banner): Banner => (banner.shown ? { ...banner, shown: null } : banner)
 
 /** A double tap on the quick roll button rolls once. */
 export const QUICK_ROLL_PAUSE_MS = 800

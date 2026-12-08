@@ -145,6 +145,11 @@ export interface RandomResult {
    * log line's id: that goes back on undo, so a roll made again after an undo would reuse it.
    */
   id: string
+  /**
+   * Taken from `nextId`, so a newer result always has a higher number: undo never takes `nextId` back,
+   * and unlike `at` it does not depend on anyone's clock. A result stored before it existed has 0.
+   */
+  n: number
   at: number
   /** Who rolled, flipped or picked. */
   seat: Seat
@@ -807,6 +812,7 @@ export function upgradeGame(state: GameState): GameState {
     Array.isArray(old.trackers) &&
     old.turnMarker !== undefined &&
     old.lastRandom !== undefined &&
+    (old.lastRandom === null || typeof old.lastRandom.n === 'number') &&
     Array.isArray(old.results) &&
     old.resultRecorded !== undefined &&
     old.gameNumber !== undefined &&
@@ -837,6 +843,8 @@ export function upgradeGame(state: GameState): GameState {
   next.trackers ??= []
   next.turnMarker ??= null
   next.lastRandom ??= null
+  // A result from before they were numbered reads as older than any new one, so it never shows again.
+  if (next.lastRandom) next.lastRandom.n ??= 0
   next.results ??= []
   next.resultRecorded ??= false
   // A room saved before games were numbered is on its first numbered game.
@@ -1760,10 +1768,10 @@ function freshTracker(tracker: Tracker): Tracker {
  * Logs a roll, flip or pick and keeps it as the latest result, under a fresh id. The id is drawn
  * after the result, so it never changes what was rolled.
  */
-function showResult(state: GameState, ctx: ActionContext, result: Omit<RandomResult, 'id' | 'at' | 'seat'>) {
+function showResult(state: GameState, ctx: ActionContext, result: Omit<RandomResult, 'id' | 'n' | 'at' | 'seat'>) {
   log(state, ctx, result.text)
   const taken = state.lastRandom ? { [state.lastRandom.id]: true } : {}
-  state.lastRandom = { id: newRandomId('rr', taken, ctx.random), at: ctx.now, seat: ctx.seat, ...result }
+  state.lastRandom = { id: newRandomId('rr', taken, ctx.random), n: state.nextId++, at: ctx.now, seat: ctx.seat, ...result }
 }
 
 /**

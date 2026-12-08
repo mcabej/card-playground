@@ -63,12 +63,13 @@ import {
   type GameSetting,
   type GameResult,
   type GameState,
+  type RandomResult,
   type Seat,
   type ZoneId,
 } from './game.ts'
+import { restoreSnapshot } from './history.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
 import { scenarioFromState } from './scenario.ts'
-import { restoreSnapshot } from './history.ts'
 
 const ctx = (overrides: Partial<ActionContext> = {}): ActionContext => ({
   seat: 'p1',
@@ -1918,6 +1919,7 @@ describe('dice, coin and random pick', () => {
     expect(entry.text).toBe('rolled 2d6: 3 + 5 = 8')
     expect(state.lastRandom).toEqual({
       id: expect.stringMatching(/^rr-/),
+      n: sharedGame().nextId,
       at: 5000,
       seat: 'p1',
       kind: 'dice',
@@ -1948,6 +1950,29 @@ describe('dice, coin and random pick', () => {
     expect(again.log.at(-1)?.id).toBe(undone.log.at(-1)?.id)
     expect(again.lastRandom?.id).not.toBe(undone.lastRandom?.id)
     expect(again.lastRandom?.id).not.toBe(before.lastRandom?.id)
+  })
+
+  it('numbers each result from nextId, so a later one is always higher, whatever the clock says or an undo did', () => {
+    const roll = (state: GameState, now: number) => applyAction(state, { type: 'rollDice', count: 1, sides: 6 }, ctx({ now }))
+    const before = sharedGame()
+    const first = roll(before, 5000)
+    expect(first.lastRandom?.n).toBe(before.nextId)
+    expect(first.nextId).toBe(before.nextId + 1)
+    // A clock set back an hour still gets a higher number.
+    const second = roll(first, 5000 - 3_600_000)
+    expect(second.lastRandom!.n).toBeGreaterThan(first.lastRandom!.n)
+    // Undo brings the first result back, and a roll after it is still past the undone one.
+    const undone = restoreSnapshot(second, first)
+    expect(undone.lastRandom).toEqual(first.lastRandom)
+    expect(roll(undone, 0).lastRandom!.n).toBeGreaterThan(second.lastRandom!.n)
+  })
+
+  it('gives a stored result without a number one that reads as older than any new result', () => {
+    const stored = structuredClone(applyAction(sharedGame(), { type: 'flipCoin' }, ctx()))
+    delete (stored.lastRandom as Partial<RandomResult>).n
+    const upgraded = upgradeGame(stored)
+    expect(upgraded.lastRandom?.n).toBe(0)
+    expect(applyAction(upgraded, { type: 'flipCoin' }, ctx()).lastRandom!.n).toBeGreaterThan(0)
   })
 
   it('refuses too many dice, no dice or an odd die', () => {
