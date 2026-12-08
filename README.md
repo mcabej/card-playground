@@ -20,6 +20,16 @@ To add or remove characters, press **Cards** in the top bar's menu (☰). It lis
 
 The screen says so quietly where a rule that is off matters.
 
+## Trackers and turns
+
+Trackers are numbers that live on no card: life, score, mana, the round. The turn marker shows whose turn it is and counts the turns. Both show in a strip under the top bar, on the draft and the battle screen, only once there is something in it.
+
+- **Trackers & turns** in the menu (☰) sets them up. **Add a tracker** gives it a name, one value for each player or one shared value, and a starting value; the buttons above the form add Life, Score, Mana or Round in one tap. Each tracker can be renamed or removed (tap **Remove**, then **Confirm**). A game holds up to 10, and two can't share a name.
+- In the strip, − and + change a value by one. Either player can change any value, including the other player's. Your own value comes first, marked **You**. Quick taps count as one change: one line in the game log and one undo step.
+- **Who goes first?** starts the turn marker at turn 1 with either player, or one picked at random. **End turn** in the strip passes it to the other player (either player can press it; pressing twice by accident ends the turn once). The sheet can also set whose turn and which number directly, or stop counting turns.
+- The turn marker is only a marker: nothing else on the table checks it, and it is not the draft's Turn order rule.
+- A new game keeps the trackers, with every value back at its start, and stops the turn marker.
+
 ## AI helper
 
 Players can ask an AI (Claude) to change the game in plain words, for example "make it 3 on the board with 4 slots per row", "give every Mage 2 less HP", "add a healer with 5 HP and one cheap heal" or "replace the cards with 8 pirate-themed characters". The change shows up for both players at once.

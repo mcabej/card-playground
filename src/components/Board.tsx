@@ -36,6 +36,8 @@ import { CharacterCard } from './CharacterCard.tsx'
 import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
 import { RulesSheet } from './RulesSheet.tsx'
+import { TableStrip } from './TableStrip.tsx'
+import { TrackersSheet } from './TrackersSheet.tsx'
 import { TableMenu, type MenuItem } from './TableMenu.tsx'
 
 interface Props {
@@ -69,6 +71,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [newGameOpen, setNewGameOpen] = useState(false)
   const [cardsOpen, setCardsOpen] = useState(false)
   const [rulesOpen, setRulesOpen] = useState(false)
+  const [trackersOpen, setTrackersOpen] = useState(false)
   // Not a sheet: it sits beside the table, which stays in use while it is open.
   const [aiOpen, setAiOpen] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
@@ -120,6 +123,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   }, [])
   const closeRules = useCallback(() => {
     setRulesOpen(false)
+    menuOpener.current?.focus()
+  }, [])
+  const closeTrackers = useCallback(() => {
+    setTrackersOpen(false)
     menuOpener.current?.focus()
   }, [])
   const closeAi = useCallback(() => {
@@ -200,12 +207,14 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                 items={[
                   { label: 'Cards', onSelect: openFromMenu(setCardsOpen) },
                   { label: 'Table rules', onSelect: openFromMenu(setRulesOpen) },
+                  { label: 'Trackers & turns', onSelect: openFromMenu(setTrackersOpen) },
                   { label: 'New game', onSelect: openFromMenu(setNewGameOpen) },
                   { label: 'AI helper', onSelect: openFromMenu(setAiOpen) },
                   ...menuItems,
                 ]}
               />
             </div>
+            <TableStrip state={state} seat={seat} dispatch={dispatch} />
           </header>
 
           {screen === 'draft' ? (
@@ -234,6 +243,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         {cardsOpen && !editor && <CharacterList state={state} dispatch={dispatch} onOpenEditor={setEditor} onClose={closeCards} />}
         {editor && <CharacterEditor editor={editor} state={state} dispatch={dispatch} onClose={() => setEditor(null)} />}
         {rulesOpen && <RulesSheet state={state} dispatch={dispatch} onClose={closeRules} />}
+        {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
         {newGameOpen && (
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}

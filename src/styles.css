@@ -1768,3 +1768,288 @@ button {
   color: var(--muted);
   font-family: ui-monospace, monospace;
 }
+
+/* --- trackers --- */
+
+/* The turn marker and trackers: one band across the bottom of the top bar, edge to edge, on both
+   screens. One line whatever the number of trackers (extra ones scroll sideways inside it), so its
+   height is known and the board rows shrink by exactly that much. */
+.table-strip {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 -12px -8px;
+  padding: 4px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* The band adds 49px to the top bar (its row gap and the bar's bottom padding cancel out), taken off the board rows. */
+.board:has(.table-strip) {
+  --card-h: clamp(80px, calc((100dvh - 285px - 49px) / 4.7), 150px);
+}
+
+@media (max-width: 860px) {
+  .board:has(.table-strip) {
+    --card-h: clamp(76px, calc((66dvh - 285px - 49px) / 4.7), 140px);
+  }
+
+  .board.has-ai:has(.table-strip) {
+    --card-h: clamp(60px, calc((100dvh - var(--ai-h) - 290px - 49px) / 4.7), 140px);
+  }
+}
+
+.turn-chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 3px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+/* Your turn: in the accent colour, so it reads from across the table. */
+.turn-chip.is-mine {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.turn-chip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.1;
+}
+
+.turn-chip-text small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.turn-chip-text strong {
+  max-width: 11em;
+  overflow: hidden;
+  font-size: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.turn-chip.is-mine strong {
+  color: var(--accent);
+}
+
+.turn-chip .btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.tracker-list {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  list-style: none;
+}
+
+.tracker {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 2px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.tracker-name {
+  max-width: 8em;
+  margin-right: 2px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tracker-value {
+  display: flex;
+  align-items: center;
+}
+
+.tracker-value + .tracker-value {
+  margin-left: 2px;
+  padding-left: 2px;
+  border-left: 1px solid var(--border);
+}
+
+/* As tall as the chip, so a quick tap near the edge still lands. */
+.tracker-step {
+  width: 34px;
+  height: 38px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tracker-step:not(:disabled):active {
+  background: var(--bg);
+}
+
+.tracker-step:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* Tabular digits, so the − and + don't move as the number changes. */
+.tracker-number {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 2.2em;
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.05;
+}
+
+.tracker-number small {
+  max-width: 6em;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tracker-value.is-mine small {
+  color: var(--accent);
+}
+
+/* The Trackers & turns sheet. */
+.trackers-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.trackers-buttons .btn {
+  flex: 1 1 auto;
+  min-height: 44px;
+}
+
+.trackers-preset-note {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.turn-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.turn-form .segmented {
+  flex: 1;
+  min-width: 0;
+}
+
+.turn-form .field-number {
+  flex: none;
+  width: 84px;
+}
+
+.turn-form > .btn {
+  flex: none;
+  min-height: 44px;
+}
+
+.trackers-error {
+  margin-top: 8px;
+  background: rgba(208, 87, 75, 0.16);
+  color: #f0a39b;
+}
+
+.trackers-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trackers-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.trackers-row > .btn {
+  flex: none;
+  min-width: 72px;
+}
+
+.trackers-rename {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 6px;
+}
+
+.trackers-rename .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.trackers-row .trackers-error {
+  flex: 1 1 100%;
+  margin: 0 4px 4px 0;
+}
+
+.trackers-add {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.trackers-add > .btn {
+  align-self: flex-end;
+  min-width: 140px;
+  min-height: 44px;
+}
+
+/* --- end trackers --- */
