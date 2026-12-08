@@ -40,7 +40,7 @@ import { CharacterEditor, CharacterList, type EditorState } from './CharacterLis
 import { DraftScreen } from './DraftScreen.tsx'
 import { LayoutSheet } from './LayoutSheet.tsx'
 import { MarkersSheet } from './MarkersSheet.tsx'
-import { LogDispatchContext } from './logDispatch.ts'
+import { LogDispatchContext, useLogNotes } from './logDispatch.ts'
 import { RandomBanner, RandomControl } from './RandomTools.tsx'
 import { ResultsSheet } from './ResultsSheet.tsx'
 import { RulesSheet } from './RulesSheet.tsx'
@@ -88,6 +88,8 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
     [sendAction, tapControl],
   )
   const game = useMemo(() => ({ ...fullGame, state, dispatch }), [fullGame, state, dispatch])
+  // Held here, above the screen switch, so a note being typed or sent survives it.
+  const notes = useLogNotes(seat, dispatch, fullGame.outcomeOf)
   const { canUndo } = fullGame
   const opponent = otherSeat(seat)
   const [selected, setSelected] = useState<string | null>(null)
@@ -209,7 +211,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   return (
     <SeatContext.Provider value={seat}>
       {/* The game log's note box sends through this. */}
-      <LogDispatchContext.Provider value={dispatch}>
+      <LogDispatchContext.Provider value={notes}>
       <DndContext
         sensors={sensors}
         // Drop onto whatever is under the finger, so a taken slot never redirects the card next door.

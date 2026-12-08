@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState, type FormEvent } from 'react'
-import { cleanNote, logToText, NOTE_MAX, otherSeat, type Action, type GameState, type Seat } from '../../shared/game.ts'
-import { LogDispatchContext } from './logDispatch.ts'
+import { cleanNote, logToText, NOTE_MAX, otherSeat, type GameState, type Seat } from '../../shared/game.ts'
+import type { NoteProblem } from '../game/noteDraft.ts'
+import { LogDispatchContext, type LogNotes } from './logDispatch.ts'
 
 interface Props {
   state: GameState
@@ -9,20 +10,10 @@ interface Props {
 
 // The counter shows once a note gets this close to the limit, so it doesn't distract before then.
 const COUNTER_FROM = 30
-// How long a sent note may take to show up before the box says it may not have arrived.
-const SLOW_AFTER = 4000
-
-/** A note sent but not seen in the log yet: the box keeps its text until it is. */
-interface Pending {
-  text: string
-  /** The newest log id when it was sent, so an older note with the same words doesn't count. */
-  afterId: number
-  slow: boolean
-}
 
 /** Everything that happened, newest first, with a box to write notes into it. */
 export function GameLog({ state, seat }: Props) {
-  const dispatch = useContext(LogDispatchContext)
+  const notes = useContext(LogDispatchContext)
   const me = state.players[seat].name
   const them = state.players[otherSeat(seat)].name
   const [copied, setCopied] = useState(false)
@@ -60,7 +51,7 @@ export function GameLog({ state, seat }: Props) {
         {copied ? 'Log copied' : ''}
       </span>
       {manualCopy !== null && <ManualCopy text={manualCopy} onClose={() => setManualCopy(null)} />}
-      {dispatch && <NoteBox state={state} seat={seat} dispatch={dispatch} />}
+      {notes && <NoteBox notes={notes} />}
       <ol>
         {state.log
           .slice()
@@ -77,31 +68,22 @@ export function GameLog({ state, seat }: Props) {
   )
 }
 
-function NoteBox({ state, seat, dispatch }: Props & { dispatch: (action: Action) => void }) {
-  const [draft, setDraft] = useState('')
-  const [pending, setPending] = useState<Pending | null>(null)
+/** What the box says about a note it still holds after sending. */
+const PROBLEMS: Record<NoteProblem, string> = {
+  notSent: 'Not sent: the connection is down. Your note is kept here; tap Send when it is back.',
+  refused: 'The table did not take this note. It is kept here.',
+  unknown: 'The connection dropped before the note was confirmed, so it may or may not be saved. Look in the log before sending it again.',
+}
+
+// The draft lives in the board (`notes`), not here: this box unmounts when the screen switches.
+function NoteBox({ notes }: { notes: LogNotes }) {
+  const { note } = notes
+  const draft = note.text
   const form = useRef<HTMLFormElement>(null)
-  const lastId = state.log.at(-1)?.id ?? 0
-
-  // Clear the box only once the room has the note: a dropped connection must not lose what was typed.
-  if (pending && state.log.some((e) => e.id > pending.afterId && e.note && e.seat === seat && e.text === pending.text)) {
-    setPending(null)
-    // Typed on since sending: that is a new note, so keep it.
-    if (cleanNote(draft) === pending.text) setDraft('')
-  }
-
-  useEffect(() => {
-    if (!pending || pending.slow) return
-    const timer = setTimeout(() => setPending((p) => p && { ...p, slow: true }), SLOW_AFTER)
-    return () => clearTimeout(timer)
-  }, [pending])
 
   const send = (event: FormEvent) => {
     event.preventDefault()
-    const text = cleanNote(draft)
-    if (!text) return
-    setPending({ text, afterId: lastId, slow: false })
-    dispatch({ type: 'addNote', text })
+    notes.send()
   }
 
   // On an iPad the on-screen keyboard can cover the box: scroll it back into sight once the keyboard is up.
@@ -119,7 +101,7 @@ function NoteBox({ state, seat, dispatch }: Props & { dispatch: (action: Action)
   }
 
   const left = NOTE_MAX - draft.length
-  const waiting = pending !== null && !pending.slow
+  const waiting = note.sending !== null
   return (
     <form ref={form} className="note-form" onSubmit={send}>
       <div className="note-row">
@@ -132,7 +114,7 @@ function NoteBox({ state, seat, dispatch }: Props & { dispatch: (action: Action)
           placeholder="Write a note"
           aria-label="Write a note"
           value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => notes.type(event.target.value)}
           onFocus={keepInSight}
         />
         <button type="submit" className="btn btn-primary" disabled={!cleanNote(draft) || waiting}>
@@ -144,9 +126,9 @@ function NoteBox({ state, seat, dispatch }: Props & { dispatch: (action: Action)
           {left === 0 ? `${NOTE_MAX} characters, the most a note can have` : `${left} left`}
         </span>
       )}
-      {pending?.slow && (
+      {note.problem && (
         <p className="note-slow" role="status">
-          Not in the log yet. The connection may be down: your note is kept here, tap Send to try again.
+          {PROBLEMS[note.problem]}
         </p>
       )}
     </form>
