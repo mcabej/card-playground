@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type Anthropic from '@anthropic-ai/sdk'
-import { AiError, MAX_AI_ROUNDS, MAX_AI_TOOL_CALLS, runAiRequest, type AiModel, type AiRoom } from './aiHelper.ts'
-import { applyAction, createGame, MAX_CHARACTERS, type GameState, type Seat } from './game.ts'
+import { AiError, MAX_AI_REPLY, MAX_AI_ROUNDS, MAX_AI_TOOL_CALLS, runAiRequest, type AiModel, type AiRoom } from './aiHelper.ts'
+import { applyAction, createGame, GAME_SETTING_INFO, MAX_CHARACTERS, type GameState, type Seat } from './game.ts'
 import { pushHistory, type StoredEntry } from './history.ts'
 import type { AiEntry } from './protocol.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
@@ -37,6 +37,8 @@ function fakeRoom(game: GameState) {
     game,
     history: [] as Entry[],
     commits: 0,
+    /** The replies stored with each commit. */
+    replies: [] as string[],
     /** A move by a player, the way the room stores one. */
     move(seat: Seat, next: GameState) {
       room.history = pushHistory<Entry['value']>(room.history, { state: room.game, by: seat }).history
@@ -52,9 +54,10 @@ function fakeRoom(game: GameState) {
   }
   const api: AiRoom = {
     current: () => room.game,
-    commit: (next) => {
+    commit: (next, reply) => {
       room.move('p1', next)
       room.commits++
+      room.replies.push(reply)
       return true
     },
   }
@@ -78,6 +81,8 @@ describe('runAiRequest', () => {
     const result = await ask(model, api)
 
     expect(result).toEqual({ reply: 'Both Mages lost 2 HP.', changes: 2, skipped: 0, error: false })
+    // The reply is stored together with the changes.
+    expect(room.replies).toEqual(['Both Mages lost 2 HP.'])
     expect(room.game.defs.orrin.hp).toBe(5)
     expect(room.game.defs.elowen.hp).toBe(5)
     expect(room.game.log.map((entry) => [entry.seat, entry.text])).toEqual([
@@ -99,7 +104,7 @@ describe('runAiRequest', () => {
 
   it('reports a rejected call and why, so the model can fix it', async () => {
     const { model, sent } = fakeModel([
-      toolTurn({ name: 'edit_character', input: { character_id: 'nobody', hp: 8 } }, { name: 'new_game', input: { slots_per_row: 9 } }),
+      toolTurn({ name: 'edit_character', input: { character_id: 'nobody', hp: 8 } }, { name: 'new_game', input: { slots_per_row: 99 } }),
       toolTurn({ name: 'remove_character', input: { character_id: 'vex' } }, { name: 'remove_character', input: { character_id: 'vex' } }),
       textTurn('Removed Vex.'),
     ])
@@ -108,7 +113,8 @@ describe('runAiRequest', () => {
 
     const [missing, badSlots] = toolResults(sent[1])
     expect(missing).toMatchObject({ is_error: true, content: 'Not applied: no character with id "nobody".' })
-    expect(badSlots).toMatchObject({ is_error: true, content: 'Not applied: slots_per_row must be one of 3, 4, 5.' })
+    const { min, max } = GAME_SETTING_INFO.slotsPerRow
+    expect(badSlots).toMatchObject({ is_error: true, content: `Not applied: slots_per_row must be a whole number from ${min} to ${max}.` })
     // A second delete of the same character finds nothing left to delete.
     const [deleted, again] = toolResults(sent[2])
     expect(deleted).toMatchObject({ content: 'Applied: deleted Vex' })
@@ -180,9 +186,69 @@ describe('runAiRequest', () => {
     ])
     const result = await ask(model, api)
     expect(result).toMatchObject({ changes: 1, skipped: 1, error: false })
-    expect(result.reply).toMatch(/^Orrin and Vex changed\.\n\nNot made, because the table changed in the meantime: edited Vex: HP \d+ → 2\.$/)
+    expect(result.reply).toMatch(
+      /^Orrin and Vex changed\.\n\nMade 1 change\. 1 could not be made because the table changed in the meantime: edited Vex: HP \d+ → 2\.$/,
+    )
+    expect(room.replies).toEqual([result.reply])
     expect(room.game.defs.orrin.hp).toBe(5)
     expect(room.game.defs.vex).toBeUndefined()
+  })
+
+  it('puts the counts first when many changes could not be made, and says how many are not listed', async () => {
+    const roster = Array.from({ length: MAX_CHARACTERS }, (_, i) => ({ ...SAMPLE_CHARACTERS[0], id: `hero${i}`, name: `Hero with a long name ${i}` }))
+    const { room, api } = fakeRoom(createGame(roster, { mode: 'sharedPool' }, () => 0))
+    const ids = Object.keys(room.game.defs)
+    const { model } = fakeModel([
+      toolTurn(...ids.map((id) => ({ name: 'edit_character', input: { character_id: id, trait: 'A much longer trait than before.' } }))),
+      () => {
+        // The other player deletes all but 12 of them before the AI is done.
+        for (const id of ids.slice(12)) {
+          room.move('p2', applyAction(room.game, { type: 'removeCharacter', defId: id }, { seat: 'p2', random: () => 0, now: 2000 }))
+        }
+        return textTurn('x'.repeat(5000))
+      },
+    ])
+    const result = await ask(model, api)
+    expect(result).toMatchObject({ changes: 12, skipped: MAX_CHARACTERS - 12, error: false })
+    expect(result.reply.length).toBeLessThanOrEqual(MAX_AI_REPLY)
+    const note = result.reply.split('\n\n')[1]
+    expect(note).toMatch(/^Made 12 changes\. 48 could not be made because the table changed in the meantime: edited Hero with a long name 12: trait; /)
+    const listed = note.match(/edited Hero/g)!.length
+    expect(listed).toBeGreaterThan(0)
+    expect(note).toMatch(new RegExp(`; and ${48 - listed} more not listed\\.$`))
+  })
+
+  it("replays only the fields an edit changed, keeping the other player's newer values", async () => {
+    const { room, api } = fakeRoom(newGame())
+    const { name, trait, abilities } = room.game.defs.orrin
+    const { model } = fakeModel([
+      // The model repeats Orrin's HP and name, and changes only the role.
+      toolTurn({ name: 'edit_character', input: { character_id: 'orrin', name, hp: 7, role: 'Wizard', trait, abilities } }),
+      () => {
+        // Meanwhile the other player raises Orrin's HP and rewrites his trait.
+        const { id: _id, ...orrin } = room.game.defs.orrin
+        const edit = { ...orrin, hp: 12, trait: 'Newer trait.' }
+        room.move('p2', applyAction(room.game, { type: 'editCharacter', defId: 'orrin', def: edit }, { seat: 'p2', random: () => 0, now: 2000 }))
+        return textTurn('Orrin is a Wizard now.')
+      },
+    ])
+    expect(await ask(model, api)).toMatchObject({ changes: 1, skipped: 0, error: false })
+    expect(room.game.defs.orrin).toMatchObject({ role: 'Wizard', hp: 12, trait: 'Newer trait.', name })
+    expect(room.game.log.at(-1)!.text).toBe('edited Orrin: role Mage → Wizard')
+  })
+
+  it("replays a new game with only the settings the model changed", async () => {
+    const { room, api } = fakeRoom(newGame())
+    const { model } = fakeModel([
+      toolTurn({ name: 'new_game', input: { mode: 'sharedPool', slots_per_row: 4, board_limit: room.game.boardLimit } }),
+      () => {
+        // Meanwhile the other player starts an own-deck game with a board limit of 3.
+        room.move('p2', applyAction(room.game, { type: 'newGame', mode: 'ownDecks', boardLimit: 3 }, { seat: 'p2', random: () => 0, now: 2000 }))
+        return textTurn('Four slots per row.')
+      },
+    ])
+    expect(await ask(model, api)).toMatchObject({ changes: 1, skipped: 0, error: false })
+    expect(room.game).toMatchObject({ mode: 'ownDecks', slotsPerRow: 4, boardLimit: 3 })
   })
 
   it('gives a new character the same id on the table as the model was told', async () => {

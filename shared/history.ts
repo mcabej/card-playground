@@ -39,18 +39,3 @@ export function pushHistory<T>(history: StoredEntry<T>[], value: T): { history: 
 export function keyLegacyHistory<T>(list: T[]): StoredEntry<T>[] {
   return list.slice(-MAX_HISTORY).map((value, i) => ({ key: historyKey(i + 1), value }))
 }
-
-/**
- * Where a change goes when it belongs with an earlier one (every change from one AI request is one
- * undo step): into that earlier entry while it is still the newest, else into a new entry, so undo
- * never wipes out a move someone made in between. `added` is null when the earlier entry was kept.
- */
-export function pushOrExtendHistory<T>(
-  history: StoredEntry<T>[],
-  own: StoredEntry<T> | null,
-  value: T,
-): { history: StoredEntry<T>[]; dropped: string[]; added: StoredEntry<T> | null } {
-  if (own && history.at(-1) === own) return { history, dropped: [], added: null }
-  const { history: next, dropped } = pushHistory(history, value)
-  return { history: next, dropped, added: next.at(-1)! }
-}

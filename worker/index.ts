@@ -295,6 +295,8 @@ export class GameRoom extends DurableObject<Env> {
     let reply: AiEntry['text'] = 'Something went wrong, so nothing was changed. Try again.'
     let failed = true
     let skipped = 0
+    // Set once the reply is stored with the changes, so it isn't added again below.
+    let answered = false
     try {
       const result = await runAiRequest({
         model: claudeModel(this.env, AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS)),
@@ -305,19 +307,24 @@ export class GameRoom extends DurableObject<Env> {
         now: Date.now,
         room: {
           current: () => this.game,
-          commit: (next) => {
+          commit: (next, text) => {
             // One snapshot, of the game just before the request's changes: undo takes back the
             // whole request and nothing the other player did meanwhile.
             const { history, dropped } = pushHistory(this.history, { state: this.game, by: seat })
             const added = history.at(-1)!
+            // The reply goes in the same transaction: changes never land next to an unanswered question.
+            const chat = addEntry(this.transcript, { seat, from: 'ai', text })
             const ok = this.save(() => {
               this.ctx.storage.kv.put('game', next)
               this.ctx.storage.kv.put(added.key, added.value)
               for (const key of dropped) this.ctx.storage.kv.delete(key)
+              this.ctx.storage.kv.put('ai:transcript', chat)
             })
             if (!ok) return false
             this.history = history
             this.game = next
+            this.transcript = chat
+            answered = true
             this.broadcast()
             return true
           },
@@ -328,8 +335,10 @@ export class GameRoom extends DurableObject<Env> {
       skipped = result.skipped
     } finally {
       this.aiSeat = null
-      const answered = addEntry(this.transcript, { seat, from: 'ai', text: reply, ...(failed ? { error: true as const } : {}) })
-      if (this.save(() => this.ctx.storage.kv.put('ai:transcript', answered))) this.transcript = answered
+      if (!answered) {
+        const chat = addEntry(this.transcript, { seat, from: 'ai', text: reply, ...(failed ? { error: true as const } : {}) })
+        if (this.save(() => this.ctx.storage.kv.put('ai:transcript', chat))) this.transcript = chat
+      }
       this.broadcastAi()
       // The asker hears which changes could not be made, not just "Done."
       answer(!failed, failed || skipped > 0 ? reply : 'Done.')

@@ -5,7 +5,7 @@
 
 import type Anthropic from '@anthropic-ai/sdk'
 import { applyAction, MAX_CHARACTERS, withLogLine, type ActionContext, type GameState, type Seat } from './game.ts'
-import { aiGameSummary, toolCallToAction } from './aiTools.ts'
+import { aiGameSummary, replayInput, toolCallToAction } from './aiTools.ts'
 import type { AiEntry } from './protocol.ts'
 
 /** Most tool calls one request may make, rejected ones included: one edit per character of a full game, and room to fix some. */
@@ -36,9 +36,10 @@ export interface AiRoom {
   current: () => GameState
   /**
    * Stores a game made from `current()` with no wait in between, as one undo step for the player
-   * who asked. False when saving failed and nothing changed.
+   * who asked, together with the reply to the request, so the chat never shows changes without
+   * their answer. False when saving failed and nothing changed.
    */
-  commit: (next: GameState) => boolean
+  commit: (next: GameState, reply: string) => boolean
 }
 
 export interface AiRequest {
@@ -64,6 +65,7 @@ export interface AiOutcome {
 /** A tool call the working copy accepted, kept to make again on the live game. */
 interface Staged {
   name: string
+  /** Only what it changed, so making it again doesn't write back values the model merely repeated. */
   input: unknown
   /** The random numbers it used, so a new character gets the same id the model was told. */
   draws: number[]
@@ -146,7 +148,7 @@ export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
         }
         const line = newLogLines(working, after)
         results.push(toolResult(use.id, `Applied: ${line}`, false))
-        staged.push({ name: use.name, input: use.input, draws, line })
+        staged.push({ name: use.name, input: replayInput(use.name, use.input, made.action, working), draws, line })
         working = after
       }
       messages.push({ role: 'user', content: [...results, { type: 'text', text: `${aiGameSummary(working, seat)}\n\n${STAGED_NOTE}` }] })
@@ -181,10 +183,26 @@ function commit(request: AiRequest, staged: Staged[], reply: string): AiOutcome 
     else next = after
   }
   const changes = staged.length - skipped.length
-  if (changes > 0 && !room.commit(next)) return incomplete('Saving the changes failed. Try again.')
-  const note = skipped.length > 0 ? `\n\nNot made, because the table changed in the meantime: ${skipped.join('; ')}.` : ''
-  // A long reply must not push the list of changes not made out of the chat.
-  return { reply: shorten(shorten(reply, MAX_AI_REPLY / 2) + note, MAX_AI_REPLY), changes, skipped: skipped.length, error: false }
+  // A long reply must not push the changes not made out of the chat.
+  const full = withSkipped(shorten(reply, MAX_AI_REPLY / 2), changes, skipped)
+  if (changes > 0 && !room.commit(next, full)) return incomplete('Saving the changes failed. Try again.')
+  return { reply: full, changes, skipped: skipped.length, error: false }
+}
+
+/**
+ * The reply, and when some changes were left out, the counts first and then as many of those
+ * changes as fit, saying how many more there are.
+ */
+function withSkipped(reply: string, changes: number, skipped: string[]): string {
+  if (skipped.length === 0) return reply
+  const made = changes === 0 ? 'Made no changes' : `Made ${changes} ${changes === 1 ? 'change' : 'changes'}`
+  const counts = `${reply}\n\n${made}. ${skipped.length} could not be made because the table changed in the meantime`
+  for (let listed = skipped.length; listed > 0; listed--) {
+    const more = skipped.length - listed
+    const text = `${counts}: ${skipped.slice(0, listed).join('; ')}${more > 0 ? `; and ${more} more not listed` : ''}.`
+    if (text.length <= MAX_AI_REPLY) return text
+  }
+  return shorten(`${counts}.`, MAX_AI_REPLY)
 }
 
 /** A request that did not finish. Its staged changes are dropped, so the table is as it was. */

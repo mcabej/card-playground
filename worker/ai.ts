@@ -7,12 +7,22 @@ import { AI_TOOL_DEFINITIONS } from '../shared/aiTools.ts'
 
 /**
  * Longest one model call may wait for the API to start answering; the SDK then retries it once.
- * The SDK stops this timer once the response headers arrive, so a body that stalls after that is
+ * The SDK stops this timer once the response headers arrive, so a stream that stalls after that is
  * only ended by AI_REQUEST_TIMEOUT_MS.
  */
 const AI_CALL_TIMEOUT_MS = 60_000
-/** Longest a whole request may take, every model call together, however each one is going. */
-export const AI_REQUEST_TIMEOUT_MS = 150_000
+/**
+ * Most the model may write in one answer, thinking included. A full set of MAX_CHARACTERS with every
+ * field at its limit is about 45,000 tokens of tool input, and it comes in one answer (the model may
+ * send several tool calls at once), so this leaves room for its thinking. A set as players write
+ * one is far smaller. The model allows up to 128,000; an answer this long needs streaming.
+ */
+const AI_MAX_TOKENS = 64_000
+/**
+ * Longest a whole request may take, every model call together, however each one is going: long
+ * enough to write AI_MAX_TOKENS at about 70 tokens a second.
+ */
+export const AI_REQUEST_TIMEOUT_MS = 15 * 60_000
 
 const SYSTEM_PROMPT = `You help two players prototype a 2-player card game on a shared online card table. They ask you in plain words to change how the game is set up, and you make the changes with your tools. Both players see every change at once.
 
@@ -36,10 +46,12 @@ export function claudeModel(env: Env, signal: AbortSignal): AiModel {
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: AI_CALL_TIMEOUT_MS, maxRetries: 1 })
   return async (messages) => {
     try {
-      return await client.beta.messages.create(
+      // Streamed, so a long answer (a whole new card set) is not cut off by an HTTP timeout. The
+      // stream is only collected: the changes still wait for the finished answer and its stop reason.
+      const stream = client.beta.messages.stream(
         {
           model: env.AI_MODEL,
-          max_tokens: 16000,
+          max_tokens: AI_MAX_TOKENS,
           output_config: { effort: 'medium' },
           // If the model declines for policy reasons, the API retries on its default fallback model.
           betas: ['server-side-fallback-2026-07-01'],
@@ -52,6 +64,7 @@ export function claudeModel(env: Env, signal: AbortSignal): AiModel {
         },
         { signal },
       )
+      return await stream.finalMessage()
     } catch (error) {
       throw explain(error)
     }

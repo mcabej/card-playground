@@ -5,7 +5,6 @@ import {
   keyLegacyHistory,
   MAX_HISTORY,
   pushHistory,
-  pushOrExtendHistory,
   STORAGE_VALUE_LIMIT,
   type StoredEntry,
 } from './history.ts'
@@ -72,21 +71,5 @@ describe('storage size', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ state, by: 'p1' })).length
     // A quarter of the limit, to leave room for what later versions add to the game.
     expect(bytes).toBeLessThan(STORAGE_VALUE_LIMIT / 4)
-  })
-})
-
-describe('pushOrExtendHistory', () => {
-  it('starts a new entry, then keeps adding to it while it is the newest', () => {
-    const first = pushOrExtendHistory(pushMany(2), null, 10)
-    expect(first.added).toEqual({ key: historyKey(3), value: 10 })
-    const again = pushOrExtendHistory(first.history, first.added, 11)
-    expect(again).toEqual({ history: first.history, dropped: [], added: null })
-  })
-
-  it('starts another entry once someone else has made one after it', () => {
-    const first = pushOrExtendHistory([], null, 10)
-    const between = pushHistory(first.history, 20).history
-    const next = pushOrExtendHistory(between, first.added, 11)
-    expect(next.history.map((entry) => entry.value)).toEqual([10, 20, 11])
   })
 })
