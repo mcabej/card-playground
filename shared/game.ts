@@ -115,6 +115,12 @@ export interface ResultSide {
 
 /** The result of one game, for stats on which characters get picked and which win. */
 export interface GameResult {
+  /**
+   * Taken from `nextId` when it is recorded or corrected, so no two results ever share one: undo never
+   * takes `nextId` back, and unlike `at` it does not depend on the clock, which can stand still while
+   * the room handles messages back to back. A result stored before it existed has 0, below any new one.
+   */
+  n: number
   at: number
   mode: DraftMode
   winner: Winner
@@ -761,24 +767,25 @@ export function isThisGame(state: GameState, gameNumber: number | undefined): bo
 
 /**
  * The results a player saw when they tapped Remove last or Clear all. The count alone misses a
- * correction, and a new result once the list is full (the oldest drops). The newest one's time
- * catches both: a new or corrected result gets the time it was recorded.
+ * correction, and a new result once the list is full (the oldest drops). The newest one's number
+ * catches both: a new or corrected result gets a number no result had before. The count stays, as
+ * it is cheap and reads well when a request is refused.
  */
 export interface SeenResults {
   count: number
-  /** The newest result's `at`, or null with no results. */
-  newestAt: number | null
+  /** The newest result's `n`, or null with no results. */
+  newest: number | null
 }
 
 export function seenResults(results: readonly GameResult[]): SeenResults {
-  return { count: results.length, newestAt: results.at(-1)?.at ?? null }
+  return { count: results.length, newest: results.at(-1)?.n ?? null }
 }
 
 /** Whether the results are still the ones the player saw. Nothing seen (an older client) always is. */
 function sawResults(state: GameState, seen: SeenResults | undefined): boolean {
   if (seen === undefined) return true
   const now = seenResults(state.results)
-  return seen.count === now.count && seen.newestAt === now.newestAt
+  return seen.count === now.count && seen.newest === now.newest
 }
 
 export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
@@ -844,6 +851,7 @@ export function upgradeGame(state: GameState): GameState {
     old.lastRandom !== undefined &&
     (old.lastRandom === null || typeof old.lastRandom.n === 'number') &&
     Array.isArray(old.results) &&
+    old.results.every((result) => typeof result.n === 'number') &&
     old.resultRecorded !== undefined &&
     old.gameNumber !== undefined &&
     old.teamSize !== undefined &&
@@ -876,6 +884,9 @@ export function upgradeGame(state: GameState): GameState {
   // A result from before they were numbered reads as older than any new one, so it never shows again.
   if (next.lastRandom) next.lastRandom.n ??= 0
   next.results ??= []
+  // Results stored before they were numbered get 0: card ids start at 1, so no new result has it.
+  // The same 0 every time, so an undo snapshot upgraded later still matches what players saw.
+  for (const result of next.results) result.n ??= 0
   next.resultRecorded ??= false
   // A room saved before games were numbered is on its first numbered game.
   next.gameNumber ??= FIRST_GAME_NUMBER
@@ -1277,6 +1288,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const last = state.resultRecorded ? state.results.at(-1) : undefined
       if (last?.winner === winner) return false
       const result: GameResult = {
+        n: state.nextId++,
         at: ctx.now,
         mode: state.mode,
         winner,

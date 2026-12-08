@@ -3039,6 +3039,12 @@ button {
   width: 7.5em;
 }
 
+/* A refused or unanswered Clear all or Remove last: the list looks unchanged, so this says why. */
+.sheet-body > .results-notice {
+  margin-top: 8px;
+  color: var(--text);
+}
+
 .sheet-body > .results-confirm {
   margin-top: 8px;
   background: rgba(208, 87, 75, 0.16);

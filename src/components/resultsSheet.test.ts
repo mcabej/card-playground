@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { GameResult, Winner } from '../../shared/game.ts'
-import { keepArmed, resultsKey, winnerRenamed } from './resultsSheet.ts'
+import { keepArmed, resultsKey, settleRequests, winnerRenamed, type ResultsRequest } from './resultsSheet.ts'
 
 const result = (winner: Winner, names = { p1: 'Alex', p2: 'Pat' }, at = 0): GameResult => ({
+  n: at,
   at,
   mode: 'sharedPool',
   winner,
@@ -39,6 +40,53 @@ describe('resultsKey', () => {
     // A correction keeps the count but changes the winner and time.
     expect(resultsKey([result('p2', undefined, 3)])).not.toBe(resultsKey(one))
     expect(resultsKey([])).not.toBe(resultsKey(one))
+  })
+})
+
+describe('settleRequests', () => {
+  const clear = (id: number | null = 1): ResultsRequest => ({ kind: 'clear', id })
+  const remove = (id: number | null = 1): ResultsRequest => ({ kind: 'remove', id })
+
+  it('waits while the room has not answered', () => {
+    expect(settleRequests([clear()], ['waiting'])).toEqual({ done: false, notice: null })
+    expect(settleRequests([remove(1), remove(2)], ['changed', 'waiting'])).toEqual({ done: false, notice: null })
+  })
+
+  it('says nothing when the table changed', () => {
+    expect(settleRequests([clear()], ['changed'])).toEqual({ done: true, notice: null })
+    expect(settleRequests([remove()], ['changed'])).toEqual({ done: true, notice: null })
+  })
+
+  it('says a refused clear or removal kept the results, and to check and try again', () => {
+    expect(settleRequests([clear()], ['unchanged'])).toEqual({
+      done: true,
+      notice: 'The results changed before this reached the table, so nothing was cleared. Check the list and confirm again.',
+    })
+    expect(settleRequests([remove()], ['unchanged'])).toEqual({
+      done: true,
+      notice: 'The results changed before this reached the table, so nothing was removed. Check the list and tap Remove last again if you still mean to.',
+    })
+  })
+
+  it('says nothing about the second tap of a double tap once the first removed one', () => {
+    expect(settleRequests([remove(1), remove(2)], ['changed', 'unchanged'])).toEqual({ done: true, notice: null })
+    // Both refused: the other player changed the list first, so the player is told.
+    expect(settleRequests([remove(1), remove(2)], ['unchanged', 'unchanged']).notice).toMatch(/nothing was removed/)
+  })
+
+  it('says when it is not known, and when nothing was sent', () => {
+    expect(settleRequests([clear()], ['unknown'])).toEqual({
+      done: true,
+      notice: 'The connection dropped before the table answered, so it is not known whether the results were cleared. Look at the list to see.',
+    })
+    expect(settleRequests([remove()], ['unknown']).notice).toBe(
+      'The connection dropped before the table answered, so it is not known whether the last result was removed. Look at the list to see.',
+    )
+    expect(settleRequests([clear(null)], ['unknown'])).toEqual({
+      done: true,
+      notice: 'Not connected to the table, so nothing was cleared. Try again once it reconnects.',
+    })
+    expect(settleRequests([remove(null)], ['unknown']).notice).toBe('Not connected to the table, so nothing was removed. Try again once it reconnects.')
   })
 })
 

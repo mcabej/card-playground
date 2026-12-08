@@ -542,11 +542,11 @@ function isShortString(value: unknown, max: number): value is string {
 
 function parseSeenResults(value: unknown): SeenResults | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const { count, newestAt } = value as Record<string, unknown>
+  const { count, newest } = value as Record<string, unknown>
   if (!isInt(count, 0, MAX_RESULTS)) return null
-  // No results has no newest one, and any result has one.
-  if (count === 0 ? newestAt !== null : !isInt(newestAt, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)) return null
-  return { count: count as number, newestAt: newestAt as number | null }
+  // No results has no newest one, and any result has one: 0 (stored before results were numbered) or more.
+  if (count === 0 ? newest !== null : !isInt(newest, 0, Number.MAX_SAFE_INTEGER)) return null
+  return { count: count as number, newest: newest as number | null }
 }
 
 function isInt(value: unknown, min: number, max: number): boolean {

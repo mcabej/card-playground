@@ -334,6 +334,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
             state={state}
             seat={seat}
             dispatch={dispatch}
+            outcomeOf={fullGame.outcomeOf}
             onClose={() => {
               setResultsOpen(false)
               menuOpener.current?.focus()

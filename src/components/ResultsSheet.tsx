@@ -11,17 +11,21 @@ import {
   type Seat,
   type Winner,
 } from '../../shared/game.ts'
-import { keepArmed, resultsKey, winnerRenamed } from './resultsSheet.ts'
+import type { ActionOutcome } from '../game/useLocalGame.ts'
+import { keepArmed, resultsKey, settleRequests, winnerRenamed, type ResultsRequest } from './resultsSheet.ts'
 
 interface Props {
   state: GameState
   seat: Seat
-  dispatch: (action: Action) => void
+  /** Returns the action's number for `outcomeOf`, or null when it could not be sent. */
+  dispatch: (action: Action) => number | null
+  /** What became of an action (GameApi.outcomeOf): a refused Clear all or Remove last says so. */
+  outcomeOf: (id: number) => ActionOutcome
   onClose: () => void
 }
 
 /** Who won this game, and every recorded game with the numbers across them. Shared by both players. */
-export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
+export function ResultsSheet({ state, seat, dispatch, outcomeOf, onClose }: Props) {
   const { results } = state
   // Clear all was tapped once and waits for Confirm, since it takes every result away at once. It is
   // armed for the results as they were then: once they change (the other player records, corrects or
@@ -34,6 +38,29 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
   const confirming = results.length > 0 && kept !== null
   // Sent with Remove last and Clear all: the room refuses them if the results changed since.
   const seen = seenResults(results)
+
+  // Clear all and Remove last taps the room has not answered yet, and what to tell the player once it
+  // has: a refusal leaves the list as it was, which would otherwise look like nothing happened.
+  const [requests, setRequests] = useState<ResultsRequest[]>([])
+  const [notice, setNotice] = useState<string | null>(null)
+  if (requests.length > 0) {
+    const settled = settleRequests(requests, requests.map(({ id }) => (id === null ? 'unknown' : outcomeOf(id))))
+    if (settled.done) {
+      setRequests([])
+      setNotice(settled.notice)
+    }
+  }
+  const send = (kind: ResultsRequest['kind'], action: Action) => {
+    const id = dispatch(action)
+    setNotice(null)
+    // Taps sent before the room answered the last are settled together, so a double tap is one answer.
+    setRequests((waiting) => [...waiting, { kind, id }])
+  }
+  const noticeLine = notice && (
+    <p className="sheet-note results-notice" role="alert">
+      {notice}
+    </p>
+  )
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
@@ -70,7 +97,10 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
           <WhoWon state={state} seat={seat} dispatch={dispatch} />
 
           {results.length === 0 ? (
-            <p className="sheet-note results-empty">No games recorded yet. When a game ends, tap who won above.</p>
+            <>
+              <p className="sheet-note results-empty">No games recorded yet. When a game ends, tap who won above.</p>
+              {noticeLine}
+            </>
           ) : (
             <>
               <h3 className="sheet-subheading">Across {plural(stats.games, 'game')}</h3>
@@ -106,7 +136,7 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
               <h3 className="sheet-subheading">Games, newest first</h3>
               <ol className="results-games">
                 {newestFirst.map((result, i) => (
-                  <GameRow key={`${result.at}-${i}`} result={result} current={i === 0 && state.resultRecorded} />
+                  <GameRow key={`${result.n}-${i}`} result={result} current={i === 0 && state.resultRecorded} />
                 ))}
               </ol>
               {/*
@@ -121,14 +151,14 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
                     className="btn btn-danger"
                     onClick={(event) => {
                       event.stopPropagation()
-                      dispatch({ type: 'clearResults', seen })
+                      send('clear', { type: 'clearResults', seen })
                       setArmedFor(null)
                     }}
                   >
                     Clear {plural(results.length, 'result')}
                   </button>
                 ) : (
-                  <button type="button" className="btn" onClick={() => dispatch({ type: 'removeLastResult', seen })}>
+                  <button type="button" className="btn" onClick={() => send('remove', { type: 'removeLastResult', seen })}>
                     Remove last
                   </button>
                 )}
@@ -143,6 +173,7 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
                     onClick={(event) => {
                       event.stopPropagation()
                       setArmedFor(key)
+                      setNotice(null)
                     }}
                   >
                     Clear all
@@ -154,6 +185,7 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
                   This clears every result for both players. Tap the red button to confirm, or anywhere else to keep them.
                 </p>
               )}
+              {noticeLine}
 
               {stats.characters.length > 0 && (
                 <>
@@ -205,7 +237,7 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
  * changes nothing, and another answer corrects it, so a double tap never records twice. Each tap
  * names this game's number, so one that arrives after the other player started a new game is refused.
  */
-function WhoWon({ state, seat, dispatch }: Omit<Props, 'onClose'>) {
+function WhoWon({ state, seat, dispatch }: Pick<Props, 'state' | 'seat' | 'dispatch'>) {
   const recorded = state.resultRecorded ? state.results.at(-1) : undefined
   const label = (winner: Winner) =>
     winner === 'draw' ? 'Draw' : winner === seat ? `${state.players[winner].name} (you)` : state.players[winner].name

@@ -2879,6 +2879,7 @@ describe('game results', () => {
     const state = record(before, 'p1', ctx({ now: 9000 }))
     expect(state.results).toEqual([
       {
+        n: before.nextId,
         at: 9000,
         mode: 'sharedPool',
         winner: 'p1',
@@ -3018,13 +3019,13 @@ describe('game results', () => {
     // Josh confirms Clear all for one result, but Sam's new result reaches the room first.
     const one = record(setup(), 'p1', ctx({ now: 5000 }))
     const seen = seenResults(one.results)
-    expect(seen).toEqual({ count: 1, newestAt: 5000 })
+    expect(seen).toEqual({ count: 1, newest: one.results[0].n })
     const two = record(applyAction(one, { type: 'newGame', mode: 'sharedPool' }, asP2), 'p2', ctx({ seat: 'p2', now: 6000 }))
     expect(applyAction(two, { type: 'clearResults', seen }, ctx())).toBe(two)
     // A correction keeps the count, but is still a result they did not see.
     const corrected = record(one, 'draw', ctx({ seat: 'p2', now: 6000 }))
     expect(applyAction(corrected, { type: 'clearResults', seen }, ctx())).toBe(corrected)
-    // At the cap a new result keeps the count too: the newest time tells them apart.
+    // At the cap a new result keeps the count too: the newest number tells them apart.
     let full = sharedGame()
     for (let i = 0; i < MAX_RESULTS; i++) full = record(applyAction(full, { type: 'newGame', mode: 'sharedPool' }, ctx()), 'p1', ctx({ now: i }))
     const fullSeen = seenResults(full.results)
@@ -3050,6 +3051,52 @@ describe('game results', () => {
     expect(applyAction(once, { type: 'removeLastResult' }, ctx()).results).toEqual([])
   })
 
+  it('tells a result from its correction or a newer one in the same millisecond', () => {
+    // The room's clock stands still while it handles messages back to back.
+    const same = ctx({ now: 5000 })
+    const won = record(setup(), 'p1', same)
+    const seen = seenResults(won.results)
+    const draw = record(won, 'draw', ctx({ seat: 'p2', now: 5000 }))
+    expect(draw.results[0].at).toBe(won.results[0].at)
+    expect(draw.results[0].n).not.toBe(won.results[0].n)
+    expect(applyAction(draw, { type: 'clearResults', seen }, same)).toBe(draw)
+    expect(applyAction(draw, { type: 'removeLastResult', seen }, same)).toBe(draw)
+    // At the cap, every result in the same millisecond: a new one still gets through no request made before it.
+    let full = sharedGame()
+    for (let i = 0; i < MAX_RESULTS; i++) full = record(applyAction(full, { type: 'newGame', mode: 'sharedPool' }, same), 'p1', same)
+    const fullSeen = seenResults(full.results)
+    const more = record(applyAction(full, { type: 'newGame', mode: 'sharedPool' }, same), 'p2', same)
+    expect(seenResults(more.results).count).toBe(fullSeen.count)
+    expect(applyAction(more, { type: 'clearResults', seen: fullSeen }, same)).toBe(more)
+    expect(applyAction(more, { type: 'removeLastResult', seen: fullSeen }, same)).toBe(more)
+  })
+
+  it('numbers results from the card id counter, which undo never takes back', () => {
+    const before = setup()
+    const won = record(before, 'p1')
+    expect(won.results[0].n).toBe(before.nextId)
+    expect(won.nextId).toBe(before.nextId + 1)
+    // Undone and recorded again: the same winner, the same time, but not the same result.
+    const again = record(restoreSnapshot(won, before), 'p1')
+    expect(again.results[0].n).not.toBe(won.results[0].n)
+    expect(applyAction(again, { type: 'clearResults', seen: seenResults(won.results) }, ctx())).toBe(again)
+  })
+
+  it('numbers results stored before they had numbers below any new one', () => {
+    const stored = record(record(applyAction(record(setup(), 'p1'), { type: 'newGame', mode: 'sharedPool' }, ctx()), 'p2'), 'draw')
+    const old = structuredClone(stored) as unknown as { results: Record<string, unknown>[] }
+    for (const result of old.results) delete result.n
+    const state = upgradeGame(old as unknown as GameState)
+    expect(state.results.map((result) => result.n)).toEqual([0, 0])
+    expect(upgradeGame(state)).toBe(state)
+    // Card ids start at 1, so a result recorded from now on never has 0.
+    const corrected = record(state, 'p1')
+    expect(corrected.results.at(-1)!.n).toBeGreaterThan(0)
+    expect(applyAction(corrected, { type: 'clearResults', seen: seenResults(state.results) }, ctx())).toBe(corrected)
+    // What the player saw of the upgraded list still clears it.
+    expect(applyAction(state, { type: 'clearResults', seen: seenResults(state.results) }, ctx()).results).toEqual([])
+  })
+
   it('fills in no results for a game or undo snapshot saved before they existed', () => {
     const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
     delete old.results
@@ -3063,6 +3110,7 @@ describe('game results', () => {
 
   describe('resultStats', () => {
     const result = (winner: 'p1' | 'p2' | 'draw', p1: string[], p2: string[], defeated: string[] = [], names = { p1: 'Josh', p2: 'Sam' }): GameResult => ({
+      n: 0,
       at: 0,
       mode: 'sharedPool',
       winner,

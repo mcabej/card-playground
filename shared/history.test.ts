@@ -104,6 +104,7 @@ describe('storage size', () => {
     const onBoard = LAYOUT_LIMITS.rows * GAME_SETTING_INFO.slotsPerRow.max
     const cardNames = Object.keys(state.cards).map(() => text(limits.name))
     const result: GameResult = {
+      n: Number.MAX_SAFE_INTEGER,
       at: Date.now(),
       mode: 'ownDecks',
       winner: 'p1',
