@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { applyAction, createGame, type Action, type GameState, type Seat } from '../../shared/game.ts'
 import { restoreSnapshot } from '../../shared/history.ts'
 import type { AiEntry, ServerMessage } from '../../shared/protocol.ts'
@@ -8,7 +8,10 @@ import { useLocalScenarios, type SavedScenarios } from './savedScenarios.ts'
 /** What the board needs from a game, wherever the game actually runs. */
 export interface GameApi {
   state: GameState
-  dispatch: (action: Action) => void
+  /** Sends an action. Returns its number for `outcomeOf`, or null when it could not be sent (no connection). */
+  dispatch: (action: Action) => number | null
+  /** What became of the action `dispatch` numbered `id`. */
+  outcomeOf: (id: number) => ActionOutcome
   undo: () => void
   canUndo: boolean
   /** The AI helper chat. Null where there is no room to run it (a practice game). */
@@ -35,36 +38,68 @@ export interface AiChat {
 
 export type AiResult = Omit<Extract<ServerMessage, { type: 'aiResult' }>, 'type'>
 
+/**
+ * What became of a sent action: still `waiting` for the room, `changed` the table, `unchanged` (refused
+ * or nothing to do), or `unknown` (the connection dropped before the room answered, so it may or may not have happened).
+ */
+export type ActionOutcome = 'waiting' | 'changed' | 'unchanged' | 'unknown'
+
+/** Answers kept per game: a component only asks about its own latest few actions. */
+const KEPT_OUTCOMES = 200
+
+/** Notes an action's answer, forgetting the oldest past KEPT_OUTCOMES. A forgotten one reads as `unknown`. */
+export function noteOutcome(outcomes: Map<number, ActionOutcome>, id: number, outcome: ActionOutcome) {
+  outcomes.set(id, outcome)
+  for (const old of outcomes.keys()) {
+    if (outcomes.size <= KEPT_OUTCOMES) break
+    outcomes.delete(old)
+  }
+}
+
 const MAX_UNDO = 50
+
+interface History {
+  present: GameState
+  past: GameState[]
+}
 
 /** A game that lives only in this browser tab. Replaced by a shared room in the live-sync step. */
 export function useLocalGame(seat: Seat): GameApi {
-  const [history, setHistory] = useState(() => ({
+  const [history, setHistory] = useState<History>(() => ({
     present: createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, Math.random),
-    past: [] as GameState[],
+    past: [],
   }))
+  // The same history, up to date between renders: each action is applied at once, so its answer is
+  // known before dispatch returns, and a second dispatch in the same tap builds on the first.
+  const current = useRef(history)
+  const outcomes = useRef(new Map<number, ActionOutcome>())
+  const lastId = useRef(0)
+  const commit = useCallback((next: History) => {
+    current.current = next
+    setHistory(next)
+  }, [])
 
   const dispatch = useCallback(
-    (action: Action) =>
-      setHistory((history) => {
-        const next = applyAction(history.present, action, { seat, random: Math.random, now: Date.now() })
-        if (next === history.present) return history
-        return { present: next, past: [...history.past.slice(-(MAX_UNDO - 1)), history.present] }
-      }),
-    [seat],
+    (action: Action) => {
+      const history = current.current
+      const next = applyAction(history.present, action, { seat, random: Math.random, now: Date.now() })
+      const id = ++lastId.current
+      noteOutcome(outcomes.current, id, next === history.present ? 'unchanged' : 'changed')
+      if (next !== history.present) commit({ present: next, past: [...history.past.slice(-(MAX_UNDO - 1)), history.present] })
+      return id
+    },
+    [seat, commit],
   )
 
-  const undo = useCallback(
-    () =>
-      setHistory((history) =>
-        history.past.length === 0
-          ? history
-          : { present: restoreSnapshot(history.present, history.past[history.past.length - 1]), past: history.past.slice(0, -1) },
-      ),
-    [],
-  )
+  const outcomeOf = useCallback((id: number) => outcomes.current.get(id) ?? 'unknown', [])
+
+  const undo = useCallback(() => {
+    const history = current.current
+    if (history.past.length === 0) return
+    commit({ present: restoreSnapshot(history.present, history.past[history.past.length - 1]), past: history.past.slice(0, -1) })
+  }, [commit])
 
   const scenarios = useLocalScenarios(history.present, dispatch)
 
-  return { state: history.present, dispatch, undo, canUndo: history.past.length > 0, ai: null, scenarios }
+  return { state: history.present, dispatch, outcomeOf, undo, canUndo: history.past.length > 0, ai: null, scenarios }
 }

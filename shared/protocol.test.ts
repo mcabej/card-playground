@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isAiRequestId, isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newAiRequestId, newRoomId, parseClientMessage } from './protocol.ts'
+import { isActionSeq, isAiRequestId, isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newAiRequestId, newRoomId, parseClientMessage } from './protocol.ts'
 import { aiEntryText, MAX_AI_RESULT_MESSAGE, parseAiResult } from './protocol.ts'
 import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, NOTE_MAX, TRACKER_LIMITS } from './game.ts'
 
@@ -580,5 +580,33 @@ describe('parseAiResult', () => {
     const result = parseAiResult({ ...good, message: 'x'.repeat(MAX_AI_RESULT_MESSAGE * 3) })
     expect(result?.message.length).toBe(MAX_AI_RESULT_MESSAGE)
     expect(result?.message.endsWith('…')).toBe(true)
+  })
+})
+
+describe('action numbers', () => {
+  const flip = { type: 'flipCoin' }
+
+  it('keeps an action number, and still takes an action without one from an older browser', () => {
+    expect(parse({ type: 'action', action: flip, seq: 1 })).toEqual({ type: 'action', action: flip, seq: 1 })
+    expect(parse({ type: 'action', action: flip, seq: Number.MAX_SAFE_INTEGER })).toEqual({ type: 'action', action: flip, seq: Number.MAX_SAFE_INTEGER })
+    expect(parse({ type: 'action', action: flip })).toEqual({ type: 'action', action: flip })
+  })
+
+  it('refuses the whole message when its number is malformed', () => {
+    for (const seq of [0, -1, 1.5, '1', null, true, [1], {}, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(parse({ type: 'action', action: flip, seq })).toBeNull()
+    }
+    expect(parseClientMessage('{"type":"action","action":{"type":"flipCoin"},"seq":1e400}')).toBeNull()
+  })
+
+  it('still refuses a bad action that has a good number', () => {
+    expect(parse({ type: 'action', action: { type: 'nope' }, seq: 1 })).toBeNull()
+  })
+
+  it('checks numbers with isActionSeq', () => {
+    expect(isActionSeq(1)).toBe(true)
+    expect(isActionSeq(0)).toBe(false)
+    expect(isActionSeq(2.5)).toBe(false)
+    expect(isActionSeq('3')).toBe(false)
   })
 })

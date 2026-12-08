@@ -41,7 +41,11 @@ import { isSavedScenarioId, MAX_SENT_SCENARIO_NAME, type SavedScenarioInfo } fro
 export type ClientMessage =
   /** Sent on every (re)connect. `token` identifies this browser, so it gets its seat back. */
   | { type: 'hello'; token: string; name: string }
-  | { type: 'action'; action: Action }
+  /**
+   * `seq` numbers this browser's actions on one connection, each above the last, so the room's state
+   * messages can say which it has dealt with. Optional: a browser from before it existed sends none.
+   */
+  | { type: 'action'; action: Action; seq?: number }
   | { type: 'undo' }
   /**
    * Asks the AI helper to change the game. Only the player who sends it sees the passcode. `id` is
@@ -190,6 +194,8 @@ export type ServerMessage =
       online: Seat[]
       /** Seats someone has joined (online or not). */
       taken: Seat[]
+      /** The latest numbered action from this connection the room has dealt with. Null before the first. */
+      ack: ActionAck | null
     }
   | { type: 'full' }
   /** The AI helper chat, shared by both players. Sent on joining and whenever it changes. */
@@ -207,6 +213,21 @@ export type ServerMessage =
   | { type: 'scenarios'; list: SavedScenarioInfo[] }
   /** The answer to this browser's last save, load, rename or delete of a saved scenario: done, or why not, in plain words. */
   | { type: 'scenarioResult'; ok: boolean; message: string; request?: number }
+
+/**
+ * The room's answer to a connection's numbered actions. The room deals with them in order, so every
+ * action numbered up to `seq` has been dealt with too.
+ */
+export interface ActionAck {
+  seq: number
+  /** Whether action `seq` changed the table. False when it was refused or changed nothing. */
+  changed: boolean
+}
+
+/** Whether a value can be an action's `seq`. */
+export function isActionSeq(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 1
+}
 
 const ROOM_ID = /^[a-z0-9]{4,12}$/
 
@@ -248,7 +269,9 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return { type: 'undo' }
     case 'action': {
       const action = parseAction(value.action)
-      return action ? { type: 'action', action } : null
+      if (!action) return null
+      if (value.seq === undefined) return { type: 'action', action }
+      return isActionSeq(value.seq) ? { type: 'action', action, seq: value.seq } : null
     }
     case 'saveScenario':
     case 'loadSavedScenario':

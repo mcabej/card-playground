@@ -16,7 +16,7 @@ import {
   startRequest,
   type ScenarioCall,
 } from './scenarioRequests.ts'
-import type { AiChat, AiResult, GameApi } from './useLocalGame.ts'
+import { noteOutcome, type ActionOutcome, type AiChat, type AiResult, type GameApi } from './useLocalGame.ts'
 
 export type RoomStatus = 'connecting' | 'open' | 'reconnecting' | 'full'
 
@@ -50,6 +50,24 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
     [updateRequests],
   )
   const socket = useRef<WebSocket | null>(null)
+  // Actions are numbered for the room's answers. Never reset, so a number is never reused, even
+  // across connections (the room only needs them to go up on each one).
+  const lastSeq = useRef(0)
+  // Numbered actions sent on the open connection that the room hasn't answered yet, oldest first.
+  const waiting = useRef<number[]>([])
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<number, ActionOutcome>>(() => new Map())
+
+  /** Settles the waiting actions numbered up to `upTo`: that one has `outcome`, any before it no answer of its own. */
+  const settle = useCallback((upTo: number, outcome: ActionOutcome) => {
+    const done = waiting.current.filter((seq) => seq <= upTo)
+    if (done.length === 0) return
+    waiting.current = waiting.current.filter((seq) => seq > upTo)
+    setOutcomes((outcomes) => {
+      const next = new Map(outcomes)
+      for (const seq of done) noteOutcome(next, seq, seq === upTo ? outcome : 'unknown')
+      return next
+    })
+  }, [])
 
   useEffect(() => {
     let closed = false
@@ -91,6 +109,8 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
           if (result) setAiResult(result)
           return
         }
+        // In the same render as the state it came with, so the answer and the table it led to show together.
+        if (message.ack) settle(message.ack.seq, message.ack.changed ? 'changed' : 'unchanged')
         setLatest(message)
         setStatus('open')
       }
@@ -99,6 +119,8 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
         if (socket.current !== ws) return
         // An answer to a request on this socket will never come.
         settleRequests(giveUp(requestsRef.current, requestsRef.current.waiting))
+        // Nor to its numbered actions: the room may or may not have dealt with them.
+        settle(Infinity, 'unknown')
         if (closed) return
         setStatus('reconnecting')
         // Back off a little more each time, up to 5 seconds.
@@ -113,7 +135,7 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
       clearTimeout(requestTimer.current)
       socket.current?.close()
     }
-  }, [roomId, token, name, requestsRef, settleRequests])
+  }, [roomId, token, name, requestsRef, settleRequests, settle])
 
   /** False when the socket is not open, so the message was not sent. */
   const send = useCallback((message: ClientMessage) => {
@@ -121,7 +143,20 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
     socket.current.send(JSON.stringify(message))
     return true
   }, [])
-  const dispatch = useCallback((action: Action) => send({ type: 'action', action }), [send])
+  const dispatch = useCallback(
+    (action: Action) => {
+      const seq = lastSeq.current + 1
+      if (!send({ type: 'action', action, seq })) return null
+      lastSeq.current = seq
+      waiting.current.push(seq)
+      return seq
+    },
+    [send],
+  )
+  const outcomeOf = useCallback(
+    (seq: number): ActionOutcome => (waiting.current.includes(seq) ? 'waiting' : (outcomes.get(seq) ?? 'unknown')),
+    [outcomes],
+  )
   const undo = useCallback(() => send({ type: 'undo' }), [send])
   const ask = useCallback((id: string, text: string, passcode: string) => send({ type: 'askAi', id, text, passcode }), [send])
 
@@ -193,7 +228,7 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
     : null
 
   const game: GameApi | null = latest
-    ? { state: latest.state as GameState, dispatch, undo, canUndo: latest.canUndo, ai, scenarios }
+    ? { state: latest.state as GameState, dispatch, outcomeOf, undo, canUndo: latest.canUndo, ai, scenarios }
     : null
 
   return {

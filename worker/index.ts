@@ -12,7 +12,7 @@ import {
 } from '../shared/game.ts'
 import { runAiRequest } from '../shared/aiHelper.ts'
 import { HISTORY_PREFIX, keyLegacyHistory, liftNextId, pushHistory, restoreSnapshot, type StoredEntry } from '../shared/history.ts'
-import { isRoomId, parseClientMessage, type AiEntry, type AiReason, type ServerMessage } from '../shared/protocol.ts'
+import { isRoomId, parseClientMessage, type ActionAck, type AiEntry, type AiReason, type ServerMessage } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
 import {
   addSaved,
@@ -29,6 +29,7 @@ import {
   type SavedScenarioInfo,
 } from '../shared/savedScenarios.ts'
 import { parseScenario, scenarioFromState } from '../shared/scenario.ts'
+import { ackAfter, takesSeq } from './acks.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
 import { checkRequest, holdInFlight, lastLogOf, socketsOnSeat, whoHears, type Checking } from './aiRequests.ts'
 import { addEntry, loadTranscript, withReply } from './transcript.ts'
@@ -55,6 +56,8 @@ type ScenarioReply = (ok: boolean, message: string) => void
 interface SocketInfo {
   token: string | null
   seat: Seat | null
+  /** The answer to this connection's latest numbered action. Missing on a socket from before numbers. */
+  ack?: ActionAck | null
 }
 
 interface HistoryEntry {
@@ -201,7 +204,8 @@ export class GameRoom extends DurableObject<Env> {
         ws.close(4000, 'Room is full')
         return
       }
-      ws.serializeAttachment({ token: message.token, seat } satisfies SocketInfo)
+      // Keeps the answer to the numbered actions, in case a browser says hello twice on one connection.
+      ws.serializeAttachment({ ...info, token: message.token, seat } satisfies SocketInfo)
       const named = applyAction(this.game, { type: 'setName', seat, name: message.name }, this.context(seat))
       const saved = named !== this.game && this.save(() => this.ctx.storage.kv.put('game', named))
       if (saved) this.game = named
@@ -254,14 +258,26 @@ export class GameRoom extends DurableObject<Env> {
       }
     }
 
-    await this.play(ws, seat, message.action)
+    // A replayed number: refused, and the state resent so this browser is back in step.
+    if (!takesSeq(info.ack, message.seq)) return this.sendState(ws)
+    await this.play(ws, seat, message.action, message.seq)
   }
 
-  /** Applies a seat's move, stores it with an undo step, and sends the new game to everyone. False when nothing changed. */
-  private async play(ws: WebSocket, seat: Seat, action: Action): Promise<boolean> {
+  /**
+   * Applies a seat's move, stores it with an undo step, and sends the new game to everyone. False
+   * when nothing changed. `seq` is the move's number from this browser: the state sent back to it
+   * says the room dealt with it, and whether it changed the table.
+   */
+  private async play(ws: WebSocket, seat: Seat, action: Action, seq?: number): Promise<boolean> {
+    const answer = (changed: boolean) => {
+      // On the socket, so it holds while the room sleeps between moves.
+      const info = ws.deserializeAttachment() as SocketInfo
+      if (seq !== undefined) ws.serializeAttachment({ ...info, ack: ackAfter(info.ack, seq, changed) } satisfies SocketInfo)
+    }
     const next = applyAction(this.game, action, this.context(seat))
     if (next === this.game) {
       // Not allowed or no change. Resend the state so this browser is back in step.
+      answer(false)
       this.sendState(ws)
       return false
     }
@@ -274,11 +290,13 @@ export class GameRoom extends DurableObject<Env> {
       for (const key of dropped) this.ctx.storage.kv.delete(key)
     })
     if (!saved) {
+      answer(false)
       this.sendState(ws)
       return false
     }
     this.history = history
     this.game = next
+    answer(true)
     this.broadcast()
     await this.keepAliveAfterSave()
     return true
@@ -575,7 +593,7 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   private sendState(ws: WebSocket, closing?: WebSocket) {
-    const { seat } = ws.deserializeAttachment() as SocketInfo
+    const { seat, ack } = ws.deserializeAttachment() as SocketInfo
     if (!seat) return
     const online = new Set<Seat>()
     for (const other of this.ctx.getWebSockets()) {
@@ -590,6 +608,7 @@ export class GameRoom extends DurableObject<Env> {
       canUndo: this.history.at(-1)?.value.by === seat,
       online: [...online],
       taken: SEATS.filter((s) => this.seats[s] !== null),
+      ack: ack ?? null,
     })
   }
 
