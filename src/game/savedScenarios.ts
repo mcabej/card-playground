@@ -28,8 +28,9 @@ export interface SavedScenarios {
   list: SavedScenarioInfo[]
   /**
    * Saves the whole table under a name. Each of save, load, rename and remove returns the request's
-   * number, which `result.id` carries once it has ended, or null when it was refused before it started
-   * (then `result` says why).
+   * number, which `result.id` carries once it has ended, or null when nothing was started:
+   * - while a request waits (`busy`): nothing is sent and nothing changes; `result` stays null;
+   * - otherwise, refused before sending (a bad name, no connection): `result` says why, under a number of its own.
    */
   save: (name: string) => number | null
   /** Replaces the table with a saved scenario, as this player's move (it can be undone). */
@@ -41,9 +42,9 @@ export interface SavedScenarios {
   /** Downloads a saved scenario as a file. Null in a room: a room's scenarios hold both players' hidden cards. */
   exportFile: ((id: string) => void) | null
   /**
-   * How the latest request ended: what was done, or why not, in plain words. Null while it waits for
-   * the room, and once a new one starts. In a room, a request the room doesn't answer within
-   * REQUEST_TIMEOUT_MS, or whose connection drops first, ends with ok false and NO_ANSWER.
+   * How the latest request ended: what was done, or why not, in plain words. Null from the moment a
+   * request starts until it ends, whatever is called meanwhile. In a room, a request the room doesn't
+   * answer within REQUEST_TIMEOUT_MS, or whose connection drops first, ends with ok false and NO_ANSWER.
    */
   result: ScenarioRequestResult | null
   /** `result`'s message when it failed, else null. Kept for screens that only show refusals. */

@@ -1,10 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Action, GameState, Seat } from '../../shared/game.ts'
 import { parseAiResult, type ClientMessage, type ServerMessage } from '../../shared/protocol.ts'
-import { checkNewSaved, renameSaved as renameSavedInList, type SavedScenarioInfo } from '../../shared/savedScenarios.ts'
+import type { SavedScenarioInfo } from '../../shared/savedScenarios.ts'
 import type { Scenario } from '../../shared/scenario.ts'
 import { useScenarioRequests, type SavedScenarios } from './savedScenarios.ts'
-import { answer, begin, busyOf, clearResult, errorOf, giveUp, NOT_CONNECTED, refuse, REQUEST_TIMEOUT_MS, WAIT_FOR_LAST } from './scenarioRequests.ts'
+import {
+  answer,
+  busyOf,
+  clearResult,
+  errorOf,
+  giveUp,
+  NOT_CONNECTED,
+  refuse,
+  REQUEST_TIMEOUT_MS,
+  startRequest,
+  type ScenarioCall,
+} from './scenarioRequests.ts'
 import type { AiChat, AiResult, GameApi } from './useLocalGame.ts'
 
 export type RoomStatus = 'connecting' | 'open' | 'reconnecting' | 'full'
@@ -30,6 +41,14 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
   const [savedList, setSavedList] = useState<SavedScenarioInfo[]>([])
   const { requests, ref: requestsRef, update: updateRequests } = useScenarioRequests()
   const requestTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** Stores an answer or a give-up. Once nothing waits, the time limit is cleared, so it can't outlive its request. */
+  const settleRequests = useCallback(
+    (next: ReturnType<typeof answer>) => {
+      updateRequests(next)
+      if (!busyOf(next)) clearTimeout(requestTimer.current)
+    },
+    [updateRequests],
+  )
   const socket = useRef<WebSocket | null>(null)
 
   useEffect(() => {
@@ -46,6 +65,8 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
         ws.send(JSON.stringify({ type: 'hello', token, name } satisfies ClientMessage))
       }
       ws.onmessage = (event) => {
+        // A socket this hook has already replaced speaks for nothing now.
+        if (socket.current !== ws) return
         const message = JSON.parse(event.data as string) as ServerMessage
         if (message.type === 'full') {
           closed = true
@@ -61,7 +82,7 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
           return
         }
         if (message.type === 'scenarioResult') {
-          updateRequests(answer(requestsRef.current, message))
+          settleRequests(answer(requestsRef.current, message))
           return
         }
         if (message.type === 'aiResult') {
@@ -74,8 +95,10 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
         setStatus('open')
       }
       ws.onclose = () => {
+        // A replaced socket closing late must not fail a request sent on the new one.
+        if (socket.current !== ws) return
         // An answer to a request on this socket will never come.
-        updateRequests(giveUp(requestsRef.current, requestsRef.current.waiting))
+        settleRequests(giveUp(requestsRef.current, requestsRef.current.waiting))
         if (closed) return
         setStatus('reconnecting')
         // Back off a little more each time, up to 5 seconds.
@@ -90,7 +113,7 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
       clearTimeout(requestTimer.current)
       socket.current?.close()
     }
-  }, [roomId, token, name, requestsRef, updateRequests])
+  }, [roomId, token, name, requestsRef, settleRequests])
 
   /** False when the socket is not open, so the message was not sent. */
   const send = useCallback((message: ClientMessage) => {
@@ -102,51 +125,39 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
   const undo = useCallback(() => send({ type: 'undo' }), [send])
   const ask = useCallback((id: string, text: string, passcode: string) => send({ type: 'askAi', id, text, passcode }), [send])
 
-  /** A request refused before it was sent: null, with the reason in `result`. */
+  /** A refusal before sending (no connection). Only when nothing waits, so a waiting request's result stays null. */
   const refuseRequest = useCallback(
     (message: string) => {
-      updateRequests(refuse(requestsRef.current, message))
+      if (!busyOf(requestsRef.current)) updateRequests(refuse(requestsRef.current, message))
       return null
     },
     [requestsRef, updateRequests],
   )
   /**
-   * Sends a saved-scenario request with its number, which the room's scenarioResult carries back.
-   * One at a time, and given up on after REQUEST_TIMEOUT_MS: the room drops a message it can't read
-   * without an answer.
+   * Sends exactly the message startRequest builds (names cleaned, numbered), which the room's
+   * scenarioResult carries back. One at a time, and given up on after REQUEST_TIMEOUT_MS: the room
+   * drops a message it can't read without an answer.
    */
   const request = useCallback(
-    (message: (request: number) => ClientMessage): number | null => {
-      if (busyOf(requestsRef.current)) return refuseRequest(WAIT_FOR_LAST)
-      const started = begin(requestsRef.current)
-      if (!send(message(started.id))) return refuseRequest(NOT_CONNECTED)
+    (call: ScenarioCall): number | null => {
+      const started = startRequest(requestsRef.current, savedList, call)
+      if (!started.message || started.id === null) {
+        updateRequests(started.requests)
+        return null
+      }
+      if (!send(started.message)) return refuseRequest(NOT_CONNECTED)
+      const id = started.id
       updateRequests(started.requests)
       clearTimeout(requestTimer.current)
-      requestTimer.current = setTimeout(() => updateRequests(giveUp(requestsRef.current, started.id)), REQUEST_TIMEOUT_MS)
-      return started.id
+      requestTimer.current = setTimeout(() => settleRequests(giveUp(requestsRef.current, id)), REQUEST_TIMEOUT_MS)
+      return id
     },
-    [send, requestsRef, updateRequests, refuseRequest],
+    [send, savedList, requestsRef, updateRequests, settleRequests, refuseRequest],
   )
-  // Names are checked here first, with practice mode's rule, and the cleaned name is sent: one the
-  // room would drop (too long to send) gets a reason too, instead of a request that never hears back.
-  const saveScenario = useCallback(
-    (name: string) => {
-      const checked = checkNewSaved(savedList, name)
-      return checked.ok ? request((n) => ({ type: 'saveScenario', name: checked.name, request: n })) : refuseRequest(checked.error)
-    },
-    [request, refuseRequest, savedList],
-  )
-  const loadSaved = useCallback((id: string) => request((n) => ({ type: 'loadSavedScenario', id, request: n })), [request])
-  const renameSaved = useCallback(
-    (id: string, name: string) => {
-      const change = renameSavedInList(savedList, id, name)
-      if (!change.ok) return refuseRequest(change.error)
-      const cleaned = change.list.find((saved) => saved.id === id)!.name
-      return request((n) => ({ type: 'renameSavedScenario', id, name: cleaned, request: n }))
-    },
-    [request, refuseRequest, savedList],
-  )
-  const removeSaved = useCallback((id: string) => request((n) => ({ type: 'deleteSavedScenario', id, request: n })), [request])
+  const saveScenario = useCallback((name: string) => request({ type: 'save', name }), [request])
+  const loadSaved = useCallback((id: string) => request({ type: 'load', id }), [request])
+  const renameSaved = useCallback((id: string, name: string) => request({ type: 'rename', id, name }), [request])
+  const removeSaved = useCallback((id: string) => request({ type: 'remove', id }), [request])
   // An imported file is an ordinary move, not a numbered request. The room checks it like any message and sends back no answer.
   const loadFile = useCallback(
     (scenario: Scenario) => {

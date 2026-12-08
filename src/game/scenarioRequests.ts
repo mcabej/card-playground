@@ -1,7 +1,8 @@
 // How a saved-scenario request ends: the room's answer, matched by the number the browser sent with
 // it, or giving up when no answer comes. Kept out of the hooks, so it can be tested.
 
-import { isAnswerTo } from '../../shared/savedScenarios.ts'
+import type { ClientMessage } from '../../shared/protocol.ts'
+import { checkNewSaved, isAnswerTo, renameSaved, type SavedScenarioInfo } from '../../shared/savedScenarios.ts'
 
 /** How one request ended. `id` is the number its call returned (a refusal before sending gets one too). */
 export interface ScenarioRequestResult {
@@ -14,9 +15,9 @@ export interface ScenarioRequestResult {
 export interface ScenarioRequests {
   /** The number the next request gets. */
   next: number
-  /** The request waiting for the room's answer. One at a time: a second one is refused meanwhile. */
+  /** The request waiting for the room's answer. One at a time: a call meanwhile sends nothing and changes nothing. */
   waiting: number | null
-  /** How the latest request ended. Null while it waits, and before any. */
+  /** How the latest request ended. Null while one waits (nothing sets it meanwhile), and before any. */
   result: ScenarioRequestResult | null
 }
 
@@ -26,7 +27,6 @@ export const NO_REQUESTS: ScenarioRequests = { next: 1, waiting: null, result: n
 export const REQUEST_TIMEOUT_MS = 10_000
 
 export const NO_ANSWER = 'The room did not answer. Check the list to see whether it worked.'
-export const WAIT_FOR_LAST = 'Wait for the last change to the saved scenarios to finish.'
 export const NOT_CONNECTED = 'Not connected to the game. Try again in a moment.'
 
 /** Starts a request: it waits for an answer, and the last result is cleared. */
@@ -35,7 +35,7 @@ export function begin(requests: ScenarioRequests): { requests: ScenarioRequests;
   return { id, requests: { next: id + 1, waiting: id, result: null } }
 }
 
-/** A request refused before it was sent. It doesn't touch one that is still waiting. */
+/** A request refused before it was sent (a bad name, no connection), when none is waiting. */
 export function refuse(requests: ScenarioRequests, message: string): ScenarioRequests {
   return { ...requests, next: requests.next + 1, result: { id: requests.next, ok: false, message } }
 }
@@ -70,4 +70,42 @@ export function busyOf(requests: ScenarioRequests): boolean {
 /** The latest request's refusal, else null. */
 export function errorOf(requests: ScenarioRequests): string | null {
   return requests.result && !requests.result.ok ? requests.result.message : null
+}
+
+/** What a player asked of the room's saved scenarios. */
+export type ScenarioCall =
+  | { type: 'save'; name: string }
+  | { type: 'load'; id: string }
+  | { type: 'rename'; id: string; name: string }
+  | { type: 'remove'; id: string }
+
+/**
+ * What a call does: the message to send (numbered `id`) and the requests' state once it is sent. No
+ * message and no id when it is refused before sending: while a request waits (nothing changes, its
+ * result stays null), or for a bad name (the reason is in `result`). Names go out cleaned, so a name
+ * that passes here always fits a message the room reads.
+ */
+export function startRequest(
+  requests: ScenarioRequests,
+  list: SavedScenarioInfo[],
+  call: ScenarioCall,
+): { requests: ScenarioRequests; id: number | null; message: ClientMessage | null } {
+  if (busyOf(requests)) return { requests, id: null, message: null }
+  const refused = (error: string) => ({ requests: refuse(requests, error), id: null, message: null })
+  let build: (request: number) => ClientMessage
+  if (call.type === 'save') {
+    const checked = checkNewSaved(list, call.name)
+    if (!checked.ok) return refused(checked.error)
+    build = (request) => ({ type: 'saveScenario', name: checked.name, request })
+  } else if (call.type === 'rename') {
+    const change = renameSaved(list, call.id, call.name)
+    if (!change.ok) return refused(change.error)
+    const name = change.list.find((saved) => saved.id === call.id)!.name
+    build = (request) => ({ type: 'renameSavedScenario', id: call.id, name, request })
+  } else {
+    const type = call.type === 'load' ? 'loadSavedScenario' : 'deleteSavedScenario'
+    build = (request) => ({ type, id: call.id, request })
+  }
+  const started = begin(requests)
+  return { requests: started.requests, id: started.id, message: build(started.id) }
 }
