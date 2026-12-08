@@ -4,6 +4,8 @@ import { useEffect, useId, useRef, useState } from 'react'
 export interface MenuItem {
   label: string
   onSelect: () => void
+  /** Set for an on/off switch: the menu shows a tick when it is on. */
+  checked?: boolean
 }
 
 /** The top bar's menu: table actions that need not be one tap away, so the bar fits on one line. */
@@ -61,12 +63,18 @@ export function TableMenu({ items }: { items: MenuItem[] }) {
               key={item.label}
               type="button"
               className="btn btn-ghost"
+              aria-pressed={item.checked}
               onClick={() => {
                 setOpen(false)
                 item.onSelect()
               }}
             >
               {item.label}
+              {item.checked !== undefined && (
+                <span className="table-menu-check" aria-hidden="true">
+                  {item.checked ? '✓' : ''}
+                </span>
+              )}
             </button>
           ))}
         </div>

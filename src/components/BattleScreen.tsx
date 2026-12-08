@@ -10,11 +10,13 @@ interface Props {
   opponent: Seat
   /** Zone of the card being dragged right now, if any. */
   dragFrom: ZoneId | null
+  /** Practice only: also draw the other player's team, which is normally hidden. */
+  showHidden?: boolean
   onSelect: (cardId: string) => void
 }
 
 /** The board: both players' rows, your team waiting to be placed, the defeated and the log. */
-export function BattleScreen({ game, seat, opponent, dragFrom, onSelect }: Props) {
+export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = false, onSelect }: Props) {
   const { state } = game
   const them = state.players[opponent].name
   const myCount = boardCount(state, seat)
@@ -59,6 +61,17 @@ export function BattleScreen({ game, seat, opponent, dragFrom, onSelect }: Props
           onSelect={onSelect}
           className="zone-team"
         />
+        {showHidden && (
+          <Zone
+            id={zoneId(opponent, 'team')}
+            state={state}
+            label={`${them}'s Team (not placed yet)`}
+            size="sm"
+            empty="None"
+            onSelect={onSelect}
+            className="zone-team"
+          />
+        )}
       </main>
 
       <aside className="side">

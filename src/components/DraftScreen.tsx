@@ -23,13 +23,15 @@ interface Props {
   game: GameApi
   seat: Seat
   opponent: Seat
+  /** Practice only: also draw the cards a player normally can't see. */
+  showHidden?: boolean
   onSelect: (cardId: string) => void
 }
 
 const OFFER_SIZES = [2, 3, 4]
 
 /** The draft: pick characters for your team. The board waits on the battle screen. */
-export function DraftScreen({ game, seat, opponent, onSelect }: Props) {
+export function DraftScreen({ game, seat, opponent, showHidden = false, onSelect }: Props) {
   const { state, dispatch } = game
   const myPick = state.draftTurn === seat
   const them = state.players[opponent].name
@@ -92,9 +94,26 @@ export function DraftScreen({ game, seat, opponent, onSelect }: Props) {
           </>
         )}
 
-        {state.mode === 'drawKeep' && <DrawKeep game={game} seat={seat} opponent={opponent} onSelect={onSelect} />}
+        {state.mode === 'drawKeep' && (
+          <DrawKeep game={game} seat={seat} opponent={opponent} showHidden={showHidden} onSelect={onSelect} />
+        )}
 
         {state.mode === 'ownDecks' && <OwnDeckDraw game={game} seat={seat} opponent={opponent} />}
+
+        {/* The decks are only ever counted on screen, so showing hidden cards draws them out in full. */}
+        {showHidden && state.mode !== 'sharedPool' && (
+          <>
+            <Zone id={zoneId(seat, 'deck')} state={state} label={`My ${reserveName(state.mode)}`} size="sm" empty="Empty" onSelect={onSelect} />
+            <Zone
+              id={zoneId(opponent, 'deck')}
+              state={state}
+              label={`${them}'s ${reserveName(state.mode)}`}
+              size="sm"
+              empty="Empty"
+              onSelect={onSelect}
+            />
+          </>
+        )}
       </main>
 
       <aside className="draft-side">
@@ -112,6 +131,9 @@ export function DraftScreen({ game, seat, opponent, onSelect }: Props) {
         <p className="draft-help">
           {them} has drafted {draftedCount(state, opponent)} of {state.boardLimit}
         </p>
+        {showHidden && (
+          <Zone id={zoneId(opponent, 'team')} state={state} label={`${them}'s team`} size="sm" empty="None yet" onSelect={onSelect} />
+        )}
 
         <section className="screen-settings">
           <button
@@ -165,7 +187,7 @@ function DraftStatus({ state, seat, opponent }: Omit<Props, 'game' | 'onSelect'>
   )
 }
 
-function DrawKeep({ game, seat, opponent, onSelect }: Props) {
+function DrawKeep({ game, seat, opponent, showHidden, onSelect }: Props) {
   const { state, dispatch } = game
   const myChoices = state.zones[zoneId(seat, 'offer')]
   const theirChoices = state.zones[zoneId(opponent, 'offer')]
@@ -174,7 +196,7 @@ function DrawKeep({ game, seat, opponent, onSelect }: Props) {
   return (
     <>
       <p className="deck-count">
-        My pool: {poolSize} left (hidden) · {state.players[opponent].name} has {theirPool}
+        My pool: {poolSize} left{showHidden ? '' : ' (hidden)'} · {state.players[opponent].name} has {theirPool}
       </p>
       <div className="draft-buttons">
         {OFFER_SIZES.map((count) => (
@@ -200,7 +222,18 @@ function DrawKeep({ game, seat, opponent, onSelect }: Props) {
         mouseHint="Right-click a card to keep it"
         className="zone-pool"
       />
-      {theirChoices.length > 0 && (
+      {theirChoices.length > 0 && showHidden && (
+        <Zone
+          id={zoneId(opponent, 'offer')}
+          state={state}
+          label={`${state.players[opponent].name}'s choices`}
+          size="md"
+          empty=""
+          onSelect={onSelect}
+          className="zone-pool"
+        />
+      )}
+      {theirChoices.length > 0 && !showHidden && (
         <p className="deck-count">
           {state.players[opponent].name} is choosing from {theirChoices.length}
         </p>

@@ -134,8 +134,20 @@ button {
 }
 
 .table-menu-list .btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   min-height: 44px;
   text-align: left;
+  white-space: nowrap;
+}
+
+/* A fixed width, so a switch's label doesn't shift when the tick appears. */
+.table-menu-check {
+  width: 1em;
+  color: var(--accent);
+  text-align: center;
 }
 
 /* ---------- Battle screen ---------- */
@@ -1335,8 +1347,18 @@ button {
 }
 
 .home-practice {
-  align-self: center;
-  color: #d98be6;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.home-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
 }
 
 .field-label {

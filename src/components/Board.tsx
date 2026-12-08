@@ -34,21 +34,31 @@ import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
 import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
-import { TableMenu } from './TableMenu.tsx'
+import { TableMenu, type MenuItem } from './TableMenu.tsx'
 
 interface Props {
   game: GameApi
   seat: Seat
   /** Extra controls for the top bar, e.g. the seat switcher. */
   toolbar?: ReactNode
+  /** Extra entries for the table menu, after the usual ones. */
+  menuItems?: MenuItem[]
+  /**
+   * Practice only: show the whole table instead of this seat's view. A room never sets it, and
+   * could not show anything more if it did: its state is already only this player's view.
+   */
+  showHidden?: boolean
 }
 
 const SCREEN_NAMES: Record<Screen, string> = { draft: 'Draft', battle: 'Battle' }
 
 /** The table: a top bar, then the draft or the battle screen, whichever this player is on. */
-export function Board({ game: fullGame, seat, toolbar }: Props) {
+export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidden = false }: Props) {
   // A room already sends only this player's view; a local game has everything, so hide it here too.
-  const state = useMemo(() => viewFor(fullGame.state, seat), [fullGame.state, seat])
+  const state = useMemo(
+    () => (showHidden ? fullGame.state : viewFor(fullGame.state, seat)),
+    [fullGame.state, seat, showHidden],
+  )
   const game = useMemo(() => ({ ...fullGame, state }), [fullGame, state])
   const { dispatch, undo, canUndo } = game
   const opponent = otherSeat(seat)
@@ -159,15 +169,23 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
                 items={[
                   { label: 'Cards', onSelect: () => setCardsOpen(true) },
                   { label: 'New game', onSelect: () => setNewGameOpen(true) },
+                  ...menuItems,
                 ]}
               />
             </div>
           </header>
 
           {screen === 'draft' ? (
-            <DraftScreen game={game} seat={seat} opponent={opponent} onSelect={select} />
+            <DraftScreen game={game} seat={seat} opponent={opponent} showHidden={showHidden} onSelect={select} />
           ) : (
-            <BattleScreen game={game} seat={seat} opponent={opponent} dragFrom={dragFrom} onSelect={select} />
+            <BattleScreen
+              game={game}
+              seat={seat}
+              opponent={opponent}
+              dragFrom={dragFrom}
+              showHidden={showHidden}
+              onSelect={select}
+            />
           )}
         </div>
 

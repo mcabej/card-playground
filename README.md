@@ -50,11 +50,17 @@ npm test           # game model tests
 3. Each browser gets its own seat and keeps it after a refresh. A third browser is told the room is full.
 4. A room is deleted once nobody has been connected for 3 hours. Its code then opens a new game with both seats free.
 
-To try both seats on one computer, use two different browsers, or one normal window and one private window. Two tabs in the same browser count as the same player.
+To try both seats on one computer, use two different browsers, or one normal window and one private window. Two tabs in the same browser count as the same player. To play both sides without a room, use **Practice alone** (below).
+
+## Practising alone
+
+To try an idea on your own, press **Practice alone** on the start page (no name needed). The whole game runs in that tab: **Player 1 / Player 2** in the top bar switches which side you play. Nothing is shared or saved online, and a reload starts a fresh game.
+
+**Show hidden cards** in the menu (☰) shows everything on the table: the other side's team and choices, and both decks. It is off at the start, and only practice has it. In a room, each browser only ever gets its own player's view.
 
 ## Dev mode
 
-By default the app behaves like the live version: you play one side. Dev mode adds testing tools: a **Practice alone** button on the start page that runs the whole game in one tab with a switch to play either side.
+Dev mode is a switch for testing tools that are not ready for everyone. It currently adds nothing beyond its **Dev mode** badge in the top bar. (Practising alone used to live here; it is now on the start page for everyone.)
 
 - Turn it on: add `?dev=1` to the URL (works on the iPad), or press Ctrl+Shift+D.
 - Turn it off: the **Exit** button in the top bar, `?dev=0`, or Ctrl+Shift+D again.
