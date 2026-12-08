@@ -34,9 +34,10 @@ interface ZoneProps {
 /** A loose area of the table (team, pool, defeated) that cards can be dropped into. */
 export function Zone({ id, state, label, size, empty, onSelect, onQuickAction, mouseHint, note, className = '' }: ZoneProps) {
   const seat = useSeat()
-  // A zone secret from this player is only drawn when practice shows hidden cards: look, don't touch.
+  // A zone secret from this player is only drawn when practice shows hidden cards: look, don't pick up.
   const readOnly = isSecretFrom(state, id, seat)
-  const { setNodeRef, isOver } = useDroppable({ id, disabled: readOnly || !canUseZone(state, id, seat) })
+  // Dropping in still follows the room: a card may go into a secret zone, e.g. back into a deck or the other team.
+  const { setNodeRef, isOver } = useDroppable({ id, disabled: !canUseZone(state, id, seat) })
   const cards = state.zones[id]
   return (
     <section ref={setNodeRef} className={`zone zone-${size}${isOver ? ' is-over' : ''} ${className}`}>

@@ -22,6 +22,7 @@ export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = fals
   const myCount = boardCount(state, seat)
   const theirCount = boardCount(state, opponent)
   const full = boardFull(state, seat)
+  const theirsFull = boardFull(state, opponent)
   const theyAreDrafting = state.screenSync === 'separate' && state.players[opponent].screen === 'draft'
 
   return (
@@ -33,7 +34,13 @@ export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = fals
           id={zoneId(opponent, 'vanguard')}
           state={state}
           label={`${them} · Vanguard`}
-          note={`${them} has ${onBoard(state, theirCount)} on the board`}
+          note={
+            // As for your own: with the own-side rule off, you may be the one trying to place a card there.
+            <span className={theirsFull ? 'is-full' : ''}>
+              {them} has {onBoard(state, theirCount)} on the board
+              {theirsFull && ' · limit reached'}
+            </span>
+          }
           dragFrom={dragFrom}
           onSelect={onSelect}
           className="zone-theirs"

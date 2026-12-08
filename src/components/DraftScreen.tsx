@@ -4,6 +4,7 @@ import {
   DRAFT_MODES,
   draftDone,
   draftedCount,
+  draftSize,
   findZone,
   hasTurns,
   reserveName,
@@ -66,7 +67,7 @@ export function DraftScreen({ game, seat, opponent, showHidden = false, onSelect
               </button>
             ))}
           </div>
-          <p className="draft-help">{DRAFT_MODE_INFO[state.mode].description}</p>
+          <p className="draft-help">{draftDescription(state)}</p>
         </div>
 
         <DraftStatus state={state} seat={seat} opponent={opponent} />
@@ -109,7 +110,7 @@ export function DraftScreen({ game, seat, opponent, showHidden = false, onSelect
           id={zoneId(seat, 'team')}
           state={state}
           label="My team"
-          note={`${draftedCount(state, seat)} of ${state.boardLimit}`}
+          note={`${draftedCount(state, seat)} of ${draftSize(state)}`}
           size="sm"
           empty="Characters you draft land here"
           onSelect={onSelect}
@@ -117,7 +118,7 @@ export function DraftScreen({ game, seat, opponent, showHidden = false, onSelect
           mouseHint={`Right-click to put back in the ${reserveName(state.mode)}`}
         />
         <p className="draft-help">
-          {them} has drafted {draftedCount(state, opponent)} of {state.boardLimit}
+          {them} has drafted {draftedCount(state, opponent)} of {draftSize(state)}
         </p>
         {showHidden && (
           <Zone id={zoneId(opponent, 'team')} state={state} label={`${them}'s team`} size="sm" empty="None yet" onSelect={onSelect} />
@@ -160,23 +161,35 @@ export function DraftScreen({ game, seat, opponent, showHidden = false, onSelect
 /** Whose pick it is, or how far along each player is when there are no turns. */
 function DraftStatus({ state, seat, opponent }: Omit<Props, 'game' | 'onSelect'> & { state: GameState }) {
   const them = state.players[opponent].name
+  // Only "Take turns" has a pick order, so only there does switching it off change anything. It still
+  // matters once your team is ready: you can go on picking.
+  const ruleOff = state.mode === 'sharedPool' && !state.rules.turnOrder && (
+    <p className="rule-off">Turn order is off: either player can pick whenever they like.</p>
+  )
   if (draftDone(state, seat)) {
     const waiting = state.screenSync === 'together' && !draftDone(state, opponent)
     return (
-      <p className="draft-turn is-done">
-        {waiting ? `Your team is ready. Waiting for ${them} to finish drafting.` : 'Your team is ready.'}
-      </p>
+      <>
+        <p className="draft-turn is-done">
+          {waiting ? `Your team is ready. Waiting for ${them} to finish drafting.` : 'Your team is ready.'}
+        </p>
+        {ruleOff}
+      </>
     )
   }
-  if (!hasTurns(state)) {
-    // Only "Take turns" has a pick order, so only there does switching it off change anything.
-    if (state.mode !== 'sharedPool') return null
-    return <p className="rule-off">Turn order is off: either player can pick whenever they like.</p>
-  }
+  if (!hasTurns(state)) return ruleOff || null
   const myPick = canPick(state, seat)
   return (
     <p className={`draft-turn${myPick ? ' is-mine' : ''}`}>{myPick ? 'Your pick' : `Waiting for ${them} to pick`}</p>
   )
+}
+
+/** The draft method's description, which for "Take turns" without the turn order rule mustn't say players take turns. */
+function draftDescription(state: GameState): string {
+  if (state.mode === 'sharedPool' && !state.rules.turnOrder) {
+    return 'Every character is in one shared pool. Either player picks any card whenever they like.'
+  }
+  return DRAFT_MODE_INFO[state.mode].description
 }
 
 // The other player's choices, when shown, come right after this, from HiddenZones.

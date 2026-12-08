@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BOARD_LIMIT_CHOICES,
+  canMoveCard,
   DRAFT_MODE_INFO,
   DRAFT_MODES,
   findZone,
@@ -105,9 +106,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     setDragging(null)
     lastDragEnd.current = Date.now()
-    // The card can turn face down or go away mid-drag (an undo by either player): drop nothing then.
+    // The card can turn face down or go away mid-drag (an undo by either player), or a rule can change
+    // so it may no longer be moved (the other player turns one back on): drop nothing then.
     const card = state.cards[String(active.id)]
-    if (!over || !card || card.hidden) return
+    if (!over || !card || card.hidden || !canMoveCard(state, card.id, seat)) return
     const { zone, slot } = parseDropId(String(over.id))
     dispatch({ type: 'move', cardId: String(active.id), to: zone, slot })
   }
@@ -150,7 +152,9 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
 
   const screen = state.players[seat].screen
   // A hidden card has no face to draw (an undo can hide the card in hand), so it shows as nothing.
-  const draggedCard = dragging && !state.cards[dragging]?.hidden ? state.cards[dragging] : null
+  // Nor does one this player may no longer move.
+  const draggedCard =
+    dragging && !state.cards[dragging]?.hidden && canMoveCard(state, dragging, seat) ? state.cards[dragging] : null
   const dragFrom = dragging ? findZone(state, dragging) : null
   const together = state.screenSync === 'together'
 
