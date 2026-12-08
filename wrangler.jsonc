@@ -8,8 +8,15 @@
 	"main": "worker/index.ts",
 	"compatibility_date": "2026-12-03",
 	"assets": {
-		"not_found_handling": "single-page-application"
+		"not_found_handling": "single-page-application",
+		// Game room sockets go to the Worker, everything else is the app.
+		"run_worker_first": ["/api/*"]
 	},
+	// One Durable Object per game room: it holds the game and syncs both players.
+	"durable_objects": {
+		"bindings": [{ "name": "ROOMS", "class_name": "GameRoom" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoom"] }],
 	"observability": {
 		"enabled": true
 	},

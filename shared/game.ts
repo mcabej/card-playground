@@ -1,0 +1,451 @@
+// The game model shared by the app (browser) and the room server (Cloudflare Worker).
+//
+// Everything that happens on the table is an Action. `applyAction` takes the current
+// state and an action and returns the next state. It enforces no game rules: it only
+// moves cards and changes counters, like hands on a real table would.
+
+export type Seat = 'p1' | 'p2'
+export const SEATS: readonly Seat[] = ['p1', 'p2']
+export const otherSeat = (seat: Seat): Seat => (seat === 'p1' ? 'p2' : 'p1')
+
+export interface Ability {
+  name: string
+  cost: number
+  text: string
+}
+
+export interface CharacterDef {
+  id: string
+  name: string
+  role: string
+  hp: number
+  trait: string
+  abilities: Ability[]
+  art?: string
+}
+
+export interface CardInstance {
+  id: string
+  defId: string
+  hp: number
+  energy: number
+  /** Which slot the card is locked into, while it sits in a Vanguard or Rearguard row. */
+  slot?: number
+}
+
+export const SEAT_ZONE_KINDS = ['deck', 'offer', 'team', 'vanguard', 'rearguard', 'defeated'] as const
+export type SeatZoneKind = (typeof SEAT_ZONE_KINDS)[number]
+export type ZoneId = 'pool' | `${Seat}.${SeatZoneKind}`
+
+export const ALL_ZONES: readonly ZoneId[] = [
+  'pool',
+  ...SEATS.flatMap((seat) => SEAT_ZONE_KINDS.map((kind) => zoneId(seat, kind))),
+]
+
+const ZONE_NAMES: Record<SeatZoneKind | 'pool', string> = {
+  pool: 'Pool',
+  deck: 'Deck',
+  offer: 'Choices',
+  team: 'Team',
+  vanguard: 'Vanguard',
+  rearguard: 'Rearguard',
+  defeated: 'Defeated',
+}
+
+export function zoneId(seat: Seat, kind: SeatZoneKind): ZoneId {
+  return `${seat}.${kind}`
+}
+
+export function zoneOwner(zone: ZoneId): Seat | null {
+  return zone === 'pool' ? null : (zone.split('.')[0] as Seat)
+}
+
+export function zoneKind(zone: ZoneId): SeatZoneKind | 'pool' {
+  return zone === 'pool' ? 'pool' : (zone.split('.')[1] as SeatZoneKind)
+}
+
+export function zoneName(zone: ZoneId): string {
+  return ZONE_NAMES[zoneKind(zone)]
+}
+
+/** Vanguard and Rearguard rows have fixed slots; every other zone is a loose pile. */
+export function isRowZone(zone: ZoneId): boolean {
+  const kind = zoneKind(zone)
+  return kind === 'vanguard' || kind === 'rearguard'
+}
+
+export const SLOT_CHOICES = [3, 4, 5] as const
+export const DEFAULT_SLOTS_PER_ROW = 5
+
+/** How many characters one player can have on the board (Vanguard + Rearguard) at once. */
+export const BOARD_LIMIT_CHOICES = [3, 4, 5, 6] as const
+export const DEFAULT_BOARD_LIMIT = 5
+
+/** How the draft works for this game: one shared pool, or a full copy of every character per player. */
+export type DraftMode = 'sharedPool' | 'drawKeep' | 'ownDecks'
+
+export const DRAFT_MODES: readonly DraftMode[] = ['sharedPool', 'drawKeep', 'ownDecks']
+
+export const DRAFT_MODE_INFO: Record<DraftMode, { name: string; description: string }> = {
+  sharedPool: {
+    name: 'Take turns',
+    description: 'Every character is in one shared pool. Players take turns picking any card.',
+  },
+  drawKeep: {
+    name: 'Draw & keep',
+    description: 'Each player has their own hidden pool with every character. Draw a few, keep one, the rest go back.',
+  },
+  ownDecks: {
+    name: 'Own deck',
+    description: 'Each player gets a shuffled deck with every character and draws from the top.',
+  },
+}
+
+/** Only "Take turns" has the one shared pool. The other modes give each player their own set of every character. */
+export const usesPool = (mode: DraftMode) => mode === 'sharedPool'
+
+/** Where a player's undrafted cards live: the shared pool, or their own (hidden) pool or deck. */
+export const reserveZone = (mode: DraftMode, seat: Seat): ZoneId => (usesPool(mode) ? 'pool' : zoneId(seat, 'deck'))
+
+/** What players call that place: a pool, unless it is an "Own deck" game. */
+export const reserveName = (mode: DraftMode) => (mode === 'ownDecks' ? 'deck' : 'pool')
+
+/** Only "Take turns" has a pick order; in the other modes both players draft whenever they like. */
+export const hasTurns = (mode: DraftMode) => mode === 'sharedPool'
+
+export interface LogEntry {
+  id: number
+  at: number
+  seat: Seat
+  text: string
+  /** Lets repeated taps (HP -1, -1, -1) merge into one entry. */
+  merge?: { key: string; from: number }
+}
+
+export interface GameState {
+  mode: DraftMode
+  /** Number of slots in each Vanguard and Rearguard row. */
+  slotsPerRow: number
+  /** Most characters one player can have in their Vanguard and Rearguard together. */
+  boardLimit: number
+  /** Whose pick it is in a "Take turns" draft. Only that player can take a card from the pool. */
+  draftTurn: Seat
+  defs: Record<string, CharacterDef>
+  cards: Record<string, CardInstance>
+  zones: Record<ZoneId, string[]>
+  players: Record<Seat, { name: string }>
+  log: LogEntry[]
+  nextId: number
+}
+
+export type Action =
+  /** `slot` picks a slot in a row; without it the card takes the row's first free slot. */
+  | { type: 'move'; cardId: string; to: ZoneId; slot?: number }
+  | { type: 'adjustHp'; cardId: string; delta: number }
+  | { type: 'adjustEnergy'; cardId: string; delta: number }
+  | { type: 'randomPick'; seat: Seat }
+  | { type: 'draw'; seat: Seat; count: number }
+  /** Draw & keep: deal `count` random pool cards to the player's choices. */
+  | { type: 'offer'; seat: Seat; count: number }
+  | { type: 'newGame'; mode: DraftMode; slotsPerRow?: number; boardLimit?: number }
+  | { type: 'setName'; seat: Seat; name: string }
+
+export interface ActionContext {
+  /** Who did it. */
+  seat: Seat
+  /** Source of randomness (0 <= n < 1). Injected so tests are repeatable. */
+  random: () => number
+  now: number
+}
+
+const MAX_LOG = 200
+const MERGE_WINDOW_MS = 8000
+
+export interface GameOptions {
+  mode: DraftMode
+  slotsPerRow?: number
+  boardLimit?: number
+  names?: Record<Seat, { name: string }>
+}
+
+export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
+  const { mode, slotsPerRow = DEFAULT_SLOTS_PER_ROW, boardLimit = DEFAULT_BOARD_LIMIT } = options
+  const names = options.names ?? { p1: { name: 'Player 1' }, p2: { name: 'Player 2' } }
+  const state: GameState = {
+    mode,
+    slotsPerRow,
+    boardLimit,
+    draftTurn: 'p1',
+    defs: Object.fromEntries(defs.map((def) => [def.id, def])),
+    cards: {},
+    zones: Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>,
+    players: structuredClone(names),
+    log: [],
+    nextId: 1,
+  }
+
+  const addCard = (def: CharacterDef, zone: ZoneId) => {
+    const id = `c${state.nextId++}`
+    state.cards[id] = { id, defId: def.id, hp: def.hp, energy: 0 }
+    state.zones[zone].push(id)
+  }
+
+  if (usesPool(mode)) {
+    defs.forEach((def) => addCard(def, 'pool'))
+  } else {
+    for (const seat of SEATS) {
+      defs.forEach((def) => addCard(def, zoneId(seat, 'deck')))
+      shuffle(state.zones[zoneId(seat, 'deck')], random)
+    }
+  }
+  return state
+}
+
+/** Returns the next state, or the same object when the action changes nothing. */
+export function applyAction(state: GameState, action: Action, ctx: ActionContext): GameState {
+  const next = structuredClone(state)
+  const changed = reduce(next, action, ctx)
+  return changed ? next : state
+}
+
+function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
+  switch (action.type) {
+    case 'move': {
+      const card = state.cards[action.cardId]
+      const from = findZone(state, action.cardId)
+      const to = action.to
+      if (!card || !from || !(to in state.zones)) return false
+      // Players only move cards on their own side (or out of the shared pool), and only onto their own side.
+      if (!canUseZone(from, ctx.seat) || !canUseZone(to, ctx.seat)) return false
+      // Taking a card out of the pool or your choices is a draft pick, and only allowed on your pick.
+      const drafting = isDraftSource(from) && !isDraftSource(to)
+      if (drafting && hasTurns(state.mode) && state.draftTurn !== ctx.seat) return false
+
+      if (!isRowZone(to)) {
+        if (from === to) return false
+        removeFrom(state.zones[from], card.id)
+        state.zones[to].push(card.id)
+        delete card.slot
+        if (to === 'pool' || zoneKind(to) === 'deck') {
+          card.hp = state.defs[card.defId].hp
+          card.energy = 0
+        }
+        if (drafting) {
+          finishDraft(state, ctx, card.id, from, to)
+        } else if (zoneKind(from) === 'team' && (to === 'pool' || zoneKind(to) === 'deck')) {
+          log(state, ctx, `put ${cardName(state, card.id)} back in ${reserveLabel(state, to)}`)
+        } else {
+          log(state, ctx, `moved ${cardName(state, card.id)} to ${zoneLabel(state, to)}`)
+        }
+        return true
+      }
+
+      const slot = action.slot ?? firstFreeSlot(state, to)
+      if (slot === null || !Number.isInteger(slot) || slot < 0 || slot >= state.slotsPerRow) return false
+      if (from === to && card.slot === slot) return false
+      const occupant = cardInSlot(state, to, slot)
+
+      if (occupant) {
+        // An occupied slot only takes a card coming from another slot: the two swap places.
+        if (!isRowZone(from) || card.slot === undefined) return false
+        const other = state.cards[occupant]
+        other.slot = card.slot
+        card.slot = slot
+        if (from !== to) {
+          removeFrom(state.zones[from], card.id)
+          removeFrom(state.zones[to], other.id)
+          state.zones[to].push(card.id)
+          state.zones[from].push(other.id)
+        }
+        log(state, ctx, `swapped ${cardName(state, card.id)} and ${cardName(state, other.id)}`)
+        return true
+      }
+
+      // A new arrival on the board (not a move between your own rows) must fit under the limit.
+      if (!isRowZone(from) && boardFull(state, zoneOwner(to)!)) return false
+      if (from !== to) {
+        removeFrom(state.zones[from], card.id)
+        state.zones[to].push(card.id)
+      }
+      card.slot = slot
+      if (drafting) finishDraft(state, ctx, card.id, from, to)
+      else log(state, ctx, `moved ${cardName(state, card.id)} to ${zoneLabel(state, to)} slot ${slot + 1}`)
+      return true
+    }
+
+    case 'adjustHp':
+    case 'adjustEnergy': {
+      const card = state.cards[action.cardId]
+      if (!card || action.delta === 0) return false
+      // Anyone can change HP (attacks hit the other side); energy belongs to the card's owner.
+      if (action.type === 'adjustEnergy' && !canMoveCard(state, card.id, ctx.seat)) return false
+      const field = action.type === 'adjustHp' ? 'hp' : 'energy'
+      const before = card[field]
+      const after = Math.max(0, before + action.delta)
+      if (after === before) return false
+      card[field] = after
+      const label = field === 'hp' ? 'HP' : 'energy'
+      const key = `${field}:${card.id}`
+      const last = state.log.at(-1)
+      if (last?.merge?.key === key && last.seat === ctx.seat && ctx.now - last.at < MERGE_WINDOW_MS) {
+        last.text = `${cardName(state, card.id)} ${label} ${last.merge.from} → ${after}`
+        last.at = ctx.now
+      } else {
+        log(state, ctx, `${cardName(state, card.id)} ${label} ${before} → ${after}`, { key, from: before })
+      }
+      return true
+    }
+
+    case 'randomPick': {
+      const pool = state.zones.pool
+      if (pool.length === 0 || action.seat !== ctx.seat || state.draftTurn !== ctx.seat) return false
+      const [cardId] = pool.splice(Math.floor(ctx.random() * pool.length), 1)
+      state.zones[zoneId(action.seat, 'team')].push(cardId)
+      log(state, ctx, `randomly picked ${cardName(state, cardId)}`)
+      state.draftTurn = otherSeat(action.seat)
+      return true
+    }
+
+    case 'offer': {
+      const choices = state.zones[zoneId(action.seat, 'offer')]
+      // Each player draws from their own pool, so neither can run the other out of characters.
+      const pool = state.zones[reserveZone(state.mode, action.seat)]
+      // One set of choices at a time: keep one before drawing again.
+      if (action.seat !== ctx.seat) return false
+      if (choices.length > 0 || pool.length === 0 || action.count < 1) return false
+      const count = Math.min(action.count, pool.length)
+      for (let i = 0; i < count; i++) {
+        choices.push(...pool.splice(Math.floor(ctx.random() * pool.length), 1))
+      }
+      log(state, ctx, `drew ${count} to choose from`)
+      return true
+    }
+
+    case 'draw': {
+      if (action.seat !== ctx.seat) return false
+      const deck = state.zones[zoneId(action.seat, 'deck')]
+      const drawn = deck.splice(0, Math.max(0, action.count))
+      if (drawn.length === 0) return false
+      state.zones[zoneId(action.seat, 'team')].push(...drawn)
+      log(state, ctx, `drew ${drawn.map((id) => cardName(state, id)).join(', ')}`)
+      return true
+    }
+
+    case 'newGame': {
+      const slotsPerRow = SLOT_CHOICES.find((n) => n === action.slotsPerRow) ?? state.slotsPerRow
+      const boardLimit = BOARD_LIMIT_CHOICES.find((n) => n === action.boardLimit) ?? state.boardLimit
+      const fresh = createGame(
+        Object.values(state.defs),
+        { mode: action.mode, slotsPerRow, boardLimit, names: state.players },
+        ctx.random,
+      )
+      Object.assign(state, fresh, { log: state.log })
+      const modeName = DRAFT_MODE_INFO[action.mode].name.toLowerCase()
+      log(state, ctx, `started a new game (${modeName}, ${slotsPerRow} slots per row, ${boardLimit} on the board)`)
+      return true
+    }
+
+    case 'setName': {
+      // You can only name yourself.
+      if (action.seat !== ctx.seat) return false
+      const name = action.name.trim().slice(0, 20)
+      if (!name || state.players[action.seat].name === name) return false
+      state.players[action.seat].name = name
+      return true
+    }
+  }
+}
+
+/** Zones a draft pick comes out of: the shared pool and each player's choices. */
+function isDraftSource(zone: ZoneId): boolean {
+  return zone === 'pool' || zoneKind(zone) === 'offer'
+}
+
+/** Logs a draft pick, returns unkept choices to the pool and passes the pick to the other player. */
+function finishDraft(state: GameState, ctx: ActionContext, cardId: string, from: ZoneId, to: ZoneId) {
+  const returned = zoneKind(from) === 'offer' ? state.zones[from].splice(0) : []
+  const back = reserveZone(state.mode, ctx.seat)
+  returned.forEach((id) => state.zones[back].push(id))
+  const rest = returned.length > 0 ? ` (${returned.length} went back to ${reserveLabel(state, back)})` : ''
+  const card = state.cards[cardId]
+  const where =
+    zoneKind(to) === 'team' ? '' : ` into ${zoneLabel(state, to)}${card.slot !== undefined ? ` slot ${card.slot + 1}` : ''}`
+  log(state, ctx, `${from === 'pool' ? 'drafted' : 'kept'} ${cardName(state, cardId)}${where}${rest}`)
+  if (hasTurns(state.mode)) state.draftTurn = otherSeat(ctx.seat)
+}
+
+/** "the pool", or "their pool" / "their deck" for a player's own one (the log already names who did it). */
+function reserveLabel(state: GameState, zone: ZoneId): string {
+  return zone === 'pool' ? 'the pool' : `their ${reserveName(state.mode)}`
+}
+
+/** The shared pool is open to everyone; every other zone belongs to one player. */
+export function canUseZone(zone: ZoneId, seat: Seat): boolean {
+  const owner = zoneOwner(zone)
+  return owner === null || owner === seat
+}
+
+/** Whether `seat` may pick up this card: it is on their own side, or in the pool on their pick. */
+export function canMoveCard(state: GameState, cardId: string, seat: Seat): boolean {
+  const zone = findZone(state, cardId)
+  if (zone === null || !canUseZone(zone, seat)) return false
+  return !isDraftSource(zone) || !hasTurns(state.mode) || state.draftTurn === seat
+}
+
+export function findZone(state: GameState, cardId: string): ZoneId | null {
+  for (const zone of ALL_ZONES) {
+    if (state.zones[zone].includes(cardId)) return zone
+  }
+  return null
+}
+
+/** How many characters `seat` has in their Vanguard and Rearguard. */
+export function boardCount(state: GameState, seat: Seat): number {
+  return state.zones[zoneId(seat, 'vanguard')].length + state.zones[zoneId(seat, 'rearguard')].length
+}
+
+export function boardFull(state: GameState, seat: Seat): boolean {
+  return boardCount(state, seat) >= state.boardLimit
+}
+
+/** The card locked into a row slot, if any. */
+export function cardInSlot(state: GameState, zone: ZoneId, slot: number): string | null {
+  return state.zones[zone].find((id) => state.cards[id].slot === slot) ?? null
+}
+
+export function firstFreeSlot(state: GameState, zone: ZoneId): number | null {
+  for (let slot = 0; slot < state.slotsPerRow; slot++) {
+    if (!cardInSlot(state, zone, slot)) return slot
+  }
+  return null
+}
+
+export function cardName(state: GameState, cardId: string): string {
+  const card = state.cards[cardId]
+  return card ? state.defs[card.defId]?.name ?? 'Unknown' : 'Unknown'
+}
+
+export function zoneLabel(state: GameState, zone: ZoneId): string {
+  const owner = zoneOwner(zone)
+  // In "Draw & keep" each player's deck is their own hidden pool.
+  const name = zoneKind(zone) === 'deck' && state.mode === 'drawKeep' ? 'pool' : zoneName(zone)
+  return owner ? `${state.players[owner].name}'s ${name}` : name
+}
+
+function log(state: GameState, ctx: ActionContext, text: string, merge?: LogEntry['merge']) {
+  const id = (state.log.at(-1)?.id ?? 0) + 1
+  state.log.push({ id, at: ctx.now, seat: ctx.seat, text, ...(merge ? { merge } : {}) })
+  if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
+}
+
+function removeFrom(list: string[], id: string) {
+  const index = list.indexOf(id)
+  if (index >= 0) list.splice(index, 1)
+}
+
+function shuffle<T>(list: T[], random: () => number) {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1))
+    ;[list[i], list[j]] = [list[j], list[i]]
+  }
+}

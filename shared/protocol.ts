@@ -1,0 +1,122 @@
+// Messages between a browser and its game room (a Durable Object), sent as JSON over a WebSocket.
+
+import { ALL_ZONES, DRAFT_MODES, SEATS, type Action, type GameState, type Seat, type ZoneId } from './game.ts'
+
+export type ClientMessage =
+  /** Sent on every (re)connect. `token` identifies this browser, so it gets its seat back. */
+  | { type: 'hello'; token: string; name: string }
+  | { type: 'action'; action: Action }
+  | { type: 'undo' }
+
+export type ServerMessage =
+  | {
+      type: 'state'
+      state: GameState
+      /** This browser's seat. */
+      seat: Seat
+      /** Whether this player's own last move can be undone. */
+      canUndo: boolean
+      /** Seats with a browser connected right now. */
+      online: Seat[]
+      /** Seats someone has joined (online or not). */
+      taken: Seat[]
+    }
+  | { type: 'full' }
+
+const ROOM_ID = /^[a-z0-9]{4,12}$/
+
+export function isRoomId(value: string): boolean {
+  return ROOM_ID.test(value)
+}
+
+/** Room ids skip look-alike characters (0/o, 1/l/i) so they are easy to read out. */
+export function newRoomId(): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789'
+  const bytes = crypto.getRandomValues(new Uint8Array(6))
+  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('')
+}
+
+/** Validates an untrusted message from a browser. Returns null for anything malformed. */
+export function parseClientMessage(raw: string): ClientMessage | null {
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isObject(value)) return null
+  switch (value.type) {
+    case 'hello':
+      return isShortString(value.token, 64) && typeof value.name === 'string'
+        ? { type: 'hello', token: value.token, name: value.name.slice(0, 40) }
+        : null
+    case 'undo':
+      return { type: 'undo' }
+    case 'action': {
+      const action = parseAction(value.action)
+      return action ? { type: 'action', action } : null
+    }
+    default:
+      return null
+  }
+}
+
+function parseAction(value: unknown): Action | null {
+  if (!isObject(value)) return null
+  switch (value.type) {
+    case 'move':
+      if (!isShortString(value.cardId, 32) || !isZone(value.to)) return null
+      if (value.slot !== undefined && !isInt(value.slot, 0, 20)) return null
+      return { type: 'move', cardId: value.cardId, to: value.to, ...(value.slot !== undefined ? { slot: value.slot as number } : {}) }
+    case 'adjustHp':
+    case 'adjustEnergy':
+      return isShortString(value.cardId, 32) && isInt(value.delta, -99, 99)
+        ? { type: value.type, cardId: value.cardId, delta: value.delta as number }
+        : null
+    case 'randomPick':
+      return isSeat(value.seat) ? { type: 'randomPick', seat: value.seat } : null
+    case 'draw':
+    case 'offer':
+      return isSeat(value.seat) && isInt(value.count, 1, 20)
+        ? { type: value.type, seat: value.seat, count: value.count as number }
+        : null
+    case 'newGame': {
+      const mode = DRAFT_MODES.find((m) => m === value.mode)
+      if (!mode) return null
+      if (value.slotsPerRow !== undefined && !isInt(value.slotsPerRow, 1, 10)) return null
+      if (value.boardLimit !== undefined && !isInt(value.boardLimit, 1, 10)) return null
+      return {
+        type: 'newGame',
+        mode,
+        ...(value.slotsPerRow !== undefined ? { slotsPerRow: value.slotsPerRow as number } : {}),
+        ...(value.boardLimit !== undefined ? { boardLimit: value.boardLimit as number } : {}),
+      }
+    }
+    case 'setName':
+      return isSeat(value.seat) && typeof value.name === 'string'
+        ? { type: 'setName', seat: value.seat, name: value.name.slice(0, 40) }
+        : null
+    default:
+      return null
+  }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isShortString(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= max
+}
+
+function isInt(value: unknown, min: number, max: number): boolean {
+  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max
+}
+
+function isSeat(value: unknown): value is Seat {
+  return SEATS.includes(value as Seat)
+}
+
+function isZone(value: unknown): value is ZoneId {
+  return ALL_ZONES.includes(value as ZoneId)
+}

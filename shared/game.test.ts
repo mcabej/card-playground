@@ -1,0 +1,440 @@
+import { describe, expect, it } from 'vitest'
+import {
+  applyAction,
+  boardCount,
+  boardFull,
+  canMoveCard,
+  cardInSlot,
+  createGame,
+  findZone,
+  type Action,
+  type ActionContext,
+  type GameState,
+} from './game.ts'
+import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
+
+const ctx = (overrides: Partial<ActionContext> = {}): ActionContext => ({
+  seat: 'p1',
+  random: () => 0,
+  now: 1000,
+  ...overrides,
+})
+
+const sharedGame = () => createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0)
+const firstPoolCard = (state: GameState) => state.zones.pool[0]
+
+describe('createGame', () => {
+  it('puts one of each character in the pool for a shared-pool game', () => {
+    const state = sharedGame()
+    expect(state.zones.pool).toHaveLength(SAMPLE_CHARACTERS.length)
+    expect(state.zones['p1.deck']).toHaveLength(0)
+  })
+
+  it('gives each player a full deck for an own-decks game', () => {
+    const state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, Math.random)
+    expect(state.zones.pool).toHaveLength(0)
+    expect(state.zones['p1.deck']).toHaveLength(SAMPLE_CHARACTERS.length)
+    expect(state.zones['p2.deck']).toHaveLength(SAMPLE_CHARACTERS.length)
+  })
+})
+
+describe('move', () => {
+  it('moves a card and logs it', () => {
+    const state = sharedGame()
+    const cardId = firstPoolCard(state)
+    const next = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard' }, ctx())
+    expect(findZone(next, cardId)).toBe('p1.vanguard')
+    expect(next.log.at(-1)?.text).toBe("drafted Aldric into Player 1's Vanguard slot 1")
+  })
+
+  it('does not change the original state', () => {
+    const state = sharedGame()
+    applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.team' }, ctx())
+    expect(state.zones.pool).toHaveLength(SAMPLE_CHARACTERS.length)
+  })
+
+  it('resets HP and energy when a card goes back to the pool', () => {
+    let state = sharedGame()
+    const cardId = firstPoolCard(state)
+    state = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard' }, ctx())
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -5 }, ctx())
+    state = applyAction(state, { type: 'adjustEnergy', cardId, delta: 2 }, ctx())
+    state = applyAction(state, { type: 'move', cardId, to: 'pool' }, ctx())
+    expect(state.cards[cardId]).toMatchObject({ hp: 12, energy: 0 })
+  })
+
+  it('returns the same state for a move to the same zone', () => {
+    const state = sharedGame()
+    expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'pool' }, ctx())).toBe(state)
+  })
+})
+
+describe('counters', () => {
+  it('never goes below zero', () => {
+    const state = sharedGame()
+    const cardId = firstPoolCard(state)
+    const next = applyAction(state, { type: 'adjustHp', cardId, delta: -99 }, ctx())
+    expect(next.cards[cardId].hp).toBe(0)
+    expect(applyAction(next, { type: 'adjustEnergy', cardId, delta: -1 }, ctx())).toBe(next)
+  })
+
+  it('merges quick repeated taps into one log entry', () => {
+    let state = sharedGame()
+    const cardId = firstPoolCard(state)
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -1 }, ctx({ now: 1000 }))
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -1 }, ctx({ now: 2000 }))
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -1 }, ctx({ now: 3000 }))
+    expect(state.log).toHaveLength(1)
+    expect(state.log[0].text).toBe('Aldric HP 12 → 9')
+  })
+
+  it('starts a new log entry when the other player taps', () => {
+    let state = sharedGame()
+    const cardId = firstPoolCard(state)
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -1 }, ctx({ seat: 'p1' }))
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -1 }, ctx({ seat: 'p2' }))
+    expect(state.log).toHaveLength(2)
+  })
+})
+
+describe('drafting', () => {
+  it('logs a pool card moved to a team as a draft', () => {
+    const state = sharedGame()
+    const cardId = firstPoolCard(state)
+    const mine = applyAction(state, { type: 'move', cardId, to: 'p1.team' }, ctx())
+    expect(mine.log.at(-1)?.text).toBe('drafted Aldric')
+  })
+
+  it('logs a team card going back to the pool or deck as an undo of the draft', () => {
+    const state = sharedGame()
+    const cardId = firstPoolCard(state)
+    const drafted = applyAction(state, { type: 'move', cardId, to: 'p1.team' }, ctx())
+    const back = applyAction(drafted, { type: 'move', cardId, to: 'pool' }, ctx())
+    expect(back.zones.pool).toContain(cardId)
+    expect(back.log.at(-1)?.text).toBe('put Aldric back in the pool')
+
+    const decks = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0.5)
+    const drawn = applyAction(decks, { type: 'draw', seat: 'p1', count: 1 }, ctx())
+    const drawnId = drawn.zones['p1.team'][0]
+    const returned = applyAction(drawn, { type: 'move', cardId: drawnId, to: 'p1.deck' }, ctx())
+    expect(returned.zones['p1.deck'].at(-1)).toBe(drawnId)
+    expect(returned.log.at(-1)?.text).toMatch(/^put .+ back in their deck$/)
+  })
+
+  it('passes the pick to the other player after each draft', () => {
+    let state = sharedGame()
+    expect(state.draftTurn).toBe('p1')
+    state = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.team' }, ctx())
+    expect(state.draftTurn).toBe('p2')
+    state = applyAction(state, { type: 'randomPick', seat: 'p2' }, ctx({ seat: 'p2' }))
+    expect(state.draftTurn).toBe('p1')
+  })
+
+  it('random pick moves a pool card to the player team', () => {
+    const state = sharedGame()
+    const next = applyAction({ ...state, draftTurn: 'p2' }, { type: 'randomPick', seat: 'p2' }, ctx({ seat: 'p2', random: () => 0.99 }))
+    expect(next.zones.pool).toHaveLength(SAMPLE_CHARACTERS.length - 1)
+    expect(next.zones['p2.team']).toHaveLength(1)
+    expect(next.cards[next.zones['p2.team'][0]].defId).toBe('grull')
+  })
+
+  it('draw takes cards from the top of the player deck', () => {
+    const state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0.5)
+    const top = state.zones['p1.deck'].slice(0, 5)
+    const next = applyAction(state, { type: 'draw', seat: 'p1', count: 5 }, ctx())
+    expect(next.zones['p1.team']).toEqual(top)
+    expect(next.zones['p1.deck']).toHaveLength(SAMPLE_CHARACTERS.length - 5)
+  })
+
+  it('new game keeps player names and the log', () => {
+    let state = sharedGame()
+    state = applyAction(state, { type: 'setName', seat: 'p1', name: 'Josh' }, ctx())
+    state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())
+    state = applyAction(state, { type: 'newGame', mode: 'ownDecks', slotsPerRow: 3 }, ctx())
+    expect(state.players.p1.name).toBe('Josh')
+    expect(state.mode).toBe('ownDecks')
+    expect(state.slotsPerRow).toBe(3)
+    expect(state.zones['p1.team']).toHaveLength(0)
+    expect(state.log.map((entry) => entry.text)).toEqual([
+      'randomly picked Aldric',
+      'started a new game (own deck, 3 slots per row, 5 on the board)',
+    ])
+  })
+})
+
+describe('row slots', () => {
+  // Draft the first `count` pool cards to player 1's team and return their ids.
+  const withTeam = (count: number) => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool', slotsPerRow: 3 }, () => 0)
+    const ids = state.zones.pool.slice(0, count)
+    // Skip the turn order here: these tests are about slots, not drafting.
+    for (const cardId of ids) state = applyAction({ ...state, draftTurn: 'p1' }, { type: 'move', cardId, to: 'p1.team' }, ctx())
+    return { state, ids }
+  }
+  const run = (state: GameState, ...actions: Action[]) =>
+    actions.reduce((current, action) => applyAction(current, action, ctx()), state)
+
+  it('fills the first free slot when no slot is given', () => {
+    const { state, ids } = withTeam(2)
+    const next = run(
+      state,
+      { type: 'move', cardId: ids[0], to: 'p1.vanguard', slot: 0 },
+      { type: 'move', cardId: ids[1], to: 'p1.vanguard' },
+    )
+    expect(next.cards[ids[1]].slot).toBe(1)
+  })
+
+  it('places a card in the chosen slot', () => {
+    const { state, ids } = withTeam(1)
+    const next = run(state, { type: 'move', cardId: ids[0], to: 'p1.vanguard', slot: 2 })
+    expect(cardInSlot(next, 'p1.vanguard', 2)).toBe(ids[0])
+  })
+
+  it('refuses an occupied slot for a card coming from the team', () => {
+    const { state, ids } = withTeam(2)
+    const placed = run(state, { type: 'move', cardId: ids[0], to: 'p1.vanguard', slot: 0 })
+    expect(applyAction(placed, { type: 'move', cardId: ids[1], to: 'p1.vanguard', slot: 0 }, ctx())).toBe(placed)
+  })
+
+  it('refuses a full row', () => {
+    const { state, ids } = withTeam(4)
+    const full = run(state, ...ids.slice(0, 3).map((cardId): Action => ({ type: 'move', cardId, to: 'p1.vanguard' })))
+    expect(applyAction(full, { type: 'move', cardId: ids[3], to: 'p1.vanguard' }, ctx())).toBe(full)
+  })
+
+  it('refuses a slot outside the row', () => {
+    const { state, ids } = withTeam(1)
+    expect(applyAction(state, { type: 'move', cardId: ids[0], to: 'p1.vanguard', slot: 3 }, ctx())).toBe(state)
+  })
+
+  it('moves a card to another slot in the same row', () => {
+    const { state, ids } = withTeam(1)
+    const next = run(
+      state,
+      { type: 'move', cardId: ids[0], to: 'p1.vanguard', slot: 0 },
+      { type: 'move', cardId: ids[0], to: 'p1.vanguard', slot: 2 },
+    )
+    expect(next.cards[ids[0]].slot).toBe(2)
+    expect(next.zones['p1.vanguard']).toEqual([ids[0]])
+  })
+
+  it('swaps two cards in different rows', () => {
+    const { state, ids } = withTeam(2)
+    const next = run(
+      state,
+      { type: 'move', cardId: ids[0], to: 'p1.vanguard', slot: 0 },
+      { type: 'move', cardId: ids[1], to: 'p1.rearguard', slot: 2 },
+      { type: 'move', cardId: ids[1], to: 'p1.vanguard', slot: 0 },
+    )
+    expect(cardInSlot(next, 'p1.vanguard', 0)).toBe(ids[1])
+    expect(cardInSlot(next, 'p1.rearguard', 2)).toBe(ids[0])
+    expect(next.log.at(-1)?.text).toBe('swapped Marla and Aldric')
+  })
+
+  it('clears the slot when a card leaves the row', () => {
+    const { state, ids } = withTeam(1)
+    const next = run(
+      state,
+      { type: 'move', cardId: ids[0], to: 'p1.vanguard', slot: 1 },
+      { type: 'move', cardId: ids[0], to: 'p1.defeated' },
+    )
+    expect(next.cards[ids[0]].slot).toBeUndefined()
+  })
+})
+
+describe('draw & keep', () => {
+  const drawKeepGame = () => createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
+
+  it('gives each player their own hidden pool with every character', () => {
+    const state = drawKeepGame()
+    expect(state.zones.pool).toHaveLength(0)
+    expect(state.zones['p1.deck']).toHaveLength(SAMPLE_CHARACTERS.length)
+    expect(state.zones['p2.deck']).toHaveLength(SAMPLE_CHARACTERS.length)
+  })
+
+  it('deals random choices from your own pool only', () => {
+    const next = applyAction(drawKeepGame(), { type: 'offer', seat: 'p1', count: 3 }, ctx())
+    expect(next.zones['p1.offer']).toHaveLength(3)
+    expect(next.zones['p1.deck']).toHaveLength(SAMPLE_CHARACTERS.length - 3)
+    expect(next.zones['p2.deck']).toHaveLength(SAMPLE_CHARACTERS.length)
+    expect(next.log.at(-1)?.text).toBe('drew 3 to choose from')
+  })
+
+  it('refuses a second draw before one is kept', () => {
+    const offered = applyAction(drawKeepGame(), { type: 'offer', seat: 'p1', count: 3 }, ctx())
+    expect(applyAction(offered, { type: 'offer', seat: 'p1', count: 3 }, ctx())).toBe(offered)
+  })
+
+  it('keeping one returns the rest to your own pool', () => {
+    const offered = applyAction(drawKeepGame(), { type: 'offer', seat: 'p1', count: 3 }, ctx())
+    const [kept] = offered.zones['p1.offer']
+    const next = applyAction(offered, { type: 'move', cardId: kept, to: 'p1.team' }, ctx())
+    expect(next.zones['p1.team']).toEqual([kept])
+    expect(next.zones['p1.offer']).toHaveLength(0)
+    expect(next.zones['p1.deck']).toHaveLength(SAMPLE_CHARACTERS.length - 1)
+    expect(next.zones['p2.deck']).toHaveLength(SAMPLE_CHARACTERS.length)
+    expect(next.log.at(-1)?.text).toMatch(/^kept .+ \(2 went back to their pool\)$/)
+  })
+
+  it('lets both players keep the same character', () => {
+    let state = drawKeepGame()
+    const firstId = SAMPLE_CHARACTERS[0].id
+    // Draw every card so both players are sure to see the first character.
+    for (const seat of ['p1', 'p2'] as const) {
+      state = applyAction(state, { type: 'offer', seat, count: SAMPLE_CHARACTERS.length }, ctx({ seat }))
+      const current = state
+      const pick = current.zones[`${seat}.offer`].find((id) => current.cards[id].defId === firstId)!
+      state = applyAction(state, { type: 'move', cardId: pick, to: `${seat}.team` }, ctx({ seat }))
+    }
+    expect(state.cards[state.zones['p1.team'][0]].defId).toBe(firstId)
+    expect(state.cards[state.zones['p2.team'][0]].defId).toBe(firstId)
+  })
+
+  it('draws only what is left in your pool', () => {
+    let state = drawKeepGame()
+    state = { ...state, zones: { ...state.zones, 'p1.deck': state.zones['p1.deck'].slice(0, 2) } }
+    const next = applyAction(state, { type: 'offer', seat: 'p1', count: 4 }, ctx())
+    expect(next.zones['p1.offer']).toHaveLength(2)
+  })
+
+  it("puts an undrafted card back in its owner's pool", () => {
+    const offered = applyAction(drawKeepGame(), { type: 'offer', seat: 'p1', count: 2 }, ctx())
+    const [kept] = offered.zones['p1.offer']
+    const drafted = applyAction(offered, { type: 'move', cardId: kept, to: 'p1.team' }, ctx())
+    const back = applyAction(drafted, { type: 'move', cardId: kept, to: 'p1.deck' }, ctx())
+    expect(back.zones['p1.deck']).toContain(kept)
+    expect(back.log.at(-1)?.text).toMatch(/^put .+ back in their pool$/)
+  })
+})
+
+describe('ownership', () => {
+  // Player 1 drafts one card and places it in their Vanguard.
+  const setup = () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0)
+    const mine = state.zones.pool[0]
+    state = applyAction(state, { type: 'move', cardId: mine, to: 'p1.team' }, ctx())
+    state = applyAction(state, { type: 'move', cardId: mine, to: 'p1.vanguard', slot: 0 }, ctx())
+    return { state, mine, poolCard: state.zones.pool[0] }
+  }
+  const asP2 = ctx({ seat: 'p2' })
+
+  it("stops a player moving the other player's cards", () => {
+    const { state, mine } = setup()
+    for (const to of ['p1.rearguard', 'p1.defeated', 'p2.team', 'pool'] as const) {
+      expect(applyAction(state, { type: 'move', cardId: mine, to }, asP2)).toBe(state)
+    }
+  })
+
+  it("stops a player putting cards on the other player's side", () => {
+    const { state, poolCard } = setup()
+    expect(applyAction(state, { type: 'move', cardId: poolCard, to: 'p1.team' }, asP2)).toBe(state)
+    expect(applyAction(state, { type: 'move', cardId: poolCard, to: 'p2.team' }, asP2)).not.toBe(state)
+  })
+
+  it('stops drafting, drawing or dealing choices for the other player', () => {
+    const { state } = setup()
+    expect(applyAction(state, { type: 'randomPick', seat: 'p1' }, asP2)).toBe(state)
+    expect(applyAction(state, { type: 'offer', seat: 'p1', count: 3 }, asP2)).toBe(state)
+    const decks = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)
+    expect(applyAction(decks, { type: 'draw', seat: 'p1', count: 1 }, asP2)).toBe(decks)
+  })
+
+  it("lets either player change HP, but only the owner change energy", () => {
+    const { state, mine } = setup()
+    expect(applyAction(state, { type: 'adjustHp', cardId: mine, delta: -2 }, asP2).cards[mine].hp).toBe(10)
+    expect(applyAction(state, { type: 'adjustEnergy', cardId: mine, delta: 1 }, asP2)).toBe(state)
+    expect(applyAction(state, { type: 'adjustEnergy', cardId: mine, delta: 1 }, ctx()).cards[mine].energy).toBe(1)
+  })
+})
+
+describe('draft turns', () => {
+  const asP2 = ctx({ seat: 'p2' })
+
+  it('only lets the player whose pick it is take from the pool', () => {
+    let state = sharedGame()
+    state = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.team' }, ctx())
+    const card = firstPoolCard(state)
+    expect(applyAction(state, { type: 'move', cardId: card, to: 'p1.team' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'move', cardId: card, to: 'p2.team' }, asP2).draftTurn).toBe('p1')
+  })
+
+  it('counts drafting straight into a row as a pick', () => {
+    let state = sharedGame()
+    state = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.vanguard' }, ctx())
+    expect(state.draftTurn).toBe('p2')
+    expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.rearguard' }, ctx())).toBe(state)
+  })
+
+  it('reports pool cards as movable only on your pick', () => {
+    const state = sharedGame()
+    expect(canMoveCard(state, firstPoolCard(state), 'p1')).toBe(true)
+    expect(canMoveCard(state, firstPoolCard(state), 'p2')).toBe(false)
+  })
+
+  it('has no turns in draw & keep: both players draw and keep whenever they like', () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
+    state = applyAction(state, { type: 'offer', seat: 'p1', count: 3 }, ctx())
+    state = applyAction(state, { type: 'offer', seat: 'p2', count: 3 }, asP2)
+    expect(state.zones['p2.offer']).toHaveLength(3)
+    for (let round = 0; round < 2; round++) {
+      state = applyAction(state, { type: 'move', cardId: state.zones['p1.offer'][0], to: 'p1.team' }, ctx())
+      state = applyAction(state, { type: 'offer', seat: 'p1', count: 3 }, ctx())
+    }
+    expect(state.zones['p1.team']).toHaveLength(2)
+    expect(canMoveCard(state, state.zones['p2.offer'][0], 'p2')).toBe(true)
+  })
+
+  it('leaves own-deck drawing alone', () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)
+    state = applyAction(state, { type: 'draw', seat: 'p1', count: 1 }, ctx())
+    state = applyAction(state, { type: 'draw', seat: 'p1', count: 1 }, ctx())
+    expect(state.zones['p1.team']).toHaveLength(2)
+  })
+})
+
+describe('board limit', () => {
+  // Player 1 with `count` drafted characters and a board limit of 2.
+  const setup = (count: number) => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool', boardLimit: 2 }, () => 0)
+    const ids = state.zones.pool.slice(0, count)
+    for (const cardId of ids) state = applyAction({ ...state, draftTurn: 'p1' }, { type: 'move', cardId, to: 'p1.team' }, ctx())
+    return { state, ids }
+  }
+  const place = (state: GameState, cardId: string, to: 'p1.vanguard' | 'p1.rearguard', slot?: number) =>
+    applyAction(state, { type: 'move', cardId, to, slot }, ctx())
+
+  it('counts both rows together and refuses a new arrival once full', () => {
+    const { state, ids } = setup(3)
+    const full = place(place(state, ids[0], 'p1.vanguard'), ids[1], 'p1.rearguard')
+    expect(boardCount(full, 'p1')).toBe(2)
+    expect(boardFull(full, 'p1')).toBe(true)
+    expect(place(full, ids[2], 'p1.vanguard')).toBe(full)
+  })
+
+  it('still allows moving and swapping between your own rows when full', () => {
+    const { state, ids } = setup(2)
+    const full = place(place(state, ids[0], 'p1.vanguard', 0), ids[1], 'p1.rearguard', 0)
+    const moved = place(full, ids[0], 'p1.rearguard', 2)
+    expect(moved.cards[ids[0]].slot).toBe(2)
+    const swapped = place(full, ids[1], 'p1.vanguard', 0)
+    expect(cardInSlot(swapped, 'p1.vanguard', 0)).toBe(ids[1])
+  })
+
+  it('frees a place when a character leaves the board', () => {
+    const { state, ids } = setup(3)
+    const full = place(place(state, ids[0], 'p1.vanguard'), ids[1], 'p1.rearguard')
+    const freed = applyAction(full, { type: 'move', cardId: ids[0], to: 'p1.defeated' }, ctx())
+    expect(boardCount(place(freed, ids[2], 'p1.vanguard'), 'p1')).toBe(2)
+  })
+
+  it('does not limit the team', () => {
+    const { state } = setup(6)
+    expect(state.zones['p1.team']).toHaveLength(6)
+  })
+
+  it('can be changed with a new game', () => {
+    const state = applyAction(sharedGame(), { type: 'newGame', mode: 'sharedPool', boardLimit: 3 }, ctx())
+    expect(state.boardLimit).toBe(3)
+  })
+})

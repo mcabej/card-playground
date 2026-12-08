@@ -1,12 +1,172 @@
-export default {
-  fetch(request) {
-    const url = new URL(request.url);
+import { DurableObject } from 'cloudflare:workers'
+import { applyAction, createGame, SEATS, type ActionContext, type GameState, type Seat } from '../shared/game.ts'
+import { isRoomId, parseClientMessage, type ServerMessage } from '../shared/protocol.ts'
+import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
 
-    if (url.pathname.startsWith("/api/")) {
-      return Response.json({
-        name: "Cloudflare",
-      });
+const ROOM_SOCKET = /^\/api\/rooms\/([^/]+)\/ws$/
+
+export default {
+  async fetch(request, env) {
+    const match = new URL(request.url).pathname.match(ROOM_SOCKET)
+    if (!match) return new Response('Not found', { status: 404 })
+    if (!isRoomId(match[1])) return new Response('Bad room id', { status: 400 })
+    if (request.headers.get('Upgrade') !== 'websocket') {
+      return new Response('Expected a WebSocket', { status: 426 })
     }
-		return new Response(null, { status: 404 });
+    // Every request for the same room id reaches the same GameRoom instance.
+    return env.ROOMS.get(env.ROOMS.idFromName(match[1])).fetch(request)
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env>
+
+/** What we remember about each open socket (survives hibernation). */
+interface SocketInfo {
+  token: string | null
+  seat: Seat | null
+}
+
+interface HistoryEntry {
+  state: GameState
+  by: Seat
+}
+
+const MAX_HISTORY = 30
+
+/**
+ * One game room. It owns the game state: browsers send actions, the room applies them
+ * with the shared rules and sends the new state to everyone connected.
+ */
+export class GameRoom extends DurableObject<Env> {
+  private game!: GameState
+  private history: HistoryEntry[] = []
+  /** Which browser (by token) holds each seat. */
+  private seats: Record<Seat, string | null> = { p1: null, p2: null }
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    ctx.blockConcurrencyWhile(async () => {
+      const stored = await ctx.storage.get(['game', 'history', 'seats'])
+      this.game =
+        (stored.get('game') as GameState | undefined) ??
+        createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, Math.random)
+      this.history = (stored.get('history') as HistoryEntry[] | undefined) ?? []
+      this.seats = (stored.get('seats') as Record<Seat, string | null> | undefined) ?? { p1: null, p2: null }
+    })
+  }
+
+  async fetch(): Promise<Response> {
+    const { 0: client, 1: server } = new WebSocketPair()
+    // Hibernatable socket: the room can sleep between moves without dropping players.
+    this.ctx.acceptWebSocket(server)
+    server.serializeAttachment({ token: null, seat: null } satisfies SocketInfo)
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    const message = typeof raw === 'string' ? parseClientMessage(raw) : null
+    if (!message) return
+    const info = ws.deserializeAttachment() as SocketInfo
+
+    if (message.type === 'hello') {
+      const seat = await this.claimSeat(message.token)
+      if (!seat) {
+        this.send(ws, { type: 'full' })
+        ws.close(4000, 'Room is full')
+        return
+      }
+      ws.serializeAttachment({ token: message.token, seat } satisfies SocketInfo)
+      const named = applyAction(this.game, { type: 'setName', seat, name: message.name }, this.context(seat))
+      if (named !== this.game) {
+        this.game = named
+        await this.save()
+      }
+      this.broadcast()
+      return
+    }
+
+    // Everything else needs a seat.
+    const seat = info.seat
+    if (!seat) return
+
+    if (message.type === 'undo') {
+      const last = this.history.at(-1)
+      if (!last || last.by !== seat) return
+      this.history.pop()
+      this.game = last.state
+      await this.save()
+      this.broadcast()
+      return
+    }
+
+    const next = applyAction(this.game, message.action, this.context(seat))
+    if (next === this.game) {
+      // Not allowed or no change. Resend the state so this browser is back in step.
+      this.sendState(ws)
+      return
+    }
+    this.history.push({ state: this.game, by: seat })
+    if (this.history.length > MAX_HISTORY) this.history.shift()
+    this.game = next
+    await this.save()
+    this.broadcast()
+  }
+
+  async webSocketClose(ws: WebSocket) {
+    this.broadcast(ws)
+  }
+
+  async webSocketError(ws: WebSocket) {
+    this.broadcast(ws)
+  }
+
+  /** The seat this browser already holds, else the first free one, else null (room full). */
+  private async claimSeat(token: string): Promise<Seat | null> {
+    const held = SEATS.find((seat) => this.seats[seat] === token)
+    if (held) return held
+    const free = SEATS.find((seat) => this.seats[seat] === null)
+    if (!free) return null
+    this.seats[free] = token
+    await this.ctx.storage.put('seats', this.seats)
+    return free
+  }
+
+  private context(seat: Seat): ActionContext {
+    return { seat, random: Math.random, now: Date.now() }
+  }
+
+  private async save() {
+    await this.ctx.storage.put({ game: this.game, history: this.history })
+  }
+
+  /** Sends the current state to every connected browser, skipping one that is closing. */
+  private broadcast(closing?: WebSocket) {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws !== closing) this.sendState(ws, closing)
+    }
+  }
+
+  private sendState(ws: WebSocket, closing?: WebSocket) {
+    const { seat } = ws.deserializeAttachment() as SocketInfo
+    if (!seat) return
+    const online = new Set<Seat>()
+    for (const other of this.ctx.getWebSockets()) {
+      const otherSeat = (other.deserializeAttachment() as SocketInfo).seat
+      if (other !== closing && otherSeat) online.add(otherSeat)
+    }
+    this.send(ws, {
+      type: 'state',
+      state: this.game,
+      seat,
+      canUndo: this.history.at(-1)?.by === seat,
+      online: [...online],
+      taken: SEATS.filter((s) => this.seats[s] !== null),
+    })
+  }
+
+  private send(ws: WebSocket, message: ServerMessage) {
+    try {
+      ws.send(JSON.stringify(message))
+    } catch {
+      // The socket closed in the meantime; it will be cleaned up.
+    }
+  }
+}

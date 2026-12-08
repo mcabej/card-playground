@@ -1,32 +1,43 @@
-# React + TypeScript + Vite
+# Card Playground
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A shared online card table for prototyping our card game. It's built for an iPad first.
 
-Currently, two official plugins are available:
+The table enforces no rules. Players move cards between areas and change HP and energy by hand, the same way they would with paper cards. Rules get automated later, once they stop changing.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Run it
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+npm install
+npm run dev        # http://localhost:5173
+npm run dev:ipad   # same, but reachable from an iPad on the same Wi-Fi (use the Network URL it prints)
+npm test           # game model tests
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Playing together
+
+1. On the start page, enter your name and press **Create game room**.
+2. Press **Copy invite link** and send it to the other player, or tell them the room code.
+3. Each browser gets its own seat and keeps it after a refresh. A third browser is told the room is full.
+
+To try both seats on one computer, use two different browsers, or one normal window and one private window. Two tabs in the same browser count as the same player.
+
+## Dev mode
+
+By default the app behaves like the live version: you play one side. Dev mode adds testing tools: a **Practice alone** button on the start page that runs the whole game in one tab with a switch to play either side.
+
+- Turn it on: add `?dev=1` to the URL (works on the iPad), or press Ctrl+Shift+D.
+- Turn it off: the **Exit** button in the top bar, `?dev=0`, or Ctrl+Shift+D again.
+- It's remembered per browser.
+
+## How it's built
+
+| Folder | What's in it |
+| --- | --- |
+| `shared/` | The game model: state, actions and `applyAction`. Used by both the app and the server. |
+| `src/` | The React app: the board, cards and card sheet. |
+| `shared/protocol.ts` | Messages between a browser and its room, and the checks on everything a browser sends. |
+| `worker/` | The Cloudflare Worker. Each game room is a Durable Object that holds the game, applies every action with the shared rules and sends the new state to both players. |
+
+Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
+
+To add a new kind of change, add an action to `shared/game.ts`, handle it in `reduce`, and add a test in `shared/game.test.ts`.

@@ -5,5 +5,6 @@ import { cloudflare } from "@cloudflare/vite-plugin";
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), cloudflare()],
+  // No debugger port: we don't attach DevTools to the Worker, so it would just be one more open port.
+  plugins: [react(), cloudflare({ inspectorPort: false })],
 })

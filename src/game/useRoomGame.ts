@@ -1,0 +1,82 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Action, GameState, Seat } from '../../shared/game.ts'
+import type { ClientMessage, ServerMessage } from '../../shared/protocol.ts'
+import type { GameApi } from './useLocalGame.ts'
+
+export type RoomStatus = 'connecting' | 'open' | 'reconnecting' | 'full'
+
+export interface RoomConnection {
+  status: RoomStatus
+  /** Null until the room has sent the first state. */
+  game: GameApi | null
+  seat: Seat | null
+  online: Seat[]
+  taken: Seat[]
+}
+
+/**
+ * Connects to a game room. The room holds the real game: this browser sends actions and
+ * shows whatever state the room sends back. Reconnects by itself if the connection drops.
+ */
+export function useRoomGame(roomId: string, token: string, name: string): RoomConnection {
+  const [status, setStatus] = useState<RoomStatus>('connecting')
+  const [latest, setLatest] = useState<Extract<ServerMessage, { type: 'state' }> | null>(null)
+  const socket = useRef<WebSocket | null>(null)
+
+  useEffect(() => {
+    let closed = false
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let attempt = 0
+
+    const connect = () => {
+      const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
+      const ws = new WebSocket(`${protocol}://${window.location.host}/api/rooms/${roomId}/ws`)
+      socket.current = ws
+      ws.onopen = () => {
+        attempt = 0
+        ws.send(JSON.stringify({ type: 'hello', token, name } satisfies ClientMessage))
+      }
+      ws.onmessage = (event) => {
+        const message = JSON.parse(event.data as string) as ServerMessage
+        if (message.type === 'full') {
+          closed = true
+          setStatus('full')
+          return
+        }
+        setLatest(message)
+        setStatus('open')
+      }
+      ws.onclose = () => {
+        if (closed) return
+        setStatus('reconnecting')
+        // Back off a little more each time, up to 5 seconds.
+        retry = setTimeout(connect, Math.min(5000, 500 * 2 ** attempt++))
+      }
+    }
+
+    connect()
+    return () => {
+      closed = true
+      clearTimeout(retry)
+      socket.current?.close()
+    }
+  }, [roomId, token, name])
+
+  const send = useCallback((message: ClientMessage) => {
+    if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message))
+  }, [])
+  const dispatch = useCallback((action: Action) => send({ type: 'action', action }), [send])
+  const undo = useCallback(() => send({ type: 'undo' }), [send])
+
+  const game: GameApi | null = latest
+    ? { state: latest.state as GameState, dispatch, undo, canUndo: latest.canUndo }
+    : null
+
+  return {
+    status,
+    game,
+    seat: latest?.seat ?? null,
+    online: latest?.online ?? [],
+    taken: latest?.taken ?? [],
+  }
+}
