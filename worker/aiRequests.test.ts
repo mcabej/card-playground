@@ -104,28 +104,44 @@ describe('holdInFlight', () => {
 })
 
 describe('whoHears', () => {
-  it('reaches the tab that resent the id while it was checked, after the asking tab left', () => {
-    // Tab A asked with a stale passcode and closed; tab B reconnected on the same seat and resent the id.
+  const onP1 = () => 'p1' as Seat
+
+  it('sends the outcome only to the socket whose own frame passed the passcode check', () => {
+    // Tab A resent a finished id with the right passcode; tab B resent it meanwhile, unchecked.
+    expect(whoHears('tab A', ['tab A', 'tab B'], onP1, 'p1').outcome).toEqual(['tab A'])
+  })
+
+  it('tells a tab held during the check to send again, so it is not left with no answer', () => {
+    // Tab A resent a finished id and closed during its check; tab B resent it and was held.
+    const seats = new Map<string, Seat | null>([
+      ['tab A', 'p1'],
+      ['tab B', 'p1'],
+    ])
+    const seatOf = (socket: string) => seats.get(socket) ?? null
+    expect(whoHears('tab A', ['tab A', 'tab B'], seatOf, 'p1')).toEqual({ outcome: ['tab A'], sendAgain: ['tab B'] })
+  })
+
+  it("never tells a held tab another tab's refusal: its own passcode was not checked", () => {
+    // Tab A's passcode was wrong; tab B's may be right, so it must not hear "wrong passcode" and forget it.
+    expect(whoHears('tab A', ['tab A', 'tab B'], onP1, 'p1')).toEqual({ outcome: ['tab A'], sendAgain: ['tab B'] })
+  })
+
+  it('a tab that sent the frame twice hears once, as the checked tab', () => {
+    // holdInFlight keeps each socket once, so the checked tab is never also told to send again.
+    const checking = { id: 'request-1', askers: ['tab A'] }
+    expect(holdInFlight({ checking, running: null }, 'p1', 'request-1', 'tab A')).toBe(true)
+    expect(whoHears('tab A', checking.askers, onP1, 'p1')).toEqual({ outcome: ['tab A'], sendAgain: [] })
+  })
+
+  it('never reaches the other seat, nor a socket that left it', () => {
+    expect(whoHears('tab A', ['tab A', 'tab B'], () => 'p2' as Seat, 'p1')).toEqual({ outcome: [], sendAgain: [] })
     const seats = new Map<string, Seat | null>([
       ['tab A', null],
       ['tab B', 'p1'],
       ['tab C, moved to p2', 'p2'],
     ])
     const seatOf = (socket: string) => seats.get(socket) ?? null
-    expect(whoHears('refusal', 'tab A', ['tab A', 'tab B', 'tab C, moved to p2'], seatOf, 'p1')).toEqual(['tab B'])
-  })
-
-  it('never reaches the other seat', () => {
-    expect(whoHears('refusal', 'tab A', ['tab A'], () => 'p2' as Seat, 'p1')).toEqual([])
-    expect(whoHears('resend', 'tab A', ['tab A'], () => 'p2' as Seat, 'p1')).toEqual([])
-  })
-
-  it('sends a stored outcome only to the socket whose own frame passed the passcode check', () => {
-    // Tab A resent a finished id with the right passcode; tab B resent it with a wrong one meanwhile.
-    const seatOf = () => 'p1' as Seat
-    expect(whoHears('resend', 'tab A', ['tab A', 'tab B'], seatOf, 'p1')).toEqual(['tab A'])
-    // A refusal still reaches both: neither request ran.
-    expect(whoHears('refusal', 'tab A', ['tab A', 'tab B'], seatOf, 'p1')).toEqual(['tab A', 'tab B'])
+    expect(whoHears('tab A', ['tab A', 'tab B', 'tab C, moved to p2'], seatOf, 'p1')).toEqual({ outcome: [], sendAgain: ['tab B'] })
   })
 })
 

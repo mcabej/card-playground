@@ -31,7 +31,7 @@ import {
 import { parseScenario, scenarioFromState } from '../shared/scenario.ts'
 import { ackAfter, takesSeq } from './acks.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
-import { checkRequest, holdInFlight, lastLogOf, socketsOnSeat, whoHears, type Checking } from './aiRequests.ts'
+import { checkRequest, holdInFlight, lastLogOf, SEND_AGAIN, socketsOnSeat, whoHears, type Checking } from './aiRequests.ts'
 import { addEntry, loadTranscript, withReply } from './transcript.ts'
 
 const ROOM_SOCKET = /^\/api\/rooms\/([^/]+)\/ws$/
@@ -376,16 +376,19 @@ export class GameRoom extends DurableObject<Env> {
    */
   private async askAi(ws: WebSocket, seat: Seat, id: string, text: string, passcode: string) {
     const seatOf = (socket: WebSocket) => (socket.deserializeAttachment() as SocketInfo).seat
-    // A request refused before it ran: only the sockets that sent it hear, and only while they are
+    // A request answered before it ran: only the sockets that sent it hear, and only while they are
     // still on the seat. No other tab does, so a resent id can't make the tab that is waiting for
-    // that request stop waiting. A tab that resent the id while its passcode was checked joins
-    // these askers (holdInFlight), so a refusal still reaches it if the first tab has gone. A stored
-    // outcome goes only to this socket, whose passcode was checked (see whoHears).
+    // that request stop waiting. The outcome goes only to this socket, whose passcode was checked; a
+    // tab that resent the id during the check (held, see holdInFlight) is told to send again, so
+    // its own passcode is checked (see whoHears).
     const askers = [ws]
-    const toAsker = (kind: 'refusal' | 'resend', result: ServerMessage) => {
-      for (const socket of whoHears(kind, ws, askers, seatOf, seat)) this.send(socket, result)
+    const toAsker = (result: ServerMessage) => {
+      const { outcome, sendAgain } = whoHears(ws, askers, seatOf, seat)
+      for (const socket of outcome) this.send(socket, result)
+      const retry: ServerMessage = { type: 'aiResult', id, ok: false, reason: 'checking', message: SEND_AGAIN, changes: 0 }
+      for (const socket of sendAgain) this.send(socket, retry)
     }
-    const refuse = (reason: AiReason, message: string) => toAsker('refusal', { type: 'aiResult', id, ok: false, reason, message, changes: 0 })
+    const refuse = (reason: AiReason, message: string) => toAsker({ type: 'aiResult', id, ok: false, reason, message, changes: 0 })
     // A request that ran: every socket on the seat now, not just the one that asked, since after a
     // reconnect the asker is on a new one. Not a socket that has moved to the other seat.
     const answer = (reason: AiReason, message: string, changes: number) => {
@@ -428,7 +431,7 @@ export class GameRoom extends DurableObject<Env> {
     // runs once: the running one is left to end by itself, and a finished one gets its stored outcome.
     const check = checkRequest(this.transcript, this.aiRequestId, seat, id)
     if (check.kind === 'ignore') return
-    if (check.kind === 'resend') return toAsker('resend', check.result)
+    if (check.kind === 'resend') return toAsker(check.result)
     if (this.aiSeat) return refuse('busy', 'The AI is still working on a request. Wait for it to finish.')
     const recent = this.aiGuard.recent.filter((at) => at > now - HOUR_MS)
     if (recent.length >= MAX_AI_REQUESTS_PER_HOUR) return refuse('hourlyLimit', 'This game has asked the AI a lot this hour. Try again later.')

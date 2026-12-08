@@ -43,8 +43,9 @@ export const LOST_ANSWER = 'The answer to this request could not be saved, so no
  * goes through the passcode like any frame.
  *
  * A socket that resends the id being checked joins its askers: the tab that asked may close while
- * the check runs, and the tab that reconnects must still hear a refusal (a stale passcode, say). One
- * that resends the running id need not: the result goes to every socket on the seat.
+ * the check runs, and the tab that reconnects must still hear something (see whoHears). Its passcode
+ * is not checked, so a held frame never counts as a try. One that resends the running id need not
+ * join: the result goes to every socket on the seat.
  */
 export function holdInFlight<T>(
   room: { checking: Checking<T> | undefined; running: { seat: Seat; id: string } | null },
@@ -67,16 +68,27 @@ export interface Checking<T> {
 }
 
 /**
- * Who hears a request's answer before it runs, of the sockets still on the asking seat (never the
- * other seat).
- * - `refusal`: each socket that sent its id while it was checked (`askers`). A refused request never
- *   ran, so this never settles one that then runs, and it says nothing about the stored chat.
- * - `resend`: only `asker`, the socket whose own frame passed the passcode check. A stored outcome
- *   must not reach a socket that resent the id with a passcode nobody checked.
+ * Who hears what when a request is answered before it runs (a refusal, or a finished id's stored
+ * outcome), of the sockets still on the asking seat (never the other seat).
+ * - `outcome`: only `asker`, the socket whose own frame had its passcode checked. The outcome
+ *   depends on that passcode, so it must not reach a socket whose passcode nobody checked: not a
+ *   stored outcome, and not "wrong passcode", which makes the browser forget a passcode that may be
+ *   right.
+ * - `sendAgain`: every other socket that sent the id while it was checked (`askers`, see
+ *   holdInFlight). Its frame was held, not checked, so it is told to send again, and its own
+ *   passcode is checked then like any frame. Without this a tab that reconnected while the first
+ *   tab's check ran would hear nothing if that tab had gone.
+ * A request that runs needs neither: its result goes to every socket on the seat.
  */
-export function whoHears<T>(kind: 'refusal' | 'resend', asker: T, askers: T[], seatOf: (socket: T) => Seat | null, seat: Seat): T[] {
-  return socketsOnSeat(kind === 'resend' ? [asker] : askers, seatOf, seat)
+export function whoHears<T>(asker: T, askers: T[], seatOf: (socket: T) => Seat | null, seat: Seat): { outcome: T[]; sendAgain: T[] } {
+  return {
+    outcome: socketsOnSeat([asker], seatOf, seat),
+    sendAgain: socketsOnSeat(askers.filter((socket) => socket !== asker), seatOf, seat),
+  }
 }
+
+/** What a held socket hears when the check it waited on ends without running the request. */
+export const SEND_AGAIN = 'Another tab was checking the passcode for this request. Send it again.'
 
 /**
  * A request's result again, from its reply in the chat. The number of changes is not stored, only
