@@ -67,12 +67,15 @@ export interface Checking<T> {
 }
 
 /**
- * Who hears a request refused or resent after its check: each socket that sent its id while it was
- * checked and is still on the asking seat. Never the other seat. A refused request never ran, so
- * this never settles one that then runs.
+ * Who hears a request's answer before it runs, of the sockets still on the asking seat (never the
+ * other seat).
+ * - `refusal`: each socket that sent its id while it was checked (`askers`). A refused request never
+ *   ran, so this never settles one that then runs, and it says nothing about the stored chat.
+ * - `resend`: only `asker`, the socket whose own frame passed the passcode check. A stored outcome
+ *   must not reach a socket that resent the id with a passcode nobody checked.
  */
-export function refusalTargets<T>(askers: T[], seatOf: (socket: T) => Seat | null, seat: Seat): T[] {
-  return socketsOnSeat(askers, seatOf, seat)
+export function whoHears<T>(kind: 'refusal' | 'resend', asker: T, askers: T[], seatOf: (socket: T) => Seat | null, seat: Seat): T[] {
+  return socketsOnSeat(kind === 'resend' ? [asker] : askers, seatOf, seat)
 }
 
 /**

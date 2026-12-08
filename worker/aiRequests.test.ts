@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createGame, type Seat } from '../shared/game.ts'
 import type { AiEntry } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
-import { checkRequest, holdInFlight, lastLogOf, refusalTargets, socketsOnSeat, storedResult } from './aiRequests.ts'
+import { checkRequest, holdInFlight, lastLogOf, socketsOnSeat, storedResult, whoHears } from './aiRequests.ts'
 import { addEntry } from './transcript.ts'
 
 const ask = (chat: AiEntry[], seat: Seat, requestId: string) => addEntry(chat, { seat, from: 'player', text: 'Add a healer', requestId }, 1)
@@ -103,7 +103,7 @@ describe('holdInFlight', () => {
   })
 })
 
-describe('refusalTargets', () => {
+describe('whoHears', () => {
   it('reaches the tab that resent the id while it was checked, after the asking tab left', () => {
     // Tab A asked with a stale passcode and closed; tab B reconnected on the same seat and resent the id.
     const seats = new Map<string, Seat | null>([
@@ -112,11 +112,20 @@ describe('refusalTargets', () => {
       ['tab C, moved to p2', 'p2'],
     ])
     const seatOf = (socket: string) => seats.get(socket) ?? null
-    expect(refusalTargets(['tab A', 'tab B', 'tab C, moved to p2'], seatOf, 'p1')).toEqual(['tab B'])
+    expect(whoHears('refusal', 'tab A', ['tab A', 'tab B', 'tab C, moved to p2'], seatOf, 'p1')).toEqual(['tab B'])
   })
 
   it('never reaches the other seat', () => {
-    expect(refusalTargets(['tab A'], () => 'p2' as Seat, 'p1')).toEqual([])
+    expect(whoHears('refusal', 'tab A', ['tab A'], () => 'p2' as Seat, 'p1')).toEqual([])
+    expect(whoHears('resend', 'tab A', ['tab A'], () => 'p2' as Seat, 'p1')).toEqual([])
+  })
+
+  it('sends a stored outcome only to the socket whose own frame passed the passcode check', () => {
+    // Tab A resent a finished id with the right passcode; tab B resent it with a wrong one meanwhile.
+    const seatOf = () => 'p1' as Seat
+    expect(whoHears('resend', 'tab A', ['tab A', 'tab B'], seatOf, 'p1')).toEqual(['tab A'])
+    // A refusal still reaches both: neither request ran.
+    expect(whoHears('refusal', 'tab A', ['tab A', 'tab B'], seatOf, 'p1')).toEqual(['tab A', 'tab B'])
   })
 })
 
