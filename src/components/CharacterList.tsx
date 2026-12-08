@@ -12,6 +12,7 @@ import {
   type GameState,
 } from '../../shared/game.ts'
 import { roleColor } from '../roles.ts'
+import { CardSets } from './CardSets.tsx'
 import { CharacterForm, type PlaceOption } from './CharacterForm.tsx'
 
 /**
@@ -66,9 +67,17 @@ interface Props {
   onClose: () => void
 }
 
-/** Every character in the game, to edit, copy, delete or add to. Definitions are public, so it lists them all. */
+type Tab = 'characters' | 'sets'
+
+const TAB_NAMES: Record<Tab, string> = { characters: 'Characters', sets: 'Card sets' }
+
+/**
+ * Every character in the game, to edit, copy, delete or add to. Definitions are public, so it lists
+ * them all. A second tab saves and loads them as card sets, kept apart so the list stays easy to scan.
+ */
 export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null)
+  const [tab, setTab] = useState<Tab>('characters')
   const defs = Object.values(state.defs)
   const full = defs.length >= MAX_CHARACTERS
 
@@ -89,61 +98,87 @@ export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props)
             <h2 className="sheet-name">Cards</h2>
           </div>
           <div className="sheet-header-buttons">
-            <button type="button" className="btn btn-primary" disabled={full} onClick={() => onOpenEditor({ kind: 'new', def: BLANK })}>
-              New card
-            </button>
+            {tab === 'characters' && (
+              <button type="button" className="btn btn-primary" disabled={full} onClick={() => onOpenEditor({ kind: 'new', def: BLANK })}>
+                New card
+              </button>
+            )}
             <button type="button" className="btn btn-ghost" onClick={onClose}>
               Close
             </button>
           </div>
         </header>
 
-        <div className="sheet-body">
-          {defs.length === 0 && <p>No characters yet. Press New card to make one.</p>}
-          <ul className="char-list">
-            {defs.map((def) => (
-              <li key={def.id} className="char-row" style={{ '--role': roleColor(def.role) } as CSSProperties}>
-                <button
-                  type="button"
-                  className="char-row-main"
-                  aria-label={`Edit ${def.name}`}
-                  onClick={() => onOpenEditor({ kind: 'edit', defId: def.id, original: def })}
-                >
-                  <span className="char-row-name">{def.name}</span>
-                  <span className="char-row-role">{def.role}</span>
-                  <span className="char-row-hp">{def.hp} HP</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={full}
-                  onClick={() => {
-                    setConfirming(null)
-                    onOpenEditor({ kind: 'new', def: { ...def, name: copyName(def.name) } })
-                  }}
-                >
-                  Copy
-                </button>
-                {confirming === def.id ? (
+        <div className="segmented segmented-wide sheet-tabs" role="tablist" aria-label="Cards">
+          {(['characters', 'sets'] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              role="tab"
+              className={option === tab ? 'is-active' : ''}
+              aria-selected={option === tab}
+              onClick={() => {
+                setTab(option)
+                setConfirming(null)
+              }}
+            >
+              {TAB_NAMES[option]}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'sets' ? (
+          <div className="sheet-body" role="tabpanel">
+            <CardSets state={state} dispatch={dispatch} />
+          </div>
+        ) : (
+          <div className="sheet-body" role="tabpanel">
+            {defs.length === 0 && <p>No characters yet. Press New card to make one.</p>}
+            <ul className="char-list">
+              {defs.map((def) => (
+                <li key={def.id} className="char-row" style={{ '--role': roleColor(def.role) } as CSSProperties}>
                   <button
                     type="button"
-                    className="btn btn-danger"
+                    className="char-row-main"
+                    aria-label={`Edit ${def.name}`}
+                    onClick={() => onOpenEditor({ kind: 'edit', defId: def.id, original: def })}
+                  >
+                    <span className="char-row-name">{def.name}</span>
+                    <span className="char-row-role">{def.role}</span>
+                    <span className="char-row-hp">{def.hp} HP</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={full}
                     onClick={() => {
-                      dispatch({ type: 'removeCharacter', defId: def.id })
                       setConfirming(null)
+                      onOpenEditor({ kind: 'new', def: { ...def, name: copyName(def.name) } })
                     }}
                   >
-                    Confirm
+                    Copy
                   </button>
-                ) : (
-                  <button type="button" className="btn btn-ghost" onClick={() => setConfirming(def.id)}>
-                    Delete
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
+                  {confirming === def.id ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={() => {
+                        dispatch({ type: 'removeCharacter', defId: def.id })
+                        setConfirming(null)
+                      }}
+                    >
+                      Confirm
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-ghost" onClick={() => setConfirming(def.id)}>
+                      Delete
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     </div>
   )

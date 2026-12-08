@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { isRoomId, newRoomId, parseClientMessage } from './protocol.ts'
+import { isRoomId, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
+import { CHARACTER_LIMITS, MAX_CHARACTERS } from './game.ts'
 
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
@@ -73,6 +74,53 @@ describe('parseClientMessage', () => {
     expect(parse({ type: 'action', action: { type: 'removeCharacter', defId: '' } })).toBeNull()
     expect(parse({ type: 'action', action: { type: 'removeCharacter', defId: 7 } })).toBeNull()
     expect(parse({ type: 'action', action: { type: 'removeCharacter', defId: 'x'.repeat(65) } })).toBeNull()
+  })
+
+  it('accepts a card set and tidies it', () => {
+    const def = { name: ' Vex ', role: 'Rogue', hp: 9, trait: '', abilities: [], id: 'aldric' }
+    expect(parse({ type: 'action', action: { type: 'loadCharacters', name: ' Pirates ', characters: [def, def] } })).toEqual({
+      type: 'action',
+      action: {
+        type: 'loadCharacters',
+        name: 'Pirates',
+        characters: [
+          { name: 'Vex', role: 'Rogue', hp: 9, trait: '', abilities: [] },
+          { name: 'Vex', role: 'Rogue', hp: 9, trait: '', abilities: [] },
+        ],
+      },
+    })
+  })
+
+  it('rejects a malformed card set', () => {
+    const def = { name: 'Vex', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    const load = (action: object) => parse({ type: 'action', action: { type: 'loadCharacters', name: 'Set', characters: [def], ...action } })
+    expect(load({})).not.toBeNull()
+    expect(load({ name: '' })).not.toBeNull()
+    expect(load({ name: undefined })).toBeNull()
+    expect(load({ name: 7 })).toBeNull()
+    expect(load({ name: 'x'.repeat(201) })).toBeNull()
+    expect(load({ characters: [] })).toBeNull()
+    expect(load({ characters: def })).toBeNull()
+    expect(load({ characters: [def, { ...def, hp: 0 }] })).toBeNull()
+    expect(load({ characters: [def, null] })).toBeNull()
+    expect(load({ characters: Array(MAX_CHARACTERS + 1).fill(def) })).toBeNull()
+  })
+
+  it('takes the biggest card set a browser can send, and nothing much bigger', () => {
+    // Every field at its limit, all quote marks, so each letter takes two characters of JSON.
+    const text = (length: number) => '"'.repeat(length)
+    const ability = { name: text(CHARACTER_LIMITS.name), cost: CHARACTER_LIMITS.cost, text: text(CHARACTER_LIMITS.text) }
+    const def = {
+      name: text(CHARACTER_LIMITS.name),
+      role: text(CHARACTER_LIMITS.role),
+      hp: CHARACTER_LIMITS.hp,
+      trait: text(CHARACTER_LIMITS.text),
+      abilities: Array(CHARACTER_LIMITS.abilities).fill(ability),
+    }
+    const message = JSON.stringify({ type: 'action', action: { type: 'loadCharacters', name: 'Big', characters: Array(MAX_CHARACTERS).fill(def) } })
+    expect(message.length).toBeLessThan(MAX_MESSAGE_LENGTH)
+    expect(parseClientMessage(message)).not.toBeNull()
+    expect(parseClientMessage(JSON.stringify({ type: 'hello', token: 'abc', name: ' '.repeat(MAX_MESSAGE_LENGTH) }))).toBeNull()
   })
 
   it('drops unknown extra fields', () => {

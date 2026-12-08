@@ -840,6 +840,61 @@ describe('deleting a character', () => {
   })
 })
 
+describe('loading a card set', () => {
+  const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+  const wren: CharacterEdit = { name: 'Wren', role: 'Mage', hp: 7, trait: 'Quick.', abilities: [{ name: 'Spark', cost: 1, text: 'Hit.' }] }
+  const load = (characters: CharacterEdit[], name = 'Pirates'): Action => ({ type: 'loadCharacters', name, characters })
+
+  it('replaces every character and starts a new game with the same settings', () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks', slotsPerRow: 3, boardLimit: 4, screenSync: 'separate' }, () => 0)
+    state = applyAction(state, { type: 'setName', seat: 'p2', name: 'Sam' }, ctx({ seat: 'p2' }))
+    state = applyAction(state, { type: 'draw', seat: 'p1', count: 4 }, ctx())
+    state = applyAction(state, { type: 'setScreen', screen: 'battle' }, ctx())
+    const next = applyAction(state, load([quill, { ...wren, name: ' Wren ' }]), ctx({ seat: 'p2' }))
+    expect(Object.values(next.defs).map(({ id: _id, ...def }) => def)).toEqual([quill, wren])
+    expect(next).toMatchObject({ mode: 'ownDecks', slotsPerRow: 3, boardLimit: 4, screenSync: 'separate', draftTurn: 'p1' })
+    expect(next.players).toEqual({ p1: { name: 'Player 1', screen: 'draft' }, p2: { name: 'Sam', screen: 'draft' } })
+    expect(next.zones['p1.team']).toEqual([])
+    expect(next.zones['p1.deck']).toHaveLength(2)
+    expect(next.zones['p2.deck']).toHaveLength(2)
+    expect(Object.keys(next.cards)).toHaveLength(4)
+    expect(next.log.slice(0, state.log.length)).toEqual(state.log)
+    expect(next.log.at(-1)).toMatchObject({ seat: 'p2', text: 'loaded the card set "Pirates" (2 characters)' })
+  })
+
+  it('fills the shared pool in a take-turns game', () => {
+    const next = applyAction(sharedGame(), load([quill]), ctx())
+    expect(next.zones.pool).toHaveLength(1)
+    expect(next.cards[next.zones.pool[0]].hp).toBe(9)
+    expect(next.log.at(-1)?.text).toBe('loaded the card set "Pirates" (1 character)')
+  })
+
+  it('gives fresh ids, so later new characters never clash', () => {
+    let state = applyAction(sharedGame(), load([quill, quill]), ctx())
+    expect(new Set(Object.keys(state.defs)).size).toBe(2)
+    expect(state.defs.aldric).toBeUndefined()
+    state = applyAction(state, { type: 'addCharacter', def: wren, to: 'reserve' }, ctx())
+    expect(Object.keys(state.defs)).toHaveLength(3)
+    expect(state.zones.pool).toHaveLength(3)
+  })
+
+  it('tidies the name and allows none', () => {
+    expect(applyAction(sharedGame(), load([quill], `  ${'x'.repeat(50)} `), ctx()).log.at(-1)?.text).toBe(
+      `loaded the card set "${'x'.repeat(40)}" (1 character)`,
+    )
+    expect(applyAction(sharedGame(), load([quill], '  '), ctx()).log.at(-1)?.text).toBe('loaded a card set (1 character)')
+  })
+
+  it('rejects the whole set when any character is bad, or there are none or too many', () => {
+    const state = sharedGame()
+    expect(applyAction(state, load([]), ctx())).toBe(state)
+    expect(applyAction(state, load([quill, { ...wren, hp: 0 }]), ctx())).toBe(state)
+    expect(applyAction(state, load([quill, { ...wren, name: '' }]), ctx())).toBe(state)
+    expect(applyAction(state, load(Array(MAX_CHARACTERS + 1).fill(quill)), ctx())).toBe(state)
+    expect(Object.keys(applyAction(state, load(Array(MAX_CHARACTERS).fill(quill)), ctx()).defs)).toHaveLength(MAX_CHARACTERS)
+  })
+})
+
 describe('ids that are not own keys', () => {
   it('ignores inherited names like toString and constructor', () => {
     const state = sharedGame()

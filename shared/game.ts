@@ -33,6 +33,9 @@ export const CHARACTER_LIMITS = { name: 30, role: 20, text: 300, hp: 99, cost: 2
 /** Most characters a game can have, so an open room can't be flooded with new ones. */
 export const MAX_CHARACTERS = 60
 
+/** Longest card set name, so a loaded set's name fits in one log line. */
+export const CARD_SET_NAME_MAX = 40
+
 /** Where a new character's card goes: where a new game would put it, or straight into your own team. */
 export type NewCharacterPlace = 'reserve' | 'team'
 export const NEW_CHARACTER_PLACES: readonly NewCharacterPlace[] = ['reserve', 'team']
@@ -199,6 +202,8 @@ export type Action =
   | { type: 'addCharacter'; def: CharacterEdit; to: NewCharacterPlace }
   /** Delete a character and every card of it, for both players. */
   | { type: 'removeCharacter'; defId: string }
+  /** Replace every character with a saved card set and start a new game with the same settings. */
+  | { type: 'loadCharacters'; name: string; characters: CharacterEdit[] }
   /** Switch to the draft or the battle screen: both players, or just this one, depending on `screenSync`. */
   | { type: 'setScreen'; screen: Screen }
   | { type: 'setScreenSync'; sync: ScreenSync }
@@ -286,6 +291,7 @@ const NOT_DRAFT_MOVES = new Set<Action['type']>([
   'editCharacter',
   'addCharacter',
   'removeCharacter',
+  'loadCharacters',
 ])
 
 /**
@@ -525,6 +531,23 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       return true
     }
 
+    case 'loadCharacters': {
+      const { characters } = action
+      if (!Array.isArray(characters) || characters.length === 0 || characters.length > MAX_CHARACTERS) return false
+      const edits = characters.map(cleanCharacterEdit)
+      // All or nothing: half a set would be a confusing game to play.
+      if (edits.some((edit) => edit === null)) return false
+      // Ids from a counter, like addCharacter's, so two characters can share a name.
+      const defs = (edits as CharacterEdit[]).map((edit, i): CharacterDef => ({ id: `def${i + 1}`, ...edit }))
+      const options = { mode: state.mode, slotsPerRow: state.slotsPerRow, boardLimit: state.boardLimit, screenSync: state.screenSync }
+      const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
+      Object.assign(state, fresh, { log: state.log })
+      const name = cleanSetName(action.name)
+      const count = defs.length === 1 ? '1 character' : `${defs.length} characters`
+      log(state, ctx, `loaded ${name ? `the card set "${name}"` : 'a card set'} (${count})`)
+      return true
+    }
+
     case 'setScreen': {
       if (!SCREENS.includes(action.screen)) return false
       const together = state.screenSync === 'together'
@@ -576,6 +599,11 @@ export function cleanCharacterEdit(value: unknown): CharacterEdit | null {
     cleanAbilities.push({ name: abilityName, cost: ability.cost, text })
   }
   return { name: cleanName, role: cleanRole, hp, trait: cleanTrait, abilities: cleanAbilities }
+}
+
+/** A card set's name, trimmed and cut to fit. Any text goes, including none. */
+export function cleanSetName(value: unknown): string {
+  return typeof value === 'string' ? value.trim().slice(0, CARD_SET_NAME_MAX).trim() : ''
 }
 
 /** The trimmed text, or null when it is not text or is longer than `max`. */

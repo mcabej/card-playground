@@ -1050,6 +1050,129 @@ button {
   font-size: 14px;
 }
 
+/* ---------- Card sets (second tab of the Cards sheet) ---------- */
+
+.sheet-tabs {
+  flex: none;
+  margin: 0 16px 10px;
+}
+
+.card-sets section + section {
+  margin-top: 8px;
+}
+
+.card-sets .sheet-subheading {
+  margin-top: 4px;
+}
+
+.set-save {
+  flex: none;
+  min-height: 44px;
+}
+
+.set-file-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.set-file-buttons .btn {
+  flex: 1;
+  min-height: 44px;
+}
+
+.set-notice {
+  margin-top: 10px;
+}
+
+.set-notice.is-done {
+  color: var(--text);
+}
+
+.set-notice.is-error {
+  background: rgba(208, 87, 75, 0.16);
+  color: #f0a39b;
+}
+
+.set-confirm {
+  flex: 1 1 100%;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+  background: rgba(208, 87, 75, 0.1);
+}
+
+.set-confirm p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.set-confirm-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.set-confirm-buttons .btn {
+  min-height: 44px;
+}
+
+.set-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Wraps so a load confirmation can open full width under its own row. */
+.set-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.set-row > .btn {
+  flex: none;
+  min-width: 72px;
+}
+
+.set-row .set-confirm {
+  margin: 4px 0;
+}
+
+.set-row-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 44px;
+}
+
+.set-row-name {
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.set-row-count {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.set-empty {
+  margin-top: 8px;
+}
+
 .choice-list {
   display: flex;
   flex-direction: column;

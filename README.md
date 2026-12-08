@@ -8,6 +8,16 @@ To try a design idea, tap a card and press **Edit card**. You can change its nam
 
 To add or remove characters, press **Cards** in the top bar. It lists every character in the game. Tap one to edit it, press **Copy** to start a new card from it, or **Delete** (tap twice) to remove it and all its cards from the table. **New card** makes one from scratch. A new card goes where a new game would put it (the pool, or one in each player's pool or deck), or straight into your own team. A game holds up to 60 characters.
 
+## Card sets
+
+A room is deleted after 3 hours idle, and every new room starts with the sample cards. To keep the cards you wrote, save them as a card set: press **Cards**, then the **Card sets** tab.
+
+- **Save set** keeps the current characters in this browser under a name. Saving under a name that is already there asks before replacing it.
+- **Saved in this browser** lists your saved sets, plus the built-in **Sample cards**. **Load** replaces every character and starts a new game with the same settings, for both players, so it asks first. **Delete** takes two taps.
+- **Export file** downloads the characters as a `.json` file, to keep or send to someone. **Import file** loads one back (it asks first too). A file that isn't a card set says what is wrong with it.
+
+Saved sets live only in the browser that saved them, and private browsing may not keep them. Export a file for anything you want to keep for sure.
+
 ## Run it
 
 ```sh
@@ -51,6 +61,6 @@ The deploy uses two repo secrets, `CLOUDFLARE_API_TOKEN` (an "Edit Cloudflare Wo
 | `shared/protocol.ts` | Messages between a browser and its room, and the checks on everything a browser sends. |
 | `worker/` | The Cloudflare Worker. Each game room is a Durable Object that holds the game, applies every action with the shared rules and sends the new state to both players. |
 
-Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`, `editCharacter`, `addCharacter`, `removeCharacter`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
+Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`, `editCharacter`, `addCharacter`, `removeCharacter`, `loadCharacters`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
 
 To add a new kind of change, add an action to `shared/game.ts`, handle it in `reduce`, and add a test in `shared/game.test.ts`.

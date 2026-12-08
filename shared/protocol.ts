@@ -3,12 +3,15 @@
 import {
   ALL_ZONES,
   cleanCharacterEdit,
+  cleanSetName,
   DRAFT_MODES,
+  MAX_CHARACTERS,
   NEW_CHARACTER_PLACES,
   SCREEN_SYNCS,
   SCREENS,
   SEATS,
   type Action,
+  type CharacterEdit,
   type GameState,
   type Seat,
   type ZoneId,
@@ -48,8 +51,16 @@ export function newRoomId(): string {
   return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('')
 }
 
+/**
+ * Longest message a browser may send. The biggest is a full card set: 60 characters with every
+ * field at its limit come to about 300,000 characters of JSON, even if every letter is an escaped quote.
+ */
+export const MAX_MESSAGE_LENGTH = 512 * 1024
+
 /** Validates an untrusted message from a browser. Returns null for anything malformed. */
 export function parseClientMessage(raw: string): ClientMessage | null {
+  // Checked before parsing, so a huge message costs the room nothing.
+  if (raw.length > MAX_MESSAGE_LENGTH) return null
   let value: unknown
   try {
     value = JSON.parse(raw)
@@ -130,6 +141,14 @@ function parseAction(value: unknown): Action | null {
     }
     case 'removeCharacter':
       return isShortString(value.defId, 64) ? { type: 'removeCharacter', defId: value.defId } : null
+    case 'loadCharacters': {
+      const list = value.characters
+      if (typeof value.name !== 'string' || value.name.length > 200) return null
+      if (!Array.isArray(list) || list.length === 0 || list.length > MAX_CHARACTERS) return null
+      const characters = list.map(cleanCharacterEdit)
+      if (characters.some((def) => def === null)) return null
+      return { type: 'loadCharacters', name: cleanSetName(value.name), characters: characters as CharacterEdit[] }
+    }
     default:
       return null
   }
