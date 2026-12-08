@@ -1593,7 +1593,16 @@ describe('turn marker', () => {
     expect(applyAction(state, { type: 'endTurn', turn: 1 }, ctx())).toBe(state)
     state = applyAction(state, { type: 'endTurn', turn: 2 }, ctx())
     expect(state.turnMarker).toEqual({ seat: 'p1', number: 3 })
-    expect(state.log.at(-1)?.text).toBe('ended their turn. Turn 3: Josh')
+    expect(state.log.at(-1)?.text).toBe("ended Player 2's turn. Turn 3: Josh")
+  })
+
+  it("names whose turn ended when a player ends the other player's turn", () => {
+    let state = applyAction(named(), { type: 'startTurns', first: 'p1' }, ctx())
+    state = applyAction(state, { type: 'endTurn', turn: 1 }, asP2)
+    expect(state.turnMarker).toEqual({ seat: 'p2', number: 2 })
+    expect(state.log.at(-1)).toMatchObject({ seat: 'p2', text: "ended Josh's turn. Turn 2: Player 2" })
+    state = applyAction(state, { type: 'endTurn', turn: 2 }, asP2)
+    expect(state.log.at(-1)).toMatchObject({ seat: 'p2', text: 'ended their turn. Turn 3: Josh' })
   })
 
   it('can be set directly, which also starts it, and switched off', () => {
@@ -1651,7 +1660,7 @@ describe('dice, coin and random pick', () => {
     const entry = state.log.at(-1)!
     expect(entry.text).toBe('rolled 2d6: 3 + 5 = 8')
     expect(state.lastRandom).toEqual({
-      id: entry.id,
+      id: expect.stringMatching(/^rr-/),
       at: 5000,
       seat: 'p1',
       kind: 'dice',
@@ -1661,7 +1670,7 @@ describe('dice, coin and random pick', () => {
     expect(viewFor(state, 'p2').lastRandom).toEqual(state.lastRandom)
     const one = applyAction(state, { type: 'rollDice', count: 1, sides: 20 }, ctx({ random: () => 0.99 }))
     expect(one.log.at(-1)?.text).toBe('rolled 1d20: 20')
-    expect(one.lastRandom?.id).toBeGreaterThan(state.lastRandom!.id)
+    expect(one.lastRandom?.id).not.toBe(state.lastRandom!.id)
   })
 
   it('gives the same result again a new id, so the UI shows it as new', () => {
@@ -1670,6 +1679,18 @@ describe('dice, coin and random pick', () => {
     const second = roll(first)
     expect(second.lastRandom?.text).toBe(first.lastRandom?.text)
     expect(second.lastRandom?.id).not.toBe(first.lastRandom?.id)
+    expect(roll(second).lastRandom?.id).not.toBe(second.lastRandom?.id)
+  })
+
+  it('gives a roll made again after an undo a new id, though its log line reuses the undone id', () => {
+    const roll = (state: GameState, random: () => number) => applyAction(state, { type: 'rollDice', count: 1, sides: 6 }, ctx({ random }))
+    const before = roll(sharedGame(), sequence(0.1, 0.2))
+    const undone = roll(before, sequence(0.3, 0.4))
+    // Undo puts the earlier state back; the roll made again gets the same log id as the undone one.
+    const again = roll(before, sequence(0.5, 0.6))
+    expect(again.log.at(-1)?.id).toBe(undone.log.at(-1)?.id)
+    expect(again.lastRandom?.id).not.toBe(undone.lastRandom?.id)
+    expect(again.lastRandom?.id).not.toBe(before.lastRandom?.id)
   })
 
   it('refuses too many dice, no dice or an odd die', () => {

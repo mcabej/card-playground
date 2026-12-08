@@ -108,8 +108,11 @@ export type PickFrom = Seat | 'both'
  * it with its own randomness, so neither player can steer it.
  */
 export interface RandomResult {
-  /** The id of its log line. A new result always has a new id, so the UI can tell it from the last one. */
-  id: number
+  /**
+   * A random id, never the last result's, so the UI can tell a new result from the last one. Not the
+   * log line's id: that goes back on undo, so a roll made again after an undo would reuse it.
+   */
+  id: string
   at: number
   /** Who rolled, flipped or picked. */
   seat: Seat
@@ -793,9 +796,11 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const marker = state.turnMarker
       // Only the turn the player saw: a second press of the same button must not skip the next player.
       if (!marker || action.turn !== marker.number || marker.number >= MAX_TURN) return false
+      // Either player may press it, so the log names whose turn it was when it wasn't their own.
+      const whose = marker.seat === ctx.seat ? 'their' : `${state.players[marker.seat].name}'s`
       marker.seat = otherSeat(marker.seat)
       marker.number++
-      log(state, ctx, `ended their turn. ${turnLabel(state)}`)
+      log(state, ctx, `ended ${whose} turn. ${turnLabel(state)}`)
       return true
     }
 
@@ -1138,10 +1143,14 @@ function freshTracker(tracker: Tracker): Tracker {
   return { ...structuredClone(tracker), values }
 }
 
-/** Logs a roll, flip or pick and keeps it as the latest result, under the id of its log line. */
+/**
+ * Logs a roll, flip or pick and keeps it as the latest result, under a fresh id. The id is drawn
+ * after the result, so it never changes what was rolled.
+ */
 function showResult(state: GameState, ctx: ActionContext, result: Omit<RandomResult, 'id' | 'at' | 'seat'>) {
   log(state, ctx, result.text)
-  state.lastRandom = { id: state.log.at(-1)!.id, at: ctx.now, seat: ctx.seat, ...result }
+  const taken = state.lastRandom ? { [state.lastRandom.id]: true } : {}
+  state.lastRandom = { id: newRandomId('rr', taken, ctx.random), at: ctx.now, seat: ctx.seat, ...result }
 }
 
 /** "Turn 3: Josh". */
