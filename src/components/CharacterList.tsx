@@ -78,6 +78,7 @@ const TAB_NAMES: Record<Tab, string> = { characters: 'Characters', sets: 'Card s
 export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('characters')
+  const [setName, setSetName] = useState('')
   const defs = Object.values(state.defs)
   const full = defs.length >= MAX_CHARACTERS
 
@@ -129,7 +130,7 @@ export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props)
 
         {tab === 'sets' ? (
           <div className="sheet-body" role="tabpanel">
-            <CardSets state={state} dispatch={dispatch} />
+            <CardSets state={state} dispatch={dispatch} name={setName} onNameChange={setSetName} />
           </div>
         ) : (
           <div className="sheet-body" role="tabpanel">

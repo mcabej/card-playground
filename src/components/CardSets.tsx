@@ -22,12 +22,14 @@ const characterCount = (count: number) => (count === 1 ? '1 character' : `${coun
 interface Props {
   state: GameState
   dispatch: (action: Action) => void
+  /** The set name box. Kept by the sheet, so it survives a switch to the Characters tab and back. */
+  name: string
+  onNameChange: (name: string) => void
 }
 
 /** Save, load, export and import the game's characters as card sets. */
-export function CardSets({ state, dispatch }: Props) {
+export function CardSets({ state, dispatch, name, onNameChange }: Props) {
   const { sets, save, remove } = useSavedSets()
-  const [name, setName] = useState('')
   const [replacing, setReplacing] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
@@ -104,6 +106,9 @@ export function CardSets({ state, dispatch }: Props) {
   const load = (set: CardSet) => {
     dispatch({ type: 'loadCharacters', name: set.name, characters: set.characters })
     setPending(null)
+    // The loaded set's name, so saving or exporting it again keeps that name.
+    onNameChange(set.name)
+    setReplacing(false)
     setNotice({ kind: 'done', text: `Loaded "${set.name || 'card set'}". A new game has started.` })
   }
 
@@ -123,7 +128,7 @@ export function CardSets({ state, dispatch }: Props) {
               maxLength={CARD_SET_NAME_MAX}
               placeholder="e.g. Pirates"
               onChange={(event) => {
-                setName(event.target.value)
+                onNameChange(event.target.value)
                 setReplacing(false)
               }}
             />
