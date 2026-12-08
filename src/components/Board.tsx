@@ -119,9 +119,6 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
             </div>
             <div className="topbar-actions">
               {toolbar}
-              <button type="button" className="btn" onClick={game.undo} disabled={!game.canUndo}>
-                Undo
-              </button>
               <button type="button" className="btn" onClick={() => setNewGameOpen(true)}>
                 New game
               </button>

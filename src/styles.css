@@ -882,12 +882,6 @@ button {
   text-align: center;
 }
 
-.move-buttons {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
 .choice-list {
   display: flex;
   flex-direction: column;
