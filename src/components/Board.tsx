@@ -107,10 +107,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [resultsOpen, setResultsOpen] = useState(false)
   const [layoutOpen, setLayoutOpen] = useState(false)
-  // Undo minds the taps first. With taps waiting there is something to undo even when the room has
-  // nothing of this player's yet.
+  // Undo minds the taps first. With taps or a move of this player's waiting there is something to
+  // undo even when the room has nothing of this player's yet; with an undo on its way, nothing.
   const undoMine = tapControl.undo
-  const canUndoMine = canUndo || taps.pending
+  const canUndoMine = taps.canUndo
   // Not a sheet: it sits beside the table, which stays in use while it is open.
   const [aiOpen, setAiOpen] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)

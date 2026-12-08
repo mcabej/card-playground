@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { MARKER_LIMITS, TRACKER_LIMITS, type Action, type CardInstance, type GameState, type MarkerType, type ZoneId } from '../../shared/game.ts'
 import {
   addTap,
+  canUndoNow,
   flushTaps,
   hasPendingTaps,
   NO_TAPS,
@@ -243,6 +244,10 @@ class Browser {
   }
   pending() {
     return hasPendingTaps(this.taps, this.tab.outcomeOf)
+  }
+  /** Whether Undo is enabled, given whether the room says this seat has a move to take back. */
+  available(roomCanUndo = false) {
+    return canUndoNow(this.taps, this.tab.outcomeOf, roomCanUndo)
   }
   flush() {
     this.taps = flushTaps(this.taps, this.room.state(), this.tab.send)
@@ -510,7 +515,7 @@ describe('Undo with tracker taps', () => {
     expect(strip.taps.unsent).toEqual([batch(score, 1)])
   })
 
-  it('a sent batch not answered yet: Undo names it at once, and shows the value it will leave at each step', () => {
+  it('a sent batch not answered yet: Undo names it at once; the value shows the room\'s once the batch is answered', () => {
     const room = new FakeRoom()
     const strip = new Browser(room)
     strip.tap(life, 1, 3)
@@ -518,14 +523,14 @@ describe('Undo with tracker taps', () => {
     expect(strip.shown(life)).toBe(13)
     strip.undo()
     expect(strip.kinds()).toEqual(['adjustTracker', 'undo 1'])
-    // The batch and its undo are both on the way: they cancel out.
+    // The batch and its undo are both on the way: they cancel out, so the room's value shows.
     expect(strip.shown(life)).toBe(10)
     expect(strip.pending()).toBe(true)
     room.deliver()
     strip.settle()
-    // The batch has landed and its undo hasn't yet.
+    // S3: the batch has landed and its undo hasn't yet. No guess at what the undo will leave: the room's value.
     expect(room.values.life).toBe(13)
-    expect(strip.shown(life)).toBe(10)
+    expect(strip.shown(life)).toBe(13)
     expect(strip.pending()).toBe(true)
     room.deliver()
     strip.settle()
@@ -614,7 +619,7 @@ describe('Undo with tracker taps', () => {
     expect(room.labels()).toEqual(['taps life'])
   })
 
-  it('a second Undo press sends a bare undo, for the move before', () => {
+  it('S1: a second Undo press while the first is on its way does nothing; once it is answered, the next press is the ordinary undo', () => {
     const room = new FakeRoom()
     const strip = new Browser(room)
     strip.dispatch(roll)
@@ -622,11 +627,58 @@ describe('Undo with tracker taps', () => {
     strip.tap(life, 1)
     strip.flush()
     strip.undo()
+    expect(strip.available()).toBe(false)
+    strip.undo()
+    expect(strip.undos()).toEqual([2])
+    room.deliverAll()
+    strip.settle()
+    expect(room.labels()).toEqual(['roll'])
+    expect(strip.available(true)).toBe(true)
     strip.undo()
     expect(strip.undos()).toEqual([2, undefined])
     room.deliverAll()
     expect(room.labels()).toEqual([])
-    expect(room.values.life).toBe(10)
+  })
+
+  it('S1: a bare Undo on its way holds a second press too', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    strip.dispatch(roll)
+    strip.dispatch(move)
+    room.deliverAll()
+    strip.undo()
+    strip.undo()
+    expect(strip.undos()).toEqual([undefined])
+    room.deliverAll()
+    strip.settle()
+    expect(room.labels()).toEqual(['roll'])
+  })
+
+  it('S2: Undo is available at once after a move the room has not answered, with nothing of this seat in its history yet', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    expect(strip.available()).toBe(false)
+    strip.dispatch(roll)
+    // The room's own "can undo" is still false: it hasn't seen the roll.
+    expect(strip.available()).toBe(true)
+    strip.undo()
+    expect(strip.undos()).toEqual([1])
+    room.deliverAll()
+    expect(room.labels()).toEqual([])
+  })
+
+  it('S2: Undo availability: taps not sent, a waiting action, or else whatever the room says', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    strip.tap(life, 1)
+    expect(strip.available()).toBe(true)
+    strip.flush()
+    expect(strip.available()).toBe(true)
+    room.deliverAll()
+    strip.settle()
+    // Answered: an ordinary undo, which the room's own answer decides.
+    expect(strip.available()).toBe(false)
+    expect(strip.available(true)).toBe(true)
   })
 
   it('otherwise Undo is the ordinary, bare undo', () => {
@@ -670,8 +722,11 @@ describe('two tabs on one seat', () => {
     b.dispatch(move)
     b.tab.deliverAll()
     a.settle()
-    // A's batch landed and A's Undo is still on the way: A shows the value it expects.
-    expect(a.shown(life)).toBe(10)
+    // A's batch landed and A's Undo is still on the way: A shows the room's value, not a guess.
+    expect(a.shown(life)).toBe(11)
+    // S1: a second press while the first Undo is on its way sends nothing, so B's move can't be taken.
+    a.undo()
+    expect(a.kinds()).toEqual(['adjustTracker', 'undo 1'])
     room.me.deliver()
     a.settle()
     // The room refused the Undo: the batch is no longer on top. B's move stays, and A shows the truth.
@@ -833,7 +888,7 @@ describe('marker taps', () => {
     expect(sheet.shown(stun)).toBe(0)
   })
 
-  it('a named Undo of a tag switch shows the setting before it at each step', () => {
+  it('a named Undo of a tag switch: off while both are on the way, the room\'s setting once the switch is answered', () => {
     const room = new FakeRoom()
     const sheet = new Browser(room)
     sheet.toggle(stun)
@@ -842,12 +897,34 @@ describe('marker taps', () => {
     room.deliver()
     sheet.settle()
     expect(room.marker('stun')).toBe(1)
-    expect(sheet.shown(stun)).toBe(0)
+    expect(sheet.shown(stun)).toBe(1)
     room.deliver()
     sheet.settle()
     expect(room.marker('stun')).toBe(0)
     expect(sheet.shown(stun)).toBe(0)
     expect(sheet.pending()).toBe(false)
+  })
+
+  it('S3: never shows a guess of what a waiting Undo will leave: at 97, +2, Undo, the other seat makes it 98 first', () => {
+    const room = new FakeRoom()
+    room.card.markers = { shield: 97 }
+    const sheet = new Browser(room)
+    sheet.tap(shield, 1, 2)
+    sheet.flush()
+    sheet.undo()
+    room.otherMarker('shield', 98)
+    sheet.settle()
+    // Batch and Undo both on the way: the room's value.
+    expect(sheet.shown(shield)).toBe(98)
+    room.deliver()
+    sheet.settle()
+    // The batch took it to the limit, 99. The Undo will bring back 98, not 97: show the room's 99 until it does.
+    expect(room.marker('shield')).toBe(MARKER_LIMITS.max)
+    expect(sheet.shown(shield)).toBe(MARKER_LIMITS.max)
+    room.deliver()
+    sheet.settle()
+    expect(room.marker('shield')).toBe(98)
+    expect(sheet.shown(shield)).toBe(98)
   })
 
   it('taps on two cards\' markers and a tracker: Undo takes back only the latest', () => {

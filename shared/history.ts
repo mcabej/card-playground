@@ -40,21 +40,36 @@ export function keyLegacyHistory<T>(list: T[]): StoredEntry<T>[] {
   return list.slice(-MAX_HISTORY).map((value, i) => ({ key: historyKey(i + 1), value }))
 }
 
-/**
- * The game an undo goes back to: the older snapshot, but with card ids carrying on from the newest
- * game. Otherwise a card made after the undo could get the id of a card made before it, and a stale
- * move from the other browser, sent before it heard of the undo, could hit the wrong card.
- */
-export function restoreSnapshot<T extends { nextId: number }>(current: T, snapshot: T): T {
-  return snapshot.nextId >= current.nextId ? snapshot : { ...snapshot, nextId: current.nextId }
+/** The counters undo never takes back: card ids, and the highest game number given out. */
+interface Counters {
+  nextId: number
+  /** Missing on a snapshot stored before games were counted. */
+  lastGameNumber?: number
+}
+
+/** `game` with each counter at least the highest of `others`'. The same object when none is higher. */
+function liftCounters<T extends Counters>(game: T, others: Counters[]): T {
+  const nextId = Math.max(game.nextId, ...others.map((other) => other.nextId))
+  const lastGameNumber = Math.max(game.lastGameNumber ?? 0, ...others.map((other) => other.lastGameNumber ?? 0))
+  if (nextId === game.nextId && lastGameNumber === (game.lastGameNumber ?? 0)) return game
+  return { ...game, nextId, ...(lastGameNumber > 0 ? { lastGameNumber } : {}) }
 }
 
 /**
- * The game a room wakes up with, its nextId lifted past every stored snapshot's. A room saved before
- * nextId stopped going back can have a live nextId below an older snapshot's, and would hand out an
- * id that a card already had.
+ * The game an undo goes back to: the older snapshot, but with card ids and game numbers carrying on
+ * from the newest game. Otherwise a card made after the undo could get the id of a card made before
+ * it, and a stale move from the other browser, sent before it heard of the undo, could hit the wrong
+ * card; and a game started after undoing a new game could reuse the abandoned game's number.
  */
-export function liftNextId<T extends { nextId: number }>(game: T, snapshots: { nextId: number }[]): T {
-  const highest = Math.max(game.nextId, ...snapshots.map((snapshot) => snapshot.nextId))
-  return highest === game.nextId ? game : { ...game, nextId: highest }
+export function restoreSnapshot<T extends Counters>(current: T, snapshot: T): T {
+  return liftCounters(snapshot, [current])
+}
+
+/**
+ * The game a room wakes up with, its counters lifted past every stored snapshot's. A room saved
+ * before nextId stopped going back can have a live nextId below an older snapshot's, and would hand
+ * out an id that a card already had.
+ */
+export function liftNextId<T extends Counters>(game: T, snapshots: Counters[]): T {
+  return liftCounters(game, snapshots)
 }

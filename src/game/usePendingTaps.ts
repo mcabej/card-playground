@@ -3,7 +3,7 @@ import type { GameState } from '../../shared/game.ts'
 import {
   addTap,
   flushTaps,
-  hasPendingTaps,
+  canUndoNow,
   NO_TAPS,
   noteOther,
   noteUndo,
@@ -72,8 +72,8 @@ export interface PendingTaps {
   valueOf: (target: TapTarget) => number
   tap: (target: TapTarget, step: number) => void
   toggle: (target: TapTarget & { kind: 'marker' }) => void
-  /** Whether there is something of this player's the room doesn't show yet: Undo has something to take back. */
-  pending: boolean
+  /** Whether Undo has something to do now (see canUndoNow): it counts this player's waiting taps and actions, not only the room's history. */
+  canUndo: boolean
   control: TapControl
 }
 
@@ -88,7 +88,7 @@ const MAX_WAIT_MS = 1000
  * numbers its answers, so a sent change stops counting exactly when the state that has it arrives.
  * It lives on the board, not in a sheet, so taps still go out for the right card after the sheet closes.
  */
-export function usePendingTaps(state: GameState, game: Pick<GameApi, 'dispatch' | 'outcomeOf' | 'undo'>): PendingTaps {
+export function usePendingTaps(state: GameState, game: Pick<GameApi, 'dispatch' | 'outcomeOf' | 'undo' | 'canUndo'>): PendingTaps {
   const { dispatch: send, outcomeOf } = game
   const taps = useRef<Taps>(NO_TAPS)
   // A copy of `taps` for drawing.
@@ -172,7 +172,7 @@ export function usePendingTaps(state: GameState, game: Pick<GameApi, 'dispatch' 
     valueOf: (target) => shownValue(shown, state, target, outcomeOf),
     tap,
     toggle,
-    pending: hasPendingTaps(shown, outcomeOf),
+    canUndo: canUndoNow(shown, outcomeOf, game.canUndo),
     control,
   }
 }

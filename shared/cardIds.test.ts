@@ -74,6 +74,22 @@ describe('a room waking up', () => {
     expect(liftNextId(ahead, [{ nextId: 81 }])).toBe(ahead)
     expect(liftNextId(ahead, [])).toBe(ahead)
   })
+
+  it('S4: lifts the game counter past every snapshot too', () => {
+    const game = { nextId: 90, lastGameNumber: 2 }
+    expect(liftNextId(game, [{ nextId: 81, lastGameNumber: 5 }, { nextId: 5 }])).toEqual({ nextId: 90, lastGameNumber: 5 })
+    expect(liftNextId(game, [{ nextId: 81, lastGameNumber: 1 }])).toBe(game)
+  })
+})
+
+describe('the game counter on undo', () => {
+  it('S4: undo keeps the higher game counter, so the next game gets a number never used', () => {
+    const before = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, Math.random)
+    const fresh = play(before, { type: 'newGame', mode: 'sharedPool' })
+    const undone = restoreSnapshot(fresh, before)
+    expect(undone.gameNumber).toBe(before.gameNumber)
+    expect(undone.lastGameNumber).toBe(fresh.gameNumber)
+  })
 })
 
 describe('a card added to a face-down deck', () => {

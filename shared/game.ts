@@ -602,6 +602,12 @@ export interface GameState {
    * started a new game is refused instead of landing on the new one. Undo brings back the old number.
    */
   gameNumber: number
+  /**
+   * The highest game number this room has given out. Like `nextId`, undo never takes it back, so a
+   * game started after undoing a new game gets a number no game had, and an action meant for the
+   * abandoned game can't land on it.
+   */
+  lastGameNumber: number
   defs: Record<string, CharacterDef>
   cards: Record<string, CardInstance>
   zones: Record<ZoneId, string[]>
@@ -750,12 +756,17 @@ export interface GameOptions {
    * so a stale move from the other browser can never reach a new card that reuses an old id.
    */
   nextId?: number
-  /** The new game's number: a game that replaces another is the old one's `gameNumber` + 1. */
+  /** The new game's number: a game that replaces another takes the next unused one (`nextGameNumber`). */
   gameNumber?: number
 }
 
 /** The number of a room's first game. */
 export const FIRST_GAME_NUMBER = 1
+
+/** The number for a game that replaces this one: one no game in this room has had. */
+function nextGameNumber(state: GameState): number {
+  return Math.max(state.lastGameNumber, state.gameNumber) + 1
+}
 
 /**
  * Whether an action meant for game `gameNumber` still applies: it does when it names this game, or
@@ -812,6 +823,7 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     results: structuredClone(options.results ?? []),
     resultRecorded: false,
     gameNumber: options.gameNumber ?? FIRST_GAME_NUMBER,
+    lastGameNumber: options.gameNumber ?? FIRST_GAME_NUMBER,
     defs: Object.fromEntries(defs.map((def) => [def.id, def])),
     cards: {},
     zones: Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>,
@@ -854,6 +866,7 @@ export function upgradeGame(state: GameState): GameState {
     old.results.every((result) => typeof result.n === 'number') &&
     old.resultRecorded !== undefined &&
     old.gameNumber !== undefined &&
+    old.lastGameNumber !== undefined &&
     old.teamSize !== undefined &&
     old.startEnergy !== undefined &&
     old.rowCount !== undefined &&
@@ -890,6 +903,9 @@ export function upgradeGame(state: GameState): GameState {
   next.resultRecorded ??= false
   // A room saved before games were numbered is on its first numbered game.
   next.gameNumber ??= FIRST_GAME_NUMBER
+  // Saved before the counter: the highest number it knows of is its own (the room's wake lifts it
+  // past its undo history's).
+  next.lastGameNumber ??= next.gameNumber
   // Rooms saved before table rules played with every limit on, and before automations with none.
   next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
@@ -1406,7 +1422,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
           results: state.results,
           names: state.players,
           nextId: state.nextId,
-          gameNumber: state.gameNumber + 1,
+          gameNumber: nextGameNumber(state),
         },
         ctx.random,
       )
@@ -1551,7 +1567,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers, results } = state
       // Results are by character name, so they still mean something with another card set.
       const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers, results }
-      const fresh = createGame(defs, { ...options, names: state.players, nextId: state.nextId, gameNumber: state.gameNumber + 1 }, ctx.random)
+      const fresh = createGame(defs, { ...options, names: state.players, nextId: state.nextId, gameNumber: nextGameNumber(state) }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
       const count = defs.length === 1 ? '1 character' : `${defs.length} characters`
@@ -1742,7 +1758,8 @@ function loadScenario(state: GameState, scenario: Scenario, ctx: ActionContext):
     // and the next game number, so a result meant for the table before it is refused.
     lastRandom: null,
     resultRecorded: false,
-    gameNumber: state.gameNumber + 1,
+    gameNumber: nextGameNumber(state),
+    lastGameNumber: nextGameNumber(state),
     defs,
     cards,
     zones,

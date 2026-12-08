@@ -30,19 +30,16 @@ export interface TapBatch {
 /** Sent and not yet answered: a batch of taps, or a tag switched on or off (sent at once, never batched). */
 export type SentChange = { target: TapTarget; id: number; game: number } & ({ delta: number } | { on: boolean })
 
-/** An undo sent naming one of this browser's actions, not answered yet. */
+/** An undo this browser sent, not answered yet. */
 export interface SentUndo {
   id: number
-  /** The number of the action it takes back. */
-  of: number
-  /** That action, when it was a tap change: so the value can show it taken back before the room answers. */
-  change?: SentChange
+  /** The number of the action it takes back. Missing for a bare undo (the seat's latest move). */
+  of?: number
 }
 
 /** What Undo asks to send: an undo naming action `of`, or a bare one (the seat's latest move) without it. */
 export interface UndoRequest {
   of?: number
-  change?: SentChange
 }
 
 export interface Taps {
@@ -52,7 +49,7 @@ export interface Taps {
   sent: SentChange[]
   /** The number of this browser's latest action that wasn't one of these, or 0. */
   lastOther: number
-  /** Undos sent naming an action, not answered yet. */
+  /** Undos sent, not answered yet. */
   undos: SentUndo[]
   /** The latest action an undo named, or 0: a second press is for the move before it. */
   lastUndone: number
@@ -112,27 +109,22 @@ const unsentFor = (taps: Taps, state: TapState, target: TapTarget) =>
   taps.unsent.find((batch) => sameTarget(batch.target, target) && batch.game === state.gameNumber)
 
 /**
- * The room's value with this browser's unanswered changes and undos on top, in the order the room
- * will deal with them, each within the limits.
+ * The room's value with this browser's unanswered changes on top, as the room will apply them, each
+ * within the limits. What an undo will leave is never guessed: once its change is answered, the
+ * room's value shows until the undo's own answer brings the next one. (The room restores a snapshot,
+ * so what it leaves depends on moves this browser may not have heard of yet.)
  */
 function afterSent(taps: Taps, state: TapState, target: TapTarget, outcomeOf: OutcomeOf) {
   const waiting = (id: number) => outcomeOf(id) === 'waiting'
-  const steps: { id: number; apply: (value: number) => number }[] = []
+  let value = roomValue(state, target) ?? 0
   for (const change of taps.sent) {
     // Answered: in the room's value already, or never will be. From an older game: the room refuses it.
     if (!sameTarget(change.target, target) || !waiting(change.id) || change.game !== state.gameNumber) continue
-    // Taken back by an undo that is on its way too: the two cancel out.
+    // Taken back by an undo that is on its way too: the two cancel out, leaving the room's value.
     if (taps.undos.some((undo) => undo.of === change.id && waiting(undo.id))) continue
-    steps.push({ id: change.id, apply: (value) => ('on' in change ? (change.on ? 1 : 0) : clampFor(target, value + change.delta)) })
+    value = 'on' in change ? (change.on ? 1 : 0) : clampFor(target, value + change.delta)
   }
-  for (const { id, change } of taps.undos) {
-    // The change has landed and its undo hasn't. The room takes it back only while it is on top, so
-    // nothing came between: the value goes back to what it was before the change.
-    if (!change || !sameTarget(change.target, target) || !waiting(id) || outcomeOf(change.id) !== 'changed') continue
-    steps.push({ id, apply: (value) => ('on' in change ? (change.on ? 0 : 1) : clampFor(target, value - change.delta)) })
-  }
-  steps.sort((a, b) => a.id - b.id)
-  return steps.reduce((value, step) => step.apply(value), roomValue(state, target) ?? 0)
+  return value
 }
 
 /** What a target shows: the room's value, plus the changes sent but not answered, plus the taps not sent. */
@@ -219,26 +211,58 @@ export function settleTaps(taps: Taps, outcomeOf: OutcomeOf, state: TapState): T
 }
 
 /**
+ * What an Undo press would do now:
+ * - `taps`: take back taps not sent yet, here, sending nothing;
+ * - `named`: send an undo naming this browser's latest action, which the room hasn't answered;
+ * - `held`: nothing, as an undo of this browser's is still on its way;
+ * - `bare`: send the ordinary undo, of the seat's latest move.
+ */
+export type UndoKind = 'taps' | 'named' | 'held' | 'bare'
+
+function undoKind(taps: Taps, outcomeOf: OutcomeOf): { kind: UndoKind; latest: number } {
+  if (taps.unsent.length > 0) return { kind: 'taps', latest: 0 }
+  const latest = Math.max(taps.sent.at(-1)?.id ?? 0, taps.lastOther)
+  if (latest > taps.lastUndone && outcomeOf(latest) === 'waiting') return { kind: 'named', latest }
+  // One undo at a time: a bare one sent now would take whatever is on top when it lands, which may
+  // be the very move that made the first one refused (another tab's), or an older move by surprise.
+  if (taps.undos.some((undo) => outcomeOf(undo.id) === 'waiting')) return { kind: 'held', latest }
+  return { kind: 'bare', latest }
+}
+
+/**
  * What Undo does. Taps not sent are the player's latest move: the most recently tapped counter's are
  * taken back here and nothing is sent. When this browser's latest action is still on its way, the
  * undo names it, so the room takes back exactly that action or nothing: never a move made meanwhile
- * by another tab on this seat, and never an older move when that action changed nothing. Otherwise
- * (nothing of this browser's waiting, or a second press) `undo` is the ordinary, bare undo.
+ * by another tab on this seat, and never an older move when that action changed nothing. While an
+ * undo of this browser's is on its way, a further press does nothing. Otherwise `undo` is the
+ * ordinary, bare undo.
  */
 export function undoTaps(taps: Taps, outcomeOf: OutcomeOf): { taps: Taps; undo: UndoRequest | null } {
-  if (taps.unsent.length > 0) return { taps: { ...taps, unsent: taps.unsent.slice(0, -1) }, undo: null }
-  const lastChange = taps.sent.at(-1)
-  const latest = Math.max(lastChange?.id ?? 0, taps.lastOther)
-  if (latest > taps.lastUndone && outcomeOf(latest) === 'waiting') {
-    return { taps, undo: { of: latest, ...(lastChange?.id === latest ? { change: lastChange } : {}) } }
-  }
+  const { kind, latest } = undoKind(taps, outcomeOf)
+  if (kind === 'taps') return { taps: { ...taps, unsent: taps.unsent.slice(0, -1) }, undo: null }
+  if (kind === 'named') return { taps, undo: { of: latest } }
+  if (kind === 'held') return { taps, undo: null }
   return { taps, undo: {} }
 }
 
-/** Notes an undo sent as `id` (null when it couldn't be sent): a named one counts until the room answers it. */
+/**
+ * Whether Undo should be enabled: there are taps to take back, an action of this browser's to name,
+ * or (for the ordinary undo) the room says this seat has a move to take back. Not while an undo of
+ * this browser's is on its way.
+ */
+export function canUndoNow(taps: Taps, outcomeOf: OutcomeOf, roomCanUndo: boolean): boolean {
+  const { kind } = undoKind(taps, outcomeOf)
+  return kind === 'taps' || kind === 'named' || (kind === 'bare' && roomCanUndo)
+}
+
+/** Notes an undo sent as `id` (null when it couldn't be sent): it counts until the room answers it. */
 export function noteUndo(taps: Taps, id: number | null, undo: UndoRequest): Taps {
-  if (id === null || undo.of === undefined) return taps
-  return { ...taps, lastUndone: undo.of, undos: [...taps.undos, { id, of: undo.of, ...(undo.change ? { change: undo.change } : {}) }] }
+  if (id === null) return taps
+  return {
+    ...taps,
+    lastUndone: undo.of ?? taps.lastUndone,
+    undos: [...taps.undos, { id, ...(undo.of !== undefined ? { of: undo.of } : {}) }],
+  }
 }
 
 /** Whether there are changes or undos the room doesn't show yet. */

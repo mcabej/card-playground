@@ -2991,6 +2991,34 @@ describe('game results', () => {
     expect(applyAction(undone, { type: 'recordResult', winner: 'draw', gameNumber: 1 }, ctx()).results.at(-1)?.winner).toBe('draw')
   })
 
+  it('S4: never hands out an abandoned game\'s number again: undo then a new game takes the next unused one', () => {
+    const before = setup()
+    const second = applyAction(before, { type: 'newGame', mode: 'sharedPool' }, ctx())
+    expect(second.gameNumber).toBe(2)
+    const undone = restoreSnapshot(second, before)
+    expect(undone.gameNumber).toBe(1)
+    // A different game started after the undo is not game 2 again.
+    const replacement = applyAction(undone, { type: 'newGame', mode: 'sharedPool' }, ctx())
+    expect(replacement.gameNumber).toBe(3)
+    // So a result or a tap meant for the abandoned game 2 can't land on it.
+    expect(applyAction(replacement, { type: 'recordResult', winner: 'p1', gameNumber: 2 }, ctx())).toBe(replacement)
+    // The same holds for a card set and a scenario.
+    const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    const set = applyAction(undone, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx())
+    expect(set.gameNumber).toBe(3)
+    const loaded = applyAction(undone, { type: 'loadScenario', scenario: scenarioFromState(setup(), 'x')! }, ctx())
+    expect(loaded.gameNumber).toBe(3)
+  })
+
+  it('S4: a game stored before the counter counts on from its own number', () => {
+    const old = structuredClone(setup()) as Partial<GameState>
+    old.gameNumber = 4
+    delete old.lastGameNumber
+    const state = upgradeGame(old as GameState)
+    expect(state.lastGameNumber).toBe(4)
+    expect(applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx()).gameNumber).toBe(5)
+  })
+
   it('records a first result for a stored game that says one is recorded but has none', () => {
     const corrupt = { ...setup(), resultRecorded: true }
     const state = record(corrupt, 'p2')
