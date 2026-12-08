@@ -96,7 +96,6 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const scenarios = useMemo(() => scenariosAfterTaps(fullScenarios, tapControl), [fullScenarios, tapControl])
   // Held here, above the screen switch, so a note being typed or sent survives it.
   const notes = useLogNotes(seat, dispatch, fullGame.outcomeOf)
-  const { canUndo } = fullGame
   const opponent = otherSeat(seat)
   const [selected, setSelected] = useState<string | null>(null)
   const [dragging, setDragging] = useState<{ cardId: string; from: ZoneId } | null>(null)
@@ -287,7 +286,14 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
               onSelect={select}
             />
           )}
-          <AiPanel ai={ai} state={state} seat={seat} canUndo={canUndo} open={aiOpen} onClose={closeAi} />
+          <AiPanel
+            ai={ai}
+            state={state}
+            seat={seat}
+            canUndoRoomMove={taps.canUndoRoomMove && !scenarios.busy}
+            open={aiOpen}
+            onClose={closeAi}
+          />
           <RandomBanner state={state} seat={seat} connected={fullGame.ai?.connected ?? true} />
         </div>
 

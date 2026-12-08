@@ -245,13 +245,13 @@ export function undoTaps(taps: Taps, outcomeOf: OutcomeOf): { taps: Taps; undo: 
 }
 
 /**
- * Whether Undo should be enabled: there are taps to take back, an action of this browser's to name,
- * or (for the ordinary undo) the room says this seat has a move to take back. Not while an undo of
- * this browser's is on its way.
+ * Whether Undo is enabled and whether it will take back a move already shown by the room.
+ * The latter lets the AI panel describe that move without confusing it with waiting actions.
  */
-export function canUndoNow(taps: Taps, outcomeOf: OutcomeOf, roomCanUndo: boolean): boolean {
+export function undoAvailability(taps: Taps, outcomeOf: OutcomeOf, roomCanUndo: boolean) {
   const { kind } = undoKind(taps, outcomeOf)
-  return kind === 'taps' || kind === 'named' || (kind === 'bare' && roomCanUndo)
+  const canUndoRoomMove = kind === 'bare' && roomCanUndo
+  return { canUndo: kind === 'taps' || kind === 'named' || canUndoRoomMove, canUndoRoomMove }
 }
 
 /** Notes an undo sent as `id` (null when it couldn't be sent): it counts until the room answers it. */

@@ -3,13 +3,13 @@ import type { GameState } from '../../shared/game.ts'
 import {
   addTap,
   flushTaps,
-  canUndoNow,
   NO_TAPS,
   noteOther,
   noteUndo,
   settleTaps,
   shownValue,
   toggleTag,
+  undoAvailability,
   undoTaps,
   type TapTarget,
   type Taps,
@@ -72,8 +72,10 @@ export interface PendingTaps {
   valueOf: (target: TapTarget) => number
   tap: (target: TapTarget, step: number) => void
   toggle: (target: TapTarget & { kind: 'marker' }) => void
-  /** Whether Undo has something to do now (see canUndoNow): it counts this player's waiting taps and actions, not only the room's history. */
+  /** Whether Undo has something to do now, including this player's waiting taps and actions. */
   canUndo: boolean
+  /** Whether Undo will take back the latest acknowledged move. */
+  canUndoRoomMove: boolean
   control: TapControl
 }
 
@@ -172,7 +174,7 @@ export function usePendingTaps(state: GameState, game: Pick<GameApi, 'dispatch' 
     valueOf: (target) => shownValue(shown, state, target, outcomeOf),
     tap,
     toggle,
-    canUndo: canUndoNow(shown, outcomeOf, game.canUndo),
+    ...undoAvailability(shown, outcomeOf, game.canUndo),
     control,
   }
 }

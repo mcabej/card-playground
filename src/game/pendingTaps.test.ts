@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { MARKER_LIMITS, TRACKER_LIMITS, type Action, type CardInstance, type GameState, type MarkerType, type ZoneId } from '../../shared/game.ts'
 import {
   addTap,
-  canUndoNow,
   flushTaps,
   hasPendingTaps,
   NO_TAPS,
@@ -11,6 +10,7 @@ import {
   settleTaps,
   shownValue,
   toggleTag,
+  undoAvailability,
   undoTaps,
   type TapState,
   type TapTarget,
@@ -247,7 +247,7 @@ class Browser {
   }
   /** Whether Undo is enabled, given whether the room says this seat has a move to take back. */
   available(roomCanUndo = false) {
-    return canUndoNow(this.taps, this.tab.outcomeOf, roomCanUndo)
+    return undoAvailability(this.taps, this.tab.outcomeOf, roomCanUndo).canUndo
   }
   flush() {
     this.taps = flushTaps(this.taps, this.room.state(), this.tab.send)
@@ -278,6 +278,31 @@ class Browser {
 const roll: Action = { type: 'rollDice', count: 1, sides: 6 }
 const move: Action = { type: 'move', cardId: 'c9', to: 'p1.team' }
 const batch = (target: TapTarget, delta: number) => expect.objectContaining({ target, delta })
+
+it('only offers to undo the acknowledged room move when nothing newer needs an answer', () => {
+  const room = new FakeRoom()
+  const strip = new Browser(room)
+  const canUndoRoomMove = () => undoAvailability(strip.taps, room.outcomeOf, true).canUndoRoomMove
+
+  expect(canUndoRoomMove()).toBe(true)
+  strip.tap(life, 1)
+  expect(canUndoRoomMove()).toBe(false)
+  strip.flush()
+  expect(canUndoRoomMove()).toBe(false)
+  room.deliver()
+  expect(canUndoRoomMove()).toBe(true)
+
+  strip.dispatch({ type: 'setScreen', screen: 'battle' })
+  expect(canUndoRoomMove()).toBe(false)
+  room.deliver()
+  expect(room.outcomeOf(2)).toBe('unchanged')
+  expect(canUndoRoomMove()).toBe(true)
+
+  strip.undo()
+  expect(canUndoRoomMove()).toBe(false)
+  room.deliver()
+  expect(undoAvailability(strip.taps, room.outcomeOf, false).canUndoRoomMove).toBe(false)
+})
 
 describe('tracker taps', () => {
   it('batches quick taps into one action, for this game', () => {

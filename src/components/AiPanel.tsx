@@ -10,7 +10,8 @@ interface Props {
   ai: AiChat | null
   state: GameState
   seat: Seat
-  canUndo: boolean
+  /** Whether Undo is available for the latest acknowledged move. */
+  canUndoRoomMove: boolean
   /** Kept mounted while closed, so a typed request and a running one survive closing the panel. */
   open: boolean
   onClose: () => void
@@ -53,7 +54,7 @@ const NEAR_BOTTOM = 48
  * The AI helper chat, beside the table rather than over it, so players watch the table change as
  * they ask. Shared by both players; the passcode is asked for once and remembered in this browser.
  */
-export function AiPanel({ ai, state, seat, canUndo, open, onClose }: Props) {
+export function AiPanel({ ai, state, seat, canUndoRoomMove, open, onClose }: Props) {
   const [draft, setDraft] = useState('')
   const [passcode, setPasscode] = useState('')
   const [askingPasscode, setAskingPasscode] = useState(false)
@@ -167,7 +168,7 @@ export function AiPanel({ ai, state, seat, canUndo, open, onClose }: Props) {
 
   // Newest at the bottom, followed as entries arrive while the reader is there; someone reading older ones is left alone.
   const lastEntryId = transcript.at(-1)?.id
-  const showUndoHint = undoTakesBack(undoRequest, seat, transcript, state.log, canUndo)
+  const showUndoHint = undoTakesBack(undoRequest, seat, transcript, state.log, canUndoRoomMove)
   const toBottom = () => {
     if (list.current) list.current.scrollTop = list.current.scrollHeight
   }
