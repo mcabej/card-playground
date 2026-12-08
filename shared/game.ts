@@ -312,7 +312,7 @@ function moveFinishedDrafters(before: GameState, after: GameState, ctx: ActionCo
 function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
   switch (action.type) {
     case 'move': {
-      const card = state.cards[action.cardId]
+      const card = ownValue(state.cards, action.cardId)
       const from = findZone(state, action.cardId)
       const to = action.to
       if (!card || !from || !(to in state.zones)) return false
@@ -377,7 +377,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
 
     case 'adjustHp':
     case 'adjustEnergy': {
-      const card = state.cards[action.cardId]
+      const card = ownValue(state.cards, action.cardId)
       if (!card || action.delta === 0) return false
       // A card you can't see can't be edited: the log would name it.
       if (isSecretFrom(findZone(state, card.id)!, ctx.seat)) return false
@@ -466,7 +466,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     }
 
     case 'editCharacter': {
-      const def = state.defs[action.defId]
+      const def = ownValue(state.defs, action.defId)
       const edit = cleanCharacterEdit(action.def)
       if (!def || !edit) return false
       const changes = characterChanges(def, edit)
@@ -512,7 +512,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     }
 
     case 'removeCharacter': {
-      const def = state.defs[action.defId]
+      const def = ownValue(state.defs, action.defId)
       if (!def) return false
       for (const zone of ALL_ZONES) {
         state.zones[zone] = state.zones[zone].filter((cardId) => state.cards[cardId].defId !== def.id)
@@ -596,14 +596,27 @@ function characterChanges(def: CharacterDef, edit: CharacterEdit): string[] {
   if (edit.role !== def.role) changes.push(`role ${def.role} → ${edit.role}`)
   if (edit.hp !== def.hp) changes.push(`HP ${def.hp} → ${edit.hp}`)
   if (edit.trait !== def.trait) changes.push('trait')
-  const sameAbilities =
-    edit.abilities.length === def.abilities.length &&
-    edit.abilities.every((ability, i) => {
-      const old = def.abilities[i]
-      return ability.name === old.name && ability.cost === old.cost && ability.text === old.text
-    })
-  if (!sameAbilities) changes.push('abilities')
+  if (!sameAbilities(edit.abilities, def.abilities)) changes.push('abilities')
   return changes
+}
+
+function sameAbilities(a: Ability[], b: Ability[]): boolean {
+  return a.length === b.length && a.every((ability, i) => ability.name === b[i].name && ability.cost === b[i].cost && ability.text === b[i].text)
+}
+
+/**
+ * The edit to send for a form that opened on `original`: fields the player left alone take the
+ * character's `current` value, so saving doesn't undo what someone else changed meanwhile.
+ * The abilities list counts as one field.
+ */
+export function mergeCharacterEdit(original: CharacterEdit, edit: CharacterEdit, current: CharacterEdit): CharacterEdit {
+  return {
+    name: edit.name === original.name ? current.name : edit.name,
+    role: edit.role === original.role ? current.role : edit.role,
+    hp: edit.hp === original.hp ? current.hp : edit.hp,
+    trait: edit.trait === original.trait ? current.trait : edit.trait,
+    abilities: sameAbilities(edit.abilities, original.abilities) ? current.abilities : edit.abilities,
+  }
 }
 
 /** Zones a draft pick comes out of: the shared pool and each player's choices. */
@@ -745,6 +758,11 @@ function addFaceDown(state: GameState, def: CharacterDef, zone: ZoneId, random: 
   })
   contents.splice(at, 0, contents.pop()!)
   ids.forEach((id, i) => (state.cards[id] = { id, ...contents[i] }))
+}
+
+/** A record entry by an id from an action. Only its own keys, so 'constructor' or 'toString' find nothing. */
+function ownValue<T>(record: Record<string, T>, id: string): T | undefined {
+  return Object.hasOwn(record, id) ? record[id] : undefined
 }
 
 function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText'> = {}) {

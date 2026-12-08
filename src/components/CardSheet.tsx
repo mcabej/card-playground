@@ -1,21 +1,30 @@
-import { useEffect, useState, type CSSProperties } from 'react'
-import { canMoveCard, findZone, zoneId, zoneOwner, type Action, type GameState, type Seat } from '../../shared/game.ts'
+import { useEffect, type CSSProperties } from 'react'
+import {
+  canMoveCard,
+  findZone,
+  zoneId,
+  zoneOwner,
+  type Action,
+  type CharacterDef,
+  type GameState,
+  type Seat,
+} from '../../shared/game.ts'
 import { roleColor } from '../roles.ts'
-import { CharacterForm } from './CharacterForm.tsx'
 
 interface Props {
   cardId: string
   state: GameState
   mySeat: Seat
   dispatch: (action: Action) => void
+  /** Opens the board's character editor, which outlives this sheet. */
+  onEdit: (def: CharacterDef) => void
   onClose: () => void
 }
 
 /** Full card text plus big touch controls for HP and energy. Cards move by dragging. */
-export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
+export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onClose }: Props) {
   const card = state.cards[cardId]
   const zone = findZone(state, cardId)
-  const [editing, setEditing] = useState(false)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
@@ -23,34 +32,13 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  if (!card || !zone) return null
-  const def = state.defs[card.defId]
+  const def = card && state.defs[card.defId]
+  if (!card || !zone || !def) return null
   const side = zoneOwner(zone) ?? mySeat
 
   const adjust = (type: 'adjustHp' | 'adjustEnergy', delta: number) => dispatch({ type, cardId, delta })
   // The other player's cards: you can change HP (attacks), but not move them or touch their energy.
   const mine = canMoveCard(state, cardId, mySeat)
-
-  if (editing) {
-    const roles = [...new Set(Object.values(state.defs).map((other) => other.role))].sort()
-    return (
-      // No close on a backdrop tap here: a stray tap on an iPad would throw the edits away.
-      <div className="sheet-backdrop">
-        <div className="sheet" role="dialog" aria-label={`Edit ${def.name}`}>
-          <CharacterForm
-            def={def}
-            label="Edit card"
-            roles={roles}
-            onCancel={() => setEditing(false)}
-            onSave={(edit) => {
-              dispatch({ type: 'editCharacter', defId: def.id, def: edit })
-              setEditing(false)
-            }}
-          />
-        </div>
-      </div>
-    )
-  }
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
@@ -67,7 +55,7 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
             <h2 className="sheet-name">{def.name}</h2>
           </div>
           <div className="sheet-header-buttons">
-            <button type="button" className="btn" onClick={() => setEditing(true)}>
+            <button type="button" className="btn" onClick={() => onEdit(def)}>
               Edit card
             </button>
             <button type="button" className="btn btn-ghost" onClick={onClose}>

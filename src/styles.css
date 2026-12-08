@@ -903,6 +903,15 @@ button {
   min-height: 0;
 }
 
+/* The form sets --role as the role is typed, so it draws the coloured top edge itself. */
+.sheet:has(> .sheet-form) {
+  border-top: none;
+}
+
+.sheet-form {
+  border-top: 6px solid var(--role, var(--accent));
+}
+
 .char-form {
   display: flex;
   flex-direction: column;
@@ -933,8 +942,7 @@ button {
   min-width: 0;
 }
 
-.field-row > .field-number,
-.field-row > .input.field-number {
+.field-row > .field-number {
   flex: none;
   width: 84px;
 }

@@ -9,6 +9,7 @@ import {
   draftDone,
   findZone,
   MAX_CHARACTERS,
+  mergeCharacterEdit,
   upgradeGame,
   viewFor,
   type Action,
@@ -836,5 +837,35 @@ describe('deleting a character', () => {
   it('rejects an unknown character', () => {
     const state = sharedGame()
     expect(applyAction(state, { type: 'removeCharacter', defId: 'nobody' }, ctx())).toBe(state)
+  })
+})
+
+describe('ids that are not own keys', () => {
+  it('ignores inherited names like toString and constructor', () => {
+    const state = sharedGame()
+    const def: CharacterEdit = { name: 'X', role: 'Mage', hp: 5, trait: '', abilities: [] }
+    for (const id of ['toString', 'constructor', '__proto__']) {
+      expect(applyAction(state, { type: 'editCharacter', defId: id, def }, ctx())).toBe(state)
+      expect(applyAction(state, { type: 'removeCharacter', defId: id }, ctx())).toBe(state)
+      expect(applyAction(state, { type: 'adjustHp', cardId: id, delta: -1 }, ctx())).toBe(state)
+      expect(applyAction(state, { type: 'adjustEnergy', cardId: id, delta: 1 }, ctx())).toBe(state)
+      expect(applyAction(state, { type: 'move', cardId: id, to: 'p1.team' }, ctx())).toBe(state)
+    }
+  })
+})
+
+describe('mergeCharacterEdit', () => {
+  const original: CharacterEdit = { name: 'Aldric', role: 'Knight', hp: 12, trait: 'Old.', abilities: [{ name: 'Strike', cost: 0, text: 'Hit.' }] }
+
+  it("keeps someone else's change to a field this player left alone", () => {
+    const current = { ...original, role: 'Paladin', abilities: [] }
+    const edit = { ...original, hp: 14 }
+    expect(mergeCharacterEdit(original, edit, current)).toEqual({ ...original, role: 'Paladin', hp: 14, abilities: [] })
+  })
+
+  it("lets this player's change win on a field both changed", () => {
+    const current = { ...original, name: 'Sir Aldric' }
+    const edit = { ...original, name: 'Aldric the Bold', abilities: [{ name: 'Cleave', cost: 1, text: 'Hit two.' }] }
+    expect(mergeCharacterEdit(original, edit, current)).toEqual(edit)
   })
 })

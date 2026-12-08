@@ -165,18 +165,21 @@ export function CharacterForm({ def, label, roles, places, onSave, onCancel }: P
                 aria-label={`Ability ${i + 1} name`}
                 onChange={(event) => updateRow(row.key, { name: event.target.value })}
               />
-              <input
-                className="input field-number"
-                type="number"
-                inputMode="numeric"
-                value={row.cost}
-                min={0}
-                max={limits.cost}
-                step={1}
-                aria-label={`Ability ${i + 1} energy cost`}
-                title="Energy cost"
-                onChange={(event) => updateRow(row.key, { cost: event.target.value })}
-              />
+              {/* A visible label: a title tooltip never shows on an iPad. */}
+              <label className="form-field field-number">
+                <span className="field-label">⚡ Cost</span>
+                <input
+                  className="input"
+                  type="number"
+                  inputMode="numeric"
+                  value={row.cost}
+                  min={0}
+                  max={limits.cost}
+                  step={1}
+                  aria-label={`Ability ${i + 1} energy cost`}
+                  onChange={(event) => updateRow(row.key, { cost: event.target.value })}
+                />
+              </label>
               <button
                 type="button"
                 className="btn btn-ghost"

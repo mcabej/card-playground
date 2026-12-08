@@ -19,6 +19,7 @@ import {
   SCREEN_SYNCS,
   SLOT_CHOICES,
   viewFor,
+  type CharacterDef,
   type DraftMode,
   type Screen,
   type ScreenSync,
@@ -31,7 +32,7 @@ import type { GameApi } from '../game/useLocalGame.ts'
 import { BattleScreen } from './BattleScreen.tsx'
 import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
-import { CharacterList } from './CharacterList.tsx'
+import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
 
 interface Props {
@@ -54,6 +55,7 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
   const [dragging, setDragging] = useState<string | null>(null)
   const [newGameOpen, setNewGameOpen] = useState(false)
   const [cardsOpen, setCardsOpen] = useState(false)
+  const [editor, setEditor] = useState<EditorState | null>(null)
   const lastDragEnd = useRef(0)
 
   // Mouse: drag after moving 6px. Touch: press and hold briefly, so a quick tap opens the card
@@ -77,6 +79,9 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
   }, [])
   const closeSheet = useCallback(() => setSelected(null), [])
   const closeCards = useCallback(() => setCardsOpen(false), [])
+  const editCard = useCallback((def: CharacterDef) => setEditor({ kind: 'edit', defId: def.id, original: def }), [])
+  // Someone deleted the character being edited: there is nothing left to save it to.
+  if (editor?.kind === 'edit' && !state.defs[editor.defId]) setEditor(null)
   // The open card can turn face down, e.g. when the other player drafts it, or be deleted. Close it
   // for good, so it doesn't pop open again if the card (or a new one with its id) comes into view.
   if (selected && (!state.cards[selected] || state.cards[selected].hidden)) setSelected(null)
@@ -145,8 +150,12 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
           {draggedCard && <CharacterCard def={state.defs[draggedCard.defId]} card={draggedCard} size="md" />}
         </DragOverlay>
 
-        {selected && <CardSheet cardId={selected} state={state} mySeat={seat} dispatch={dispatch} onClose={closeSheet} />}
-        {cardsOpen && <CharacterList state={state} dispatch={dispatch} onClose={closeCards} />}
+        {/* The sheet or list under an open editor comes back when it closes. */}
+        {selected && !editor && (
+          <CardSheet cardId={selected} state={state} mySeat={seat} dispatch={dispatch} onEdit={editCard} onClose={closeSheet} />
+        )}
+        {cardsOpen && !editor && <CharacterList state={state} dispatch={dispatch} onOpenEditor={setEditor} onClose={closeCards} />}
+        {editor && <CharacterEditor editor={editor} state={state} dispatch={dispatch} onClose={() => setEditor(null)} />}
         {newGameOpen && (
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}

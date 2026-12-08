@@ -3,6 +3,7 @@ import {
   CHARACTER_LIMITS,
   DRAFT_MODE_INFO,
   MAX_CHARACTERS,
+  mergeCharacterEdit,
   reserveName,
   usesPool,
   type Action,
@@ -13,55 +14,69 @@ import {
 import { roleColor } from '../roles.ts'
 import { CharacterForm, type PlaceOption } from './CharacterForm.tsx'
 
-interface Props {
+/**
+ * An open character form: editing a character (with the values the form opened on), or making a
+ * new one. It belongs to a character, not a card, so it survives cards turning face down or a new game.
+ */
+export type EditorState = { kind: 'edit'; defId: string; original: CharacterEdit } | { kind: 'new'; def: CharacterEdit }
+
+const BLANK: CharacterEdit = { name: '', role: '', hp: 10, trait: '', abilities: [] }
+
+interface EditorProps {
+  editor: EditorState
   state: GameState
   dispatch: (action: Action) => void
   onClose: () => void
 }
 
-/** The form on top of the list: editing a character, or making a new one (blank or copied). */
-type FormState = { kind: 'edit'; defId: string } | { kind: 'new'; def: CharacterEdit }
+/** The one place a character is edited or made, whether opened from a card or from the Cards list. */
+export function CharacterEditor({ editor, state, dispatch, onClose }: EditorProps) {
+  const current = editor.kind === 'edit' ? state.defs[editor.defId] : undefined
+  // The board closes the editor when its character is deleted; render nothing until it does.
+  if (editor.kind === 'edit' && !current) return null
+  const roles = [...new Set(Object.values(state.defs).map((def) => def.role))].sort()
+  return (
+    // No close on a backdrop tap or Escape here: a stray tap or key would throw the edits away.
+    <div className="sheet-backdrop">
+      <div className="sheet" role="dialog" aria-label={current ? `Edit ${current.name}` : 'New card'}>
+        <CharacterForm
+          def={editor.kind === 'edit' ? editor.original : editor.def}
+          label={current ? 'Edit card' : 'New card'}
+          roles={roles}
+          places={current ? undefined : placeOptions(state.mode)}
+          onCancel={onClose}
+          onSave={(def, to) => {
+            dispatch(
+              editor.kind === 'edit' && current
+                ? { type: 'editCharacter', defId: current.id, def: mergeCharacterEdit(editor.original, def, current) }
+                : { type: 'addCharacter', def, to },
+            )
+            onClose()
+          }}
+        />
+      </div>
+    </div>
+  )
+}
 
-const BLANK: CharacterEdit = { name: '', role: '', hp: 10, trait: '', abilities: [] }
+interface Props {
+  state: GameState
+  dispatch: (action: Action) => void
+  onOpenEditor: (editor: EditorState) => void
+  onClose: () => void
+}
 
 /** Every character in the game, to edit, copy, delete or add to. Definitions are public, so it lists them all. */
-export function CharacterList({ state, dispatch, onClose }: Props) {
-  const [form, setForm] = useState<FormState | null>(null)
+export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null)
   const defs = Object.values(state.defs)
   const full = defs.length >= MAX_CHARACTERS
-  // The other player may delete the character being edited; there is nothing left to edit then.
-  const editing = form?.kind === 'edit' ? state.defs[form.defId] : undefined
-  const formOpen = form?.kind === 'new' || editing !== undefined
 
   useEffect(() => {
-    if (formOpen) return
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [formOpen, onClose])
-
-  if (form && formOpen) {
-    const roles = [...new Set(defs.map((def) => def.role))].sort()
-    return (
-      // No close on a backdrop tap here: a stray tap on an iPad would throw the edits away.
-      <div className="sheet-backdrop">
-        <div className="sheet" role="dialog" aria-label={editing ? `Edit ${editing.name}` : 'New card'}>
-          <CharacterForm
-            def={editing ?? (form.kind === 'new' ? form.def : BLANK)}
-            label={editing ? 'Edit card' : 'New card'}
-            roles={roles}
-            places={editing ? undefined : placeOptions(state.mode)}
-            onCancel={() => setForm(null)}
-            onSave={(def, to) => {
-              dispatch(editing ? { type: 'editCharacter', defId: editing.id, def } : { type: 'addCharacter', def, to })
-              setForm(null)
-            }}
-          />
-        </div>
-      </div>
-    )
-  }
+  }, [onClose])
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
@@ -74,7 +89,7 @@ export function CharacterList({ state, dispatch, onClose }: Props) {
             <h2 className="sheet-name">Cards</h2>
           </div>
           <div className="sheet-header-buttons">
-            <button type="button" className="btn btn-primary" disabled={full} onClick={() => setForm({ kind: 'new', def: BLANK })}>
+            <button type="button" className="btn btn-primary" disabled={full} onClick={() => onOpenEditor({ kind: 'new', def: BLANK })}>
               New card
             </button>
             <button type="button" className="btn btn-ghost" onClick={onClose}>
@@ -92,7 +107,7 @@ export function CharacterList({ state, dispatch, onClose }: Props) {
                   type="button"
                   className="char-row-main"
                   aria-label={`Edit ${def.name}`}
-                  onClick={() => setForm({ kind: 'edit', defId: def.id })}
+                  onClick={() => onOpenEditor({ kind: 'edit', defId: def.id, original: def })}
                 >
                   <span className="char-row-name">{def.name}</span>
                   <span className="char-row-role">{def.role}</span>
@@ -104,7 +119,7 @@ export function CharacterList({ state, dispatch, onClose }: Props) {
                   disabled={full}
                   onClick={() => {
                     setConfirming(null)
-                    setForm({ kind: 'new', def: { ...def, name: copyName(def.name) } })
+                    onOpenEditor({ kind: 'new', def: { ...def, name: copyName(def.name) } })
                   }}
                 >
                   Copy
