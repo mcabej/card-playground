@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { isActionSeq, isAiRequestId, isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newAiRequestId, newRoomId, parseClientMessage } from './protocol.ts'
 import { aiEntryText, MAX_AI_RESULT_MESSAGE, parseAiResult } from './protocol.ts'
 import { isTabId, newTabId, seqOfUnreadable } from './protocol.ts'
-import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, NOTE_MAX, TRACKER_LIMITS } from './game.ts'
+import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_RESULTS, MAX_TURN, NOTE_MAX, PLAYER_NAME_MAX, TRACKER_LIMITS, seenResults, type GameResult } from './game.ts'
 
 import { createGame } from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
@@ -325,9 +325,25 @@ describe('parseClientMessage', () => {
     for (const type of ['removeLastResult', 'clearResults']) {
       expect(action({ type, seen: { count: 2, newest: 9000, extra: 1 } })).toEqual({ type: 'action', action: { type, seen: { count: 2, newest: 9000 } } })
       expect(action({ type, seen: { count: 0, newest: null } })).toEqual({ type: 'action', action: { type, seen: { count: 0, newest: null } } })
+      const unnumbered = { count: 2, newest: 0, legacy: '[[0,1000],[0,2000]]' }
+      expect(action({ type, seen: unnumbered })).toEqual({ type: 'action', action: { type, seen: unnumbered } })
+      expect(action({ type, seen: { count: 2, newest: 0 } })).toBeNull()
+      expect(action({ type, seen: { ...unnumbered, legacy: [] } })).toBeNull()
+      expect(action({ type, seen: { ...unnumbered, newest: 9000 } })).toBeNull()
       const bad = [null, 2, [], { count: 2 }, { count: -1, newest: 1 }, { count: 1.5, newest: 1 }, { count: 2, newest: '9000' }, { count: 2, newest: NaN }, { count: 2, newest: null }, { count: 0, newest: 1 }, { count: 2, newest: -1 }, { count: 2, newest: 1.5 }, { count: 2, newestAt: 9000 }]
       for (const seen of bad) expect(action({ type, seen })).toBeNull()
     }
+  })
+
+  it('fits a full unnumbered results list with names that are expensive to JSON-escape', () => {
+    const label = '\ud800'.repeat(CHARACTER_LIMITS.name)
+    const name = '\ud800'.repeat(PLAYER_NAME_MAX)
+    const result: GameResult = {
+      n: 0, at: 1000, mode: 'ownDecks', winner: 'p1', names: { p1: name, p2: name }, turn: MAX_TURN,
+      sides: { p1: { board: [], defeated: Array(MAX_CHARACTERS * 2).fill(label) }, p2: { board: [], defeated: [] } },
+    }
+    const message = { type: 'action', action: { type: 'clearResults', seen: seenResults(Array(MAX_RESULTS).fill(result)) } }
+    expect(parse(message)).toEqual(message)
   })
 
   it('keeps the game number a result is meant for, and rejects a bad one', () => {

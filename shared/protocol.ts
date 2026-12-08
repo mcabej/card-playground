@@ -559,12 +559,12 @@ function isShortString(value: unknown, max: number): value is string {
 }
 
 function parseSeenResults(value: unknown): SeenResults | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const { count, newest } = value as Record<string, unknown>
+  if (!isObject(value)) return null
+  const { count, newest, legacy } = value
   if (!isInt(count, 0, MAX_RESULTS)) return null
-  // No results has no newest one, and any result has one: 0 (stored before results were numbered) or more.
-  if (count === 0 ? newest !== null : !isInt(newest, 0, Number.MAX_SAFE_INTEGER)) return null
-  return { count: count as number, newest: newest as number | null }
+  if (count === 0) return newest === null && legacy === undefined ? { count, newest } : null
+  if (newest === 0) return isShortString(legacy, MAX_MESSAGE_LENGTH) ? { count, newest, legacy } : null
+  return legacy === undefined && isInt(newest, 1, Number.MAX_SAFE_INTEGER) ? { count, newest } : null
 }
 
 function parseSeenLayoutCounts(value: Record<string, unknown>) {

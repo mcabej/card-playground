@@ -3127,6 +3127,26 @@ describe('game results', () => {
     expect(applyAction(state, { type: 'clearResults', seen: seenResults(state.results) }, ctx()).results).toEqual([])
   })
 
+  it('keeps a corrected unnumbered result distinct from its saved Undo snapshot', () => {
+    const won = record(setup(), 'p1')
+    const draw = record(won, 'draw')
+    const storedWithoutNumbers = (game: GameState) => {
+      const old = structuredClone(game)
+      for (const result of old.results) Reflect.deleteProperty(result, 'n')
+      return upgradeGame(old)
+    }
+    const live = storedWithoutNumbers(draw)
+    const seen = seenResults(live.results)
+    const restored = restoreSnapshot(live, storedWithoutNumbers(won))
+    expect(seen).toMatchObject({ count: 1, newest: 0 })
+    expect(seenResults(restored.results)).toMatchObject({ count: 1, newest: 0 })
+    for (const type of ['clearResults', 'removeLastResult'] as const) {
+      expect(applyAction(restored, { type, seen }, ctx())).toBe(restored)
+      expect(applyAction(restored, { type, seen: { count: 1, newest: 0 } }, ctx())).toBe(restored)
+      expect(applyAction(restored, { type, seen: seenResults(restored.results) }, ctx()).results).toEqual([])
+    }
+  })
+
   it('fills in no results for a game or undo snapshot saved before they existed', () => {
     const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
     delete old.results

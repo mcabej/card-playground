@@ -801,17 +801,39 @@ export interface SeenResults {
   count: number
   /** The newest result's `n`, or null with no results. */
   newest: number | null
+  /** The public results for lists whose newest entry predates result numbers. */
+  legacy?: string
 }
 
 export function seenResults(results: readonly GameResult[]): SeenResults {
-  return { count: results.length, newest: results.at(-1)?.n ?? null }
+  const count = results.length
+  const newest = results.at(-1)?.n ?? null
+  if (newest !== 0) return { count, newest }
+  // Old entries all have the same number. Compare their public content in a fixed order so an undo
+  // can bring back an old result without making it look identical to its correction.
+  const legacy = JSON.stringify(results.map(({ n, at, mode, winner, names, turn, sides }) => [
+    n, at, mode, winner, legacyResultName(names.p1), legacyResultName(names.p2), turn,
+    sides.p1.board.map(legacyResultName), sides.p1.defeated.map(legacyResultName),
+    sides.p2.board.map(legacyResultName), sides.p2.defeated.map(legacyResultName),
+  ]))
+  return { count, newest, legacy }
+}
+
+/** Encodes the exact UTF-16 units so even names with lone surrogates fit in a full results request. */
+function legacyResultName(name: string): string {
+  let bytes = ''
+  for (let i = 0; i < name.length; i++) {
+    const unit = name.charCodeAt(i)
+    bytes += String.fromCharCode(unit >>> 8, unit & 0xff)
+  }
+  return btoa(bytes)
 }
 
 /** Whether the results are still the ones the player saw. Nothing seen (an older client) always is. */
 function sawResults(state: GameState, seen: SeenResults | undefined): boolean {
   if (seen === undefined) return true
   const now = seenResults(state.results)
-  return seen.count === now.count && seen.newest === now.newest
+  return seen.count === now.count && seen.newest === now.newest && seen.legacy === now.legacy
 }
 
 export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
@@ -913,7 +935,7 @@ export function upgradeGame(state: GameState): GameState {
   if (next.lastRandom) next.lastRandom.n ??= 0
   next.results ??= []
   // Results stored before they were numbered get 0: card ids start at 1, so no new result has it.
-  // The same 0 every time, so an undo snapshot upgraded later still matches what players saw.
+  // Their public content distinguishes them in confirmations, including after an undo.
   for (const result of next.results) result.n ??= 0
   next.resultRecorded ??= false
   // A room saved before games were numbered is on its first numbered game.
