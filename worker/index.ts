@@ -21,8 +21,8 @@ import {
   removeSaved,
   renameSaved,
   SAVED_DONE,
-  SAVED_GONE,
   SAVED_SCENARIOS_KEY,
+  findConfirmed,
   savedScenarioKey,
   newSavedScenarioId,
   type SavedListChange,
@@ -246,15 +246,18 @@ export class GameRoom extends DurableObject<Env> {
       case 'saveScenario':
         return this.saveScenario(this.scenarioReply(ws, message.request), seat, message.name)
       case 'loadSavedScenario':
-        return this.loadSavedScenario(ws, this.scenarioReply(ws, message.request), seat, message.id)
+        return this.loadSavedScenario(ws, this.scenarioReply(ws, message.request), seat, message.id, message.name)
       case 'renameSavedScenario': {
         const change = renameSaved(this.savedScenarios, message.id, message.name)
         const name = change.ok ? change.list.find((saved) => saved.id === message.id)!.name : ''
         return this.changeSavedList(this.scenarioReply(ws, message.request), change, SAVED_DONE.renamed(name))
       }
       case 'deleteSavedScenario': {
-        const name = this.savedScenarios.find((saved) => saved.id === message.id)?.name ?? ''
-        return this.changeSavedList(this.scenarioReply(ws, message.request), removeSaved(this.savedScenarios, message.id), SAVED_DONE.deleted(name), message.id)
+        const reply = this.scenarioReply(ws, message.request)
+        // Only the scenario the player confirmed, under the name they read.
+        const found = findConfirmed(this.savedScenarios, message.id, message.name, 'Delete')
+        if (!found.ok) return reply(false, found.error)
+        return this.changeSavedList(reply, removeSaved(this.savedScenarios, message.id), SAVED_DONE.deleted(found.info.name), message.id)
       }
     }
 
@@ -326,9 +329,11 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   /** Loads a saved scenario as this seat's move, so it is in the log and this seat can undo it. */
-  private async loadSavedScenario(ws: WebSocket, reply: ScenarioReply, seat: Seat, id: string) {
-    const info = this.savedScenarios.find((saved) => saved.id === id)
-    if (!info) return reply(false, SAVED_GONE)
+  private async loadSavedScenario(ws: WebSocket, reply: ScenarioReply, seat: Seat, id: string, confirmed: string | undefined) {
+    // Only the scenario the player confirmed, under the name they read.
+    const found = findConfirmed(this.savedScenarios, id, confirmed, 'Load')
+    if (!found.ok) return reply(false, found.error)
+    const info = found.info
     // Checked again, so one stored by an older version that no longer fits is refused, not half loaded.
     const scenario = parseScenario(this.ctx.storage.kv.get(savedScenarioKey(id)))
     if (!scenario) return reply(false, 'This saved scenario can no longer be loaded. Delete it and save it again.')

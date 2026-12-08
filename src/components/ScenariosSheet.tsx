@@ -3,10 +3,13 @@ import { cleanScenarioName, type GameState, type Seat } from '../../shared/game.
 import { MAX_SAVED_SCENARIOS, SCENARIO_NAME_MAX, type SavedScenarioInfo } from '../../shared/savedScenarios.ts'
 import { MAX_SCENARIO_FILE_LENGTH, parseScenarioFile, scenarioFileName, type Scenario } from '../../shared/scenario.ts'
 import type { SavedScenarios } from '../game/savedScenarios.ts'
-import { outcomeOf, settle, waitingFor, type Asked, type Message, type Pending, type Where } from './scenariosSettle.ts'
+import type { ActionOutcome } from '../game/useLocalGame.ts'
+import { outcomeOf as outcomeFor, settle, waitingFor, type Asked, type Message, type Pending, type Where } from './scenariosSettle.ts'
 
 interface Props {
   scenarios: SavedScenarios
+  /** What became of an action (GameApi.outcomeOf): a file load is one, and closes the sheet only once the table changed. */
+  outcomeOf: (id: number) => ActionOutcome
   /** This player's view, for the suggested name and the players' names. */
   state: GameState
   seat: Seat
@@ -26,7 +29,7 @@ type Confirm = { kind: 'load' | 'delete'; id: string; name: string } | { kind: '
 const MAX_FILE_BYTES = MAX_SCENARIO_FILE_LENGTH * 4
 
 /** Save the whole table under a name and bring it back later, for both players. */
-export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
+export function ScenariosSheet({ scenarios, outcomeOf, state, seat, onClose }: Props) {
   const { list, busy, result } = scenarios
   // A room never sends a scenario to a browser, so only practice mode can download one.
   const inRoom = scenarios.exportFile === null
@@ -42,7 +45,10 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
   const [closing, setClosing] = useState(false)
   // Set in the tap itself, so a second tap before the next render sends nothing.
   const inFlight = useRef(false)
-  // Only the latest file pick may open a confirmation; opening any other one makes older picks stale.
+  // Only the latest step may open a confirmation: a later file pick, confirmation, rename box or
+  // request makes a file read still under way stale.
+  const stepCount = useRef(0)
+  // Only the latest file pick may clear the file input, which an older read would otherwise empty under it.
   const pickCount = useRef(0)
   const now = useNow()
 
@@ -62,9 +68,11 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
 
   // Ends what the sheet waits for, only on the hook's result for it.
   if (pending) {
-    const outcome = outcomeOf(pending.waiting, result)
+    const { waiting } = pending
+    const outcome = outcomeFor(waiting, result, waiting.kind === 'action' ? outcomeOf(waiting.id) : undefined)
     if (outcome) {
-      const settled = settle(pending.asked, outcome)
+      // Newer typing since the request went out is kept.
+      const settled = settle(pending.asked, outcome, { name, renaming })
       setPending(null)
       setMessage(settled.message)
       if (settled.newName) setName(suggestName(state, list))
@@ -89,22 +97,33 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  /** Sends one request and waits for its own result. Nothing else is sent until it ends. */
-  const start = (asked: Asked, send: () => number | null | void) => {
+  /**
+   * Sends one request and waits for its own result. Nothing else is sent until it ends. A file load
+   * (`action`) waits for the room's answer to its action instead.
+   */
+  const start = (asked: Asked, send: () => number | null | void, action = false) => {
     if (inFlight.current || busy) return
     inFlight.current = true
-    pickCount.current++
+    stepCount.current++
     setMessage(null)
     setConfirm(null)
     const before = result
     const id = send()
-    // A void call (a file load, a download) has no number: it is done by the next render.
-    setPending({ asked, waiting: id === undefined ? { kind: 'now', after: before?.id ?? null } : waitingFor(id, before) })
+    setPending({
+      asked,
+      waiting:
+        // A void call (a download) has no number: it is done by the next render.
+        id === undefined
+          ? { kind: 'now', after: before?.id ?? null }
+          : action && id !== null
+            ? { kind: 'action', id }
+            : waitingFor(id, before),
+    })
   }
 
   /** Opens a second step, which a file read still under way may no longer replace. */
   const ask = (next: Confirm) => {
-    pickCount.current++
+    stepCount.current++
     setMessage(null)
     setRenaming(null)
     setConfirm(next)
@@ -112,7 +131,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
 
   const save = (event: FormEvent) => {
     event.preventDefault()
-    start({ what: 'save' }, () => scenarios.save(name))
+    start({ what: 'save', name }, () => scenarios.save(name))
   }
 
   const rename = (event: FormEvent) => {
@@ -120,14 +139,15 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
     if (!renaming) return
     const current = list.find((saved) => saved.id === renaming.id)
     if (cleanScenarioName(renaming.name) === current?.name) return setRenaming(null)
-    start({ what: 'rename', id: renaming.id }, () => scenarios.rename(renaming.id, renaming.name))
+    start({ what: 'rename', id: renaming.id, name: renaming.name }, () => scenarios.rename(renaming.id, renaming.name))
   }
 
   const pickFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.target
     const pick = ++pickCount.current
+    const step = ++stepCount.current
     // A later pick or a confirmation opened meanwhile wins: this read then shows nothing.
-    const show = (next: () => void) => pick === pickCount.current && next()
+    const show = (next: () => void) => step === stepCount.current && next()
     setConfirm((open) => (open?.kind === 'file' ? null : open))
     setMessage(null)
     try {
@@ -150,8 +170,9 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
       })
     } finally {
       // Cleared only after reading (iOS Safari can lose the file if it is cleared sooner), so
-      // choosing the same file again still counts as a change.
-      input.value = ''
+      // choosing the same file again still counts as a change. Not by an older read: the input now
+      // holds a later pick, still being read.
+      if (pick === pickCount.current) input.value = ''
     }
   }
 
@@ -187,7 +208,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
             A scenario is the whole table saved under a name: the cards, where they are, the markers, trackers and turn.{' '}
             {inRoom ? 'Both players see the same list.' : 'They are kept in this browser.'}
           </p>
-          {busy && (
+          {(busy || pending?.waiting.kind === 'action') && (
             <p className="scenarios-busy" role="status">
               <span className="ai-dots" aria-hidden="true" />
               Waiting for the room…
@@ -278,7 +299,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                           disabled={waiting}
                           onClick={() => {
                             // A file read still under way may no longer open its confirmation over this.
-                            pickCount.current++
+                            stepCount.current++
                             setConfirm(null)
                             setMessage(null)
                             setRenaming({ id: saved.id, name: saved.name })
@@ -317,7 +338,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                       name={saved.name}
                       inRoom={inRoom}
                       disabled={waiting}
-                      onLoad={() => start({ what: 'load', id: confirm.id }, () => scenarios.load(confirm.id))}
+                      onLoad={() => start({ what: 'load', id: confirm.id }, () => scenarios.load(confirm.id, confirm.name))}
                       onCancel={() => setConfirm(null)}
                     />
                   )}
@@ -335,7 +356,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                           type="button"
                           className="btn btn-danger"
                           disabled={waiting}
-                          onClick={() => start({ what: 'delete', id: confirm.id }, () => scenarios.remove(confirm.id))}
+                          onClick={() => start({ what: 'delete', id: confirm.id }, () => scenarios.remove(confirm.id, confirm.name))}
                         >
                           Delete
                         </button>
@@ -366,7 +387,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                 disabled={waiting}
                 onLoad={() => {
                   const scenario = confirm.scenario
-                  start({ what: 'file' }, () => scenarios.loadFile(scenario))
+                  start({ what: 'file' }, () => scenarios.loadFile(scenario), true)
                 }}
                 onCancel={() => setConfirm(null)}
               />

@@ -80,6 +80,17 @@ describe('startRequest', () => {
     expect(startRequest(NO_REQUESTS, list, { type: 'remove', id }).message).toEqual({ type: 'deleteSavedScenario', id, request: 1 })
   })
 
+  it('sends the name the player confirmed with a load or delete', () => {
+    expect(startRequest(NO_REQUESTS, list, { type: 'load', id, name: 'Opening' }).message).toEqual({ type: 'loadSavedScenario', id, name: 'Opening', request: 1 })
+    expect(startRequest(NO_REQUESTS, list, { type: 'remove', id, name: 'Opening' }).message).toEqual({ type: 'deleteSavedScenario', id, name: 'Opening', request: 1 })
+  })
+
+  it('refuses a load or delete of a scenario renamed since it was confirmed, before sending', () => {
+    const started = startRequest(NO_REQUESTS, list, { type: 'remove', id, name: 'Final' })
+    expect(started.message).toBeNull()
+    expect(started.requests.result).toMatchObject({ ok: false, message: '"Final" is now called "Opening". Tap Delete again if you still want to.' })
+  })
+
   it('refuses a bad name before sending, saying why in result', () => {
     for (const call of [{ type: 'save', name: ' ' }, { type: 'save', name: 'opening' }, { type: 'rename', id, name: '' }] as const) {
       const started = startRequest(NO_REQUESTS, list, call)

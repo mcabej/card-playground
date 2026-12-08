@@ -111,6 +111,26 @@ export function isAnswerTo(waiting: number | null, answer: { request?: number })
 /** What a player is told when the scenario they asked for was deleted meanwhile (say, by the other player). */
 export const SAVED_GONE = 'That scenario is not saved any more.'
 
+/**
+ * The scenario a load or delete is for, if it still has the name the player confirmed. The other
+ * player can rename it while the confirmation is open and before this browser hears of it, and the
+ * id alone would then load or delete something the player never read. Names compare in any case, as
+ * the duplicate check does. A request without a name (an older browser) goes on the id alone.
+ */
+export function findConfirmed(
+  list: SavedScenarioInfo[],
+  id: string,
+  confirmed: string | undefined,
+  verb: 'Load' | 'Delete',
+): { ok: true; info: SavedScenarioInfo } | { ok: false; error: string } {
+  const info = list.find((saved) => saved.id === id)
+  if (!info) return { ok: false, error: SAVED_GONE }
+  if (confirmed === undefined) return { ok: true, info }
+  const name = cleanScenarioName(confirmed) ?? confirmed.trim()
+  if (name.toLowerCase() === info.name.toLowerCase()) return { ok: true, info }
+  return { ok: false, error: `"${name}" is now called "${info.name}". Tap ${verb} again if you still want to.` }
+}
+
 function gone(): SavedListChange {
   return { ok: false, error: SAVED_GONE }
 }

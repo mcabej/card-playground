@@ -56,11 +56,13 @@ export type ClientMessage =
    * The room's saved scenarios. Save keeps the room's whole table under a name; load replaces the
    * table with a saved one, as this seat's move. The room checks the name and answers with `scenarioResult`,
    * which carries back the browser's `request` number so the answer can be matched to its request.
+   * A load or delete carries the name the player confirmed, and is refused if the scenario has been
+   * renamed since (see findConfirmed); one without a name (an older browser) goes on the id alone.
    */
   | { type: 'saveScenario'; name: string; request?: number }
-  | { type: 'loadSavedScenario'; id: string; request?: number }
+  | { type: 'loadSavedScenario'; id: string; name?: string; request?: number }
   | { type: 'renameSavedScenario'; id: string; name: string; request?: number }
-  | { type: 'deleteSavedScenario'; id: string; request?: number }
+  | { type: 'deleteSavedScenario'; id: string; name?: string; request?: number }
 
 /** Longest request to the AI helper a player may type. */
 export const MAX_AI_TEXT = 500
@@ -283,7 +285,9 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       if (value.type === 'saveScenario') return isName(value.name) ? { type: 'saveScenario', name: value.name, ...numbered } : null
       if (!isSavedScenarioId(value.id)) return null
       if (value.type === 'renameSavedScenario') return isName(value.name) ? { type: 'renameSavedScenario', id: value.id, name: value.name, ...numbered } : null
-      return { type: value.type, id: value.id, ...numbered }
+      if (value.name !== undefined && !isName(value.name)) return null
+      const named = value.name !== undefined ? { name: value.name as string } : {}
+      return { type: value.type, id: value.id, ...named, ...numbered }
     }
     case 'askAi': {
       const text = typeof value.text === 'string' ? value.text.trim() : ''

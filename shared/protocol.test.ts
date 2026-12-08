@@ -544,6 +544,13 @@ describe('saved scenario messages', () => {
     expect(parse({ type: 'renameSavedScenario', id })).toBeNull()
   })
 
+  it('carries the name the player confirmed on a load or delete, when there is one', () => {
+    expect(parse({ type: 'loadSavedScenario', id, name: 'Opening', request: 1 })).toEqual({ type: 'loadSavedScenario', id, name: 'Opening', request: 1 })
+    expect(parse({ type: 'deleteSavedScenario', id, name: 'Opening' })).toEqual({ type: 'deleteSavedScenario', id, name: 'Opening' })
+    expect(parse({ type: 'deleteSavedScenario', id, name: 7 })).toBeNull()
+    expect(parse({ type: 'loadSavedScenario', id, name: 'x'.repeat(MAX_SENT_SCENARIO_NAME + 1) })).toBeNull()
+  })
+
   it('carries a request number, when there is one, so an answer can be matched to its request', () => {
     expect(parse({ type: 'saveScenario', name: 'A', request: 7 })).toEqual({ type: 'saveScenario', name: 'A', request: 7 })
     expect(parse({ type: 'loadSavedScenario', id, request: 1 })).toEqual({ type: 'loadSavedScenario', id, request: 1 })

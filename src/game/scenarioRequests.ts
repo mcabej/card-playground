@@ -2,7 +2,7 @@
 // it, or giving up when no answer comes. Kept out of the hooks, so it can be tested.
 
 import type { ClientMessage } from '../../shared/protocol.ts'
-import { checkNewSaved, isAnswerTo, renameSaved, type SavedScenarioInfo } from '../../shared/savedScenarios.ts'
+import { checkNewSaved, findConfirmed, isAnswerTo, renameSaved, type SavedScenarioInfo } from '../../shared/savedScenarios.ts'
 
 /** How one request ended. `id` is the number its call returned (a refusal before sending gets one too). */
 export interface ScenarioRequestResult {
@@ -75,9 +75,9 @@ export function errorOf(requests: ScenarioRequests): string | null {
 /** What a player asked of the room's saved scenarios. */
 export type ScenarioCall =
   | { type: 'save'; name: string }
-  | { type: 'load'; id: string }
+  | { type: 'load'; id: string; name?: string }
   | { type: 'rename'; id: string; name: string }
-  | { type: 'remove'; id: string }
+  | { type: 'remove'; id: string; name?: string }
 
 /**
  * What a call does: the message to send (numbered `id`) and the requests' state once it is sent. No
@@ -104,7 +104,13 @@ export function startRequest(
     build = (request) => ({ type: 'renameSavedScenario', id: call.id, name, request })
   } else {
     const type = call.type === 'load' ? 'loadSavedScenario' : 'deleteSavedScenario'
-    build = (request) => ({ type, id: call.id, request })
+    const name = call.name
+    if (name !== undefined) {
+      // Refused here when this browser already knows of a rename; the room checks again, as it may know sooner.
+      const found = findConfirmed(list, call.id, name, call.type === 'load' ? 'Load' : 'Delete')
+      if (!found.ok) return refused(found.error)
+    }
+    build = (request) => ({ type, id: call.id, ...(name !== undefined ? { name } : {}), request })
   }
   const started = begin(requests)
   return { requests: started.requests, id: started.id, message: build(started.id) }

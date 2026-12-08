@@ -5,6 +5,7 @@ import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
 import {
   addSaved,
   checkNewSaved,
+  findConfirmed,
   isAnswerTo,
   isSavedScenarioId,
   SAVED_DONE,
@@ -159,5 +160,36 @@ describe('answers to a room request', () => {
     const renamed = renameSaved(list, list[0].id, typed)
     expect(renamed.ok && renamed.list[0].name).toBe('Act Two')
     expect(checkNewSaved(list, typed)).toEqual({ ok: true, name: 'Act Two' })
+  })
+})
+
+describe('findConfirmed', () => {
+  const list = [info('Opening', 'sc-abcdefgh1234')]
+  const id = list[0].id
+
+  it('finds the scenario when it still has the name the player confirmed, in any case', () => {
+    expect(findConfirmed(list, id, 'Opening', 'Load')).toEqual({ ok: true, info: list[0] })
+    expect(findConfirmed(list, id, ' opening ', 'Delete')).toEqual({ ok: true, info: list[0] })
+  })
+
+  it('takes a request without a name, from an older browser, on the id alone', () => {
+    expect(findConfirmed(list, id, undefined, 'Load')).toEqual({ ok: true, info: list[0] })
+  })
+
+  it('refuses when the scenario was renamed after the player confirmed', () => {
+    const renamed = renameSaved(list, id, 'Final')
+    if (!renamed.ok) throw new Error(renamed.error)
+    expect(findConfirmed(renamed.list, id, 'Opening', 'Delete')).toEqual({
+      ok: false,
+      error: '"Opening" is now called "Final". Tap Delete again if you still want to.',
+    })
+    expect(findConfirmed(renamed.list, id, 'Opening', 'Load')).toEqual({
+      ok: false,
+      error: '"Opening" is now called "Final". Tap Load again if you still want to.',
+    })
+  })
+
+  it('says when it is gone', () => {
+    expect(findConfirmed([], id, 'Opening', 'Load')).toEqual({ ok: false, error: SAVED_GONE })
   })
 })

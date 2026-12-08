@@ -3,6 +3,7 @@ import type { Action, GameState } from '../../shared/game.ts'
 import {
   addSaved,
   checkNewSaved,
+  findConfirmed,
   readSavedList,
   removeSaved,
   renameSaved,
@@ -33,12 +34,19 @@ export interface SavedScenarios {
    * - otherwise, refused before sending (a bad name, no connection): `result` says why, under a number of its own.
    */
   save: (name: string) => number | null
-  /** Replaces the table with a saved scenario, as this player's move (it can be undone). */
-  load: (id: string) => number | null
+  /**
+   * Replaces the table with a saved scenario, as this player's move (it can be undone). `name` is the
+   * name the player confirmed: it is refused if the scenario has been renamed since. So is remove's.
+   */
+  load: (id: string, name?: string) => number | null
   rename: (id: string, name: string) => number | null
-  remove: (id: string) => number | null
-  /** Loads a scenario read from a file (see parseScenarioFile), as this player's move. Not a numbered request: it clears `result`. */
-  loadFile: (scenario: Scenario) => void
+  remove: (id: string, name?: string) => number | null
+  /**
+   * Loads a scenario read from a file (see parseScenarioFile), as this player's move. Not a numbered
+   * request: it clears `result` and returns the action's number for GameApi.outcomeOf, or null when it
+   * could not be sent (then `result` says why).
+   */
+  loadFile: (scenario: Scenario) => number | null
   /** Downloads a saved scenario as a file. Null in a room: a room's scenarios hold both players' hidden cards. */
   exportFile: ((id: string) => void) | null
   /**
@@ -118,7 +126,7 @@ function download(scenario: Scenario) {
 }
 
 /** Practice mode's saved scenarios. `state` is the whole game (practice has no hidden cards to leave out). */
-export function useLocalScenarios(state: GameState, dispatch: (action: Action) => void): SavedScenarios {
+export function useLocalScenarios(state: GameState, dispatch: (action: Action) => number | null): SavedScenarios {
   const [list, setList] = useState(readList)
   const { requests, ref, update } = useScenarioRequests()
 
@@ -174,11 +182,13 @@ export function useLocalScenarios(state: GameState, dispatch: (action: Action) =
   )
 
   const load = useCallback(
-    (id: string) => {
+    (id: string, name?: string) => {
       const current = readList()
       setList(current)
-      const info = current.find((saved) => saved.id === id)
-      if (!info) return refused(SAVED_GONE)
+      // Another tab may have renamed it since the player confirmed.
+      const found = findConfirmed(current, id, name, 'Load')
+      if (!found.ok) return refused(found.error)
+      const info = found.info
       const scenario = readContent(id)
       if (!scenario) return refused('This saved scenario can no longer be loaded. Delete it and save it again.')
       // Under its name in the list, which a rename may have changed since it was saved.
@@ -199,18 +209,23 @@ export function useLocalScenarios(state: GameState, dispatch: (action: Action) =
 
   // The list first, then the contents: a failed write leaves an unlisted file, never a listed hole.
   const remove = useCallback(
-    (id: string) => {
+    (id: string, name?: string) => {
       const current = readList()
-      const name = current.find((saved) => saved.id === id)?.name ?? ''
-      return commit(removeSaved(current, id), SAVED_DONE.deleted(name), () => forget(CONTENT_PREFIX + id))
+      const found = findConfirmed(current, id, name, 'Delete')
+      if (!found.ok) {
+        setList(current)
+        return refused(found.error)
+      }
+      return commit(removeSaved(current, id), SAVED_DONE.deleted(found.info.name), () => forget(CONTENT_PREFIX + id))
     },
-    [commit],
+    [commit, refused],
   )
 
   const loadFile = useCallback(
     (scenario: Scenario) => {
-      dispatch({ type: 'loadScenario', scenario })
+      const id = dispatch({ type: 'loadScenario', scenario })
       update(clearResult(ref.current))
+      return id
     },
     [dispatch, ref, update],
   )

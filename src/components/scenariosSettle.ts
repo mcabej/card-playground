@@ -1,14 +1,19 @@
 // What the Scenarios sheet is waiting for, and what it does when that ends. Kept out of the
 // component, so it can be tested. The sheet never guesses from the list or the table: a request
-// ends only with the hook's `result` for it.
+// ends only with the hook's `result` for it, and a file load with the room's answer to its action.
 
 import type { ScenarioRequestResult } from '../game/scenarioRequests.ts'
+import type { ActionOutcome } from '../game/useLocalGame.ts'
+
+export const FILE_NOT_TAKEN = 'This file was not accepted, so the table is as it was.'
+export const FILE_UNKNOWN = 'The connection dropped before the room answered, so it is not known whether the file was loaded. Look at the table.'
 
 /**
  * How to find the outcome in the hook's `result`.
  * - `numbered`: a request the hook started and numbered; it ends with the result carrying that number.
- * - `now`: something the hook does in the same tap without a number (a file load, a download). It
- *   ended by the next render: a result newer than `after` is a refusal, none is success.
+ * - `now`: something the hook does in the same tap without a number (a download). It ended by the
+ *   next render: a result newer than `after` is a refusal, none is success.
+ * - `action`: a file load, sent as an action numbered `id`; it ends with the room's answer to it.
  * - `refused`: a numbered call that returned null. A result newer than `after` is the refusal (a bad
  *   name, no connection); none means the call was ignored, as another request was still waiting.
  * - `earlier`: a request still waiting when the sheet opened, started before it was closed. Its
@@ -16,13 +21,14 @@ import type { ScenarioRequestResult } from '../game/scenarioRequests.ts'
  */
 export type Waiting =
   | { kind: 'numbered'; id: number }
+  | { kind: 'action'; id: number }
   | { kind: 'now' | 'refused' | 'earlier'; after: number | null }
 
 /** What the sheet asked for. Ids are saved scenario ids, so a confirmation acts on the row it named. */
 export type Asked =
-  | { what: 'save' }
+  | { what: 'save'; name: string }
   | { what: 'load'; id: string }
-  | { what: 'rename'; id: string }
+  | { what: 'rename'; id: string; name: string }
   | { what: 'delete'; id: string }
   | { what: 'download'; id: string; file: string }
   | { what: 'file' }
@@ -56,8 +62,17 @@ type Outcome = Pick<ScenarioRequestResult, 'ok' | 'message'>
 
 const newer = (result: ScenarioRequestResult, after: number | null) => after === null || result.id > after
 
-/** The outcome of what the sheet waits for, or null while it is still out. */
-export function outcomeOf(waiting: Waiting, result: ScenarioRequestResult | null): Outcome | null {
+/**
+ * The outcome of what the sheet waits for, or null while it is still out. `action` is what became
+ * of a file load's action (GameApi.outcomeOf), for `action` only.
+ */
+export function outcomeOf(waiting: Waiting, result: ScenarioRequestResult | null, action?: ActionOutcome): Outcome | null {
+  if (waiting.kind === 'action') {
+    if (action === 'changed') return { ok: true, message: '' }
+    if (action === 'unchanged') return { ok: false, message: FILE_NOT_TAKEN }
+    if (action === 'unknown') return { ok: false, message: FILE_UNKNOWN }
+    return null
+  }
   if (waiting.kind === 'numbered') return result?.id === waiting.id ? result : null
   if (waiting.kind === 'earlier') return result && newer(result, waiting.after) ? result : null
   if (result && newer(result, waiting.after)) return result
@@ -72,8 +87,14 @@ export function waitingFor(id: number | null, result: ScenarioRequestResult | nu
 
 const NOTHING: Settled = { message: null, close: false, newName: false, endRename: false }
 
-/** What to do once `pending` has its outcome. */
-export function settle(asked: Asked, outcome: Outcome): Settled {
+/** What the sheet holds when the answer comes, which may be newer typing than what was sent. */
+export interface Holding {
+  name: string
+  renaming: { id: string; name: string } | null
+}
+
+/** What to do once `pending` has its outcome. Clears or closes only what still holds the text that was sent. */
+export function settle(asked: Asked, outcome: Outcome, holding: Holding): Settled {
   const kind = outcome.ok ? 'done' : 'error'
   const text = outcome.message
   // Keep the player's input on a refusal: the name box, the rename box and the row all stay as they were.
@@ -86,12 +107,16 @@ export function settle(asked: Asked, outcome: Outcome): Settled {
   }
   switch (asked.what) {
     case 'save':
-      return { ...NOTHING, message: { at: 'save', kind, text }, newName: true }
+      return { ...NOTHING, message: { at: 'save', kind, text }, newName: holding.name === asked.name }
     case 'load':
     case 'file':
       return { ...NOTHING, close: true }
     case 'rename':
-      return { ...NOTHING, endRename: true, message: text ? { at: { id: asked.id }, kind, text } : null }
+      return {
+        ...NOTHING,
+        endRename: holding.renaming?.id === asked.id && holding.renaming.name === asked.name,
+        message: text ? { at: { id: asked.id }, kind, text } : null,
+      }
     case 'delete':
       // The row is gone, so the message goes under the list.
       return { ...NOTHING, message: text ? { at: 'list', kind, text } : null }

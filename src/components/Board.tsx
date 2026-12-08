@@ -324,7 +324,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         {settingsOpen && <SettingsSheet state={state} dispatch={dispatch} onClose={closeSettings} />}
         {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
         {markersOpen && <MarkersSheet state={state} dispatch={dispatch} onClose={closeMarkers} />}
-        {scenariosOpen && <ScenariosSheet scenarios={fullGame.scenarios} state={state} seat={seat} onClose={closeScenarios} />}
+        {scenariosOpen && <ScenariosSheet scenarios={fullGame.scenarios} outcomeOf={fullGame.outcomeOf} state={state} seat={seat} onClose={closeScenarios} />}
         {resultsOpen && (
           <ResultsSheet
             state={state}

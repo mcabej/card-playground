@@ -190,16 +190,19 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
     [send, savedList, requestsRef, updateRequests, settleRequests, refuseRequest],
   )
   const saveScenario = useCallback((name: string) => request({ type: 'save', name }), [request])
-  const loadSaved = useCallback((id: string) => request({ type: 'load', id }), [request])
+  const loadSaved = useCallback((id: string, name?: string) => request({ type: 'load', id, name }), [request])
   const renameSaved = useCallback((id: string, name: string) => request({ type: 'rename', id, name }), [request])
-  const removeSaved = useCallback((id: string) => request({ type: 'remove', id }), [request])
-  // An imported file is an ordinary move, not a numbered request. The room checks it like any message and sends back no answer.
+  const removeSaved = useCallback((id: string, name?: string) => request({ type: 'remove', id, name }), [request])
+  // An imported file is an ordinary move, not a numbered request: it goes out numbered like any
+  // action, so the room's ack says whether the table changed (see outcomeOf).
   const loadFile = useCallback(
     (scenario: Scenario) => {
-      if (send({ type: 'action', action: { type: 'loadScenario', scenario } })) updateRequests(clearResult(requestsRef.current))
-      else refuseRequest(NOT_CONNECTED)
+      const id = dispatch({ type: 'loadScenario', scenario })
+      if (id === null) return refuseRequest(NOT_CONNECTED)
+      updateRequests(clearResult(requestsRef.current))
+      return id
     },
-    [send, requestsRef, updateRequests, refuseRequest],
+    [dispatch, requestsRef, updateRequests, refuseRequest],
   )
   const scenarios: SavedScenarios = {
     list: savedList,
