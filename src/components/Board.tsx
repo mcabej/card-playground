@@ -74,6 +74,9 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
     if (Date.now() - lastDragEnd.current > 250) setSelected(cardId)
   }, [])
   const closeSheet = useCallback(() => setSelected(null), [])
+  // The open card can turn face down, e.g. when the other player drafts it. Close it for good,
+  // so it doesn't pop open again if the card later comes back into view.
+  if (selected && state.cards[selected]?.hidden) setSelected(null)
 
   const screen = state.players[seat].screen
   const draggedCard = dragging ? state.cards[dragging] : null

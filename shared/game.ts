@@ -355,6 +355,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     case 'adjustEnergy': {
       const card = state.cards[action.cardId]
       if (!card || action.delta === 0) return false
+      // A card you can't see can't be edited: the log would name it.
+      if (isSecretFrom(findZone(state, card.id)!, ctx.seat)) return false
       // Anyone can change HP (attacks hit the other side); energy belongs to the card's owner.
       if (action.type === 'adjustEnergy' && !canMoveCard(state, card.id, ctx.seat)) return false
       const field = action.type === 'adjustHp' ? 'hp' : 'energy'
@@ -513,7 +515,8 @@ export function viewFor(state: GameState, viewer: Seat): GameState {
     if (!isSecretFrom(zone, viewer)) continue
     for (const id of view.zones[zone]) view.cards[id] = { id, defId: '', hp: 0, energy: 0, hidden: true }
   }
-  view.log = view.log.map(({ publicText, ...entry }) =>
+  // `merge` is only for the room's own bookkeeping, and names the card by id.
+  view.log = view.log.map(({ publicText, merge: _merge, ...entry }) =>
     publicText !== undefined && entry.seat !== viewer ? { ...entry, text: publicText } : entry,
   )
   return view

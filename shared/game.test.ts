@@ -605,3 +605,27 @@ describe('viewFor', () => {
     expect(defOrder).not.toEqual(SAMPLE_CHARACTERS.map((def) => def.id))
   })
 })
+
+describe('secrets in counters', () => {
+  const withTeams = () => {
+    let state = sharedGame()
+    state = applyAction(state, { type: 'move', cardId: state.zones.pool[0], to: 'p1.team' }, ctx())
+    state = applyAction(state, { type: 'move', cardId: state.zones.pool[0], to: 'p2.team' }, ctx({ seat: 'p2' }))
+    return state
+  }
+
+  it("does not let a player change HP on a card they can't see", () => {
+    const state = withTeams()
+    const theirs = state.zones['p2.team'][0]
+    expect(applyAction(state, { type: 'adjustHp', cardId: theirs, delta: -1 }, ctx())).toBe(state)
+  })
+
+  it("keeps the log's merge details, which name the card, out of player views", () => {
+    let state = withTeams()
+    const mine = state.zones['p1.team'][0]
+    state = applyAction(state, { type: 'adjustHp', cardId: mine, delta: -1 }, ctx())
+    expect(state.log.at(-1)?.merge).toBeDefined()
+    expect(viewFor(state, 'p2').log.at(-1)).not.toHaveProperty('merge')
+    expect(viewFor(state, 'p2').log.at(-1)?.text).toBe("changed a hidden character's HP")
+  })
+})
