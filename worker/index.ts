@@ -62,10 +62,13 @@ export class GameRoom extends DurableObject<Env> {
       const legacy = stored.get('history') as HistoryEntry[] | undefined
       let history: StoredEntry<HistoryEntry>[]
       if (legacy) {
-        // Saved by an older version as one list: give each entry its own key, in one atomic write.
+        // Saved by an older version as one list: give each entry its own key, all or nothing.
+        // If this throws, the room fails to load and tries again next time, with the old list intact.
         history = keyLegacyHistory(legacy)
-        if (history.length > 0) ctx.storage.put(Object.fromEntries(history.map(({ key, value }) => [key, value])))
-        ctx.storage.delete('history')
+        ctx.storage.transactionSync(() => {
+          for (const { key, value } of history) ctx.storage.kv.put(key, value)
+          ctx.storage.kv.delete('history')
+        })
       } else {
         const listed = await ctx.storage.list<HistoryEntry>({ prefix: HISTORY_PREFIX })
         history = [...listed].map(([key, value]) => ({ key, value }))
@@ -112,10 +115,10 @@ export class GameRoom extends DurableObject<Env> {
       }
       ws.serializeAttachment({ token: message.token, seat } satisfies SocketInfo)
       const named = applyAction(this.game, { type: 'setName', seat, name: message.name }, this.context(seat))
-      if (named !== this.game) {
-        if (await this.save(this.ctx.storage.put('game', named))) this.game = named
-      }
+      const saved = named !== this.game && this.save(() => this.ctx.storage.kv.put('game', named))
+      if (saved) this.game = named
       this.broadcast()
+      if (saved) await this.keepAliveAfterSave()
       return
     }
 
@@ -127,10 +130,15 @@ export class GameRoom extends DurableObject<Env> {
       const last = this.history.at(-1)
       if (!last || last.value.by !== seat) return
       // Storage first: if a write fails, the room keeps the game it has.
-      if (!(await this.save(this.ctx.storage.put('game', last.value.state), this.ctx.storage.delete(last.key)))) return
+      const saved = this.save(() => {
+        this.ctx.storage.kv.put('game', last.value.state)
+        this.ctx.storage.kv.delete(last.key)
+      })
+      if (!saved) return
       this.history.pop()
       this.game = last.value.state
       this.broadcast()
+      await this.keepAliveAfterSave()
       return
     }
 
@@ -143,10 +151,11 @@ export class GameRoom extends DurableObject<Env> {
     const { history, dropped } = pushHistory(this.history, { state: this.game, by: seat })
     const added = history.at(-1)!
     // Only what changed: the game, the new entry and the one that fell off the end.
-    const saved = await this.save(
-      this.ctx.storage.put({ game: next, [added.key]: added.value }),
-      ...(dropped.length > 0 ? [this.ctx.storage.delete(dropped)] : []),
-    )
+    const saved = this.save(() => {
+      this.ctx.storage.kv.put('game', next)
+      this.ctx.storage.kv.put(added.key, added.value)
+      for (const key of dropped) this.ctx.storage.kv.delete(key)
+    })
     if (!saved) {
       this.sendState(ws)
       return
@@ -154,6 +163,7 @@ export class GameRoom extends DurableObject<Env> {
     this.history = history
     this.game = next
     this.broadcast()
+    await this.keepAliveAfterSave()
   }
 
   async webSocketClose(ws: WebSocket) {
@@ -182,20 +192,28 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   /**
-   * Waits for writes started together (so they are stored together or not at all) and pushes back
-   * the room's deletion. Returns false when they failed, so the caller leaves the game in memory as
-   * it was. A test keeps the biggest possible game far under the storage limit on one value, so
-   * this is only a safety net.
+   * Runs the writes in one transaction, so they are all stored or none are. Returns false when
+   * they failed, so the caller leaves the game in memory as it was. The sync kv API stores in the
+   * same place as storage.get/put. A test keeps the biggest possible game far under the storage
+   * limit on one value, so this is only a safety net.
    */
-  private async save(...writes: Promise<unknown>[]): Promise<boolean> {
+  private save(writes: () => void): boolean {
     try {
-      await Promise.all(writes)
+      this.ctx.storage.transactionSync(writes)
+      return true
     } catch (error) {
       console.error('Saving the game failed', error)
       return false
     }
-    await this.keepAlive()
-    return true
+  }
+
+  /** After a save is in memory: a failed alarm only delays the room's deletion, so the move stands. */
+  private async keepAliveAfterSave() {
+    try {
+      await this.keepAlive()
+    } catch (error) {
+      console.error('Pushing back the room deletion failed', error)
+    }
   }
 
   /** Pushes the room's deletion back to ROOM_IDLE_MS from now. */
