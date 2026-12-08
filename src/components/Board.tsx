@@ -8,7 +8,7 @@ import {
   useSensors,
   type DragEndEvent,
 } from '@dnd-kit/core'
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BOARD_LIMIT_CHOICES,
   DRAFT_MODE_INFO,
@@ -34,6 +34,7 @@ import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
 import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
+import { TableMenu } from './TableMenu.tsx'
 
 interface Props {
   game: GameApi
@@ -49,7 +50,7 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
   // A room already sends only this player's view; a local game has everything, so hide it here too.
   const state = useMemo(() => viewFor(fullGame.state, seat), [fullGame.state, seat])
   const game = useMemo(() => ({ ...fullGame, state }), [fullGame, state])
-  const { dispatch } = game
+  const { dispatch, undo, canUndo } = game
   const opponent = otherSeat(seat)
   const [selected, setSelected] = useState<string | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
@@ -57,6 +58,20 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
   const [cardsOpen, setCardsOpen] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
   const lastDragEnd = useRef(0)
+  // A sheet with a form is open: Ctrl+Z there belongs to the browser's own text undo.
+  const formOpen = cardsOpen || newGameOpen || editor !== null
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'z' || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return
+      const target = event.target instanceof Element ? event.target : null
+      if (formOpen || target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      event.preventDefault()
+      if (canUndo) undo()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [formOpen, canUndo, undo])
 
   // Mouse: drag after moving 6px. Touch: press and hold briefly, so a quick tap opens the card
   // and a swipe still scrolls a full row.
@@ -130,12 +145,22 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
             </div>
             <div className="topbar-actions">
               {toolbar}
-              <button type="button" className="btn" onClick={() => setCardsOpen(true)}>
-                Cards
+              <button
+                type="button"
+                className="btn"
+                title="Undo my last move"
+                aria-label="Undo my last move"
+                disabled={!canUndo}
+                onClick={undo}
+              >
+                Undo
               </button>
-              <button type="button" className="btn" onClick={() => setNewGameOpen(true)}>
-                New game
-              </button>
+              <TableMenu
+                items={[
+                  { label: 'Cards', onSelect: () => setCardsOpen(true) },
+                  { label: 'New game', onSelect: () => setNewGameOpen(true) },
+                ]}
+              />
             </div>
           </header>
 

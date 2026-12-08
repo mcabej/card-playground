@@ -56,16 +56,14 @@ function RoomStatus({ room, seat, roomId }: { room: RoomConnection; seat: Seat; 
     <div className="room-status">
       {room.status === 'reconnecting' && <span className="presence is-warning">Reconnecting…</span>}
       {joined ? (
-        <span className={`presence${online ? ' is-online' : ''}`}>
-          {theirName} {online ? 'online' : 'offline'}
+        <span className={`presence${online ? ' is-online' : ''}`} title={`${theirName} ${online ? 'online' : 'offline'}`}>
+          <span className="presence-name">{theirName}</span> {online ? 'online' : 'offline'}
         </span>
       ) : (
-        <>
-          <span className="presence">Waiting for player 2</span>
-          <button type="button" className="btn btn-primary" onClick={() => copyLink(roomId)}>
-            Copy invite link
-          </button>
-        </>
+        // One button says both that player 2 is missing and how to get them in, so the top bar fits on one line.
+        <button type="button" className="btn btn-primary" title="Copy invite link" onClick={() => copyLink(roomId)}>
+          Invite player 2
+        </button>
       )}
       <span className="room-code" title="Room code">
         Room {roomId}

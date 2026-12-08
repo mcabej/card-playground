@@ -94,12 +94,48 @@ button {
 .topbar-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   align-items: center;
+  /* Kept to the right even when the bar wraps, so the menu's list has room to open leftwards. */
+  margin-left: auto;
 }
 
 .screen-switch button {
   min-width: 76px;
+}
+
+/* Positioned, so its list opens just under the button. */
+.table-menu {
+  position: relative;
+}
+
+.table-menu-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  padding: 0;
+}
+
+/* Above the board and any sheet; it closes as soon as an item opens one. */
+.table-menu-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.table-menu-list .btn {
+  min-height: 44px;
+  text-align: left;
 }
 
 /* ---------- Battle screen ---------- */
@@ -1358,6 +1394,16 @@ button {
   border-radius: 50%;
   background: var(--muted);
   opacity: 0.6;
+}
+
+/* On a narrow screen a long name is cut short, so it can't push the top bar onto a second line. */
+@media (max-width: 860px) {
+  .presence-name {
+    max-width: 130px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .presence.is-online::before {

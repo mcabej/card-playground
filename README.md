@@ -4,13 +4,15 @@ A shared online card table for prototyping our card game. It's built for an iPad
 
 The table enforces no rules. Players move cards between areas and change HP and energy by hand, the same way they would with paper cards. Rules get automated later, once they stop changing.
 
+**Undo** in the top bar (or Ctrl+Z / Cmd+Z) takes back your own last move, never the other player's.
+
 To try a design idea, tap a card and press **Edit card**. You can change its name, role, max HP, trait and abilities. The change applies to every copy of that character, for both players, and shows in the game log.
 
-To add or remove characters, press **Cards** in the top bar. It lists every character in the game. Tap one to edit it, press **Copy** to start a new card from it, or **Delete** (tap twice) to remove it and all its cards from the table. **New card** makes one from scratch. A new card goes where a new game would put it (the pool, or one in each player's pool or deck), or straight into your own team. A game holds up to 60 characters.
+To add or remove characters, press **Cards** in the top bar's menu (☰). It lists every character in the game. Tap one to edit it, press **Copy** to start a new card from it, or **Delete** (tap twice) to remove it and all its cards from the table. **New card** makes one from scratch. A new card goes where a new game would put it (the pool, or one in each player's pool or deck), or straight into your own team. A game holds up to 60 characters.
 
 ## Card sets
 
-A room is deleted after 3 hours idle, and every new room starts with the sample cards. To keep the cards you wrote, save them as a card set: press **Cards**, then the **Card sets** tab.
+A room is deleted after 3 hours idle, and every new room starts with the sample cards. To keep the cards you wrote, save them as a card set: press **Cards** in the menu, then the **Card sets** tab.
 
 - **Save set** keeps the current characters in this browser under a name. Saving under a name that is already there asks before replacing it.
 - **Saved in this browser** lists your saved sets, plus the built-in **Sample cards**. **Load** replaces every character and starts a new game with the same settings, for both players, so it asks first. **Delete** takes two taps.
@@ -30,7 +32,7 @@ npm test           # game model tests
 ## Playing together
 
 1. On the start page, enter your name and press **Create game room**.
-2. Press **Copy invite link** and send it to the other player, or tell them the room code.
+2. Press **Invite player 2** (it copies the invite link) and send it to the other player, or tell them the room code.
 3. Each browser gets its own seat and keeps it after a refresh. A third browser is told the room is full.
 4. A room is deleted once nobody has been connected for 3 hours. Its code then opens a new game with both seats free.
 
