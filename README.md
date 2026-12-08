@@ -12,13 +12,28 @@ To add or remove characters, press **Cards** in the top bar's menu (☰). It lis
 
 ## Table rules
 
-**Table rules** in the menu (☰) has a switch for each rule the table keeps. All are on in a new room, a switch changes it for both players straight away, and the game log says who changed what. A new game or card set keeps them as they are.
+**Table rules** in the menu (☰) has a switch for each rule. There are four: three limits the table keeps, which are on in a new room, and one thing the table can do for you, which is off until you turn it on. A switch changes the rule for both players straight away, and the game log says who changed what. A new game or card set keeps them as they are.
 
-- **Turn order**: in a "Take turns" draft, players pick one at a time. Off: either player takes from the pool whenever they like.
-- **Board limit**: caps how many characters each player has on the board. Off: only the free slots limit it. The draft still ends at that many characters; go back to the draft to take more.
-- **Own side only**: players move cards and change energy only on their own side. Off: anyone can move any card they can see (never one face down to them, such as the other team or a deck), to either side.
+- **Turn order** (on): in a "Take turns" draft, players pick one at a time. Off: either player takes from the pool whenever they like.
+- **Board limit** (on): caps how many characters each player has on the board. Off: only the free slots limit it. The draft still ends at that many characters; go back to the draft to take more.
+- **Own side only** (on): players move cards and change energy only on their own side. Off: anyone can move any card they can see (never one face down to them, such as the other team or a deck), to either side.
+- **Defeat at 0 HP** (off): a character on the board that drops to 0 HP moves to its owner's Defeated pile by itself. Off: it stays where it is until a player moves it.
 
 The screen says so quietly where a rule that is off matters.
+
+The turn marker can also do one thing by itself: with **Energy each turn** above 0 (see **Settings**), every character on the board of the player whose turn starts gains that much energy.
+
+## Settings
+
+**Settings** in the menu (☰) changes the table's numbers in the middle of a game, one tap each, for both players at once. The game log says who changed what, and Undo takes it back.
+
+- **Slots per row**: more adds empty slots. Fewer packs the cards in each row into the slots left; a card that no longer fits goes back to its owner's team. The sheet says how many cards that would move before you tap.
+- **Characters on the board** (the board limit): a lower limit takes nobody off the board. A player over it just can't add anyone until they are under it. With no team size set, the draft ends at this many too.
+- **Team size**: how many characters each player drafts, or **Board limit** to follow the board limit. It applies to the draft straight away: a smaller team ends that player's draft, but nobody loses a character and nobody is moved to the battle.
+- **Starting energy**: the energy a card starts with. Cards already drafted keep their energy; cards still in the pool or a deck take the new value (unless someone changed their energy), and so does every card in the next game.
+- **Energy each turn**: what the turn marker gives when it passes (0 is off). It starts from the next turn, and does nothing until the turn marker is on (**Trackers & turns**).
+
+A choice that would move a card or stop one joining the board has a small dot, and the note under it says what happens. **New game** has slots per row and the board limit too; the others carry over to the next game.
 
 ## Trackers and turns
 

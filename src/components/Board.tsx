@@ -40,6 +40,7 @@ import { MarkersSheet } from './MarkersSheet.tsx'
 import { RandomBanner, RandomControl } from './RandomTools.tsx'
 import { RulesSheet } from './RulesSheet.tsx'
 import { ScenariosSheet } from './ScenariosSheet.tsx'
+import { SettingsSheet } from './SettingsSheet.tsx'
 import { TableStrip } from './TableStrip.tsx'
 import { TrackersSheet } from './TrackersSheet.tsx'
 import { TableMenu, type MenuItem } from './TableMenu.tsx'
@@ -78,6 +79,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [trackersOpen, setTrackersOpen] = useState(false)
   const [markersOpen, setMarkersOpen] = useState(false)
   const [scenariosOpen, setScenariosOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   // Tracker taps the strip hasn't sent or seen confirmed yet: Undo sends them first, then takes them back.
   const [tapsPending, setTapsPending] = useState(false)
   const flushTaps = useRef<(() => void) | null>(null)
@@ -150,6 +152,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   }, [])
   const closeScenarios = useCallback(() => {
     setScenariosOpen(false)
+    menuOpener.current?.focus()
+  }, [])
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false)
     menuOpener.current?.focus()
   }, [])
   const closeAi = useCallback(() => {
@@ -233,6 +239,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                 items={[
                   { label: 'Cards', onSelect: openFromMenu(setCardsOpen) },
                   { label: 'Table rules', onSelect: openFromMenu(setRulesOpen) },
+                  { label: 'Settings', onSelect: openFromMenu(setSettingsOpen) },
                   { label: 'Trackers & turns', onSelect: openFromMenu(setTrackersOpen) },
                   { label: 'Markers', onSelect: openFromMenu(setMarkersOpen) },
                   { label: 'Scenarios', onSelect: openFromMenu(setScenariosOpen) },
@@ -286,6 +293,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         {cardsOpen && !editor && <CharacterList state={state} dispatch={dispatch} onOpenEditor={setEditor} onClose={closeCards} />}
         {editor && <CharacterEditor editor={editor} state={state} dispatch={dispatch} onClose={() => setEditor(null)} />}
         {rulesOpen && <RulesSheet state={state} dispatch={dispatch} onClose={closeRules} />}
+        {settingsOpen && <SettingsSheet state={state} dispatch={dispatch} onClose={closeSettings} />}
         {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
         {markersOpen && <MarkersSheet state={state} dispatch={dispatch} onClose={closeMarkers} />}
         {scenariosOpen && <ScenariosSheet scenarios={fullGame.scenarios} state={state} seat={seat} onClose={closeScenarios} />}

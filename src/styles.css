@@ -2643,3 +2643,78 @@ button {
 }
 
 /* --- end scenarios --- */
+
+/* --- settings --- */
+
+/* One setting: its name and current value on one line, then the description, the choices and what a change does. */
+.settings-row + .settings-row {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-value {
+  flex: none;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.settings-description {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* Up to 20 choices: they wrap onto more lines rather than shrink below a finger's width. */
+.settings-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(40px, 1fr));
+}
+
+.settings-choices button {
+  position: relative;
+  min-height: 40px;
+  padding: 0 4px;
+  font-size: 15px;
+}
+
+.settings-choices .settings-choice-wide {
+  grid-column: span 2;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+/* A choice that moves cards, or stops new ones joining the board: the dot matches the one in its note. */
+.settings-choices button.has-effect::after,
+.settings-mark {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.settings-choices button.has-effect::after {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+}
+
+.settings-mark {
+  vertical-align: middle;
+}
+
+.settings-note {
+  margin-top: 8px;
+}
+
+/* --- end settings --- */
