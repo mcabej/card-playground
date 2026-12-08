@@ -26,6 +26,7 @@ import {
   type Screen,
   type ScreenSync,
   type Seat,
+  type ZoneId,
 } from '../../shared/game.ts'
 import { parseDropId } from '../game/dropIds.ts'
 import { navigate } from '../game/router.ts'
@@ -97,7 +98,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const { canUndo } = fullGame
   const opponent = otherSeat(seat)
   const [selected, setSelected] = useState<string | null>(null)
-  const [dragging, setDragging] = useState<string | null>(null)
+  const [dragging, setDragging] = useState<{ cardId: string; from: ZoneId } | null>(null)
   const [newGameOpen, setNewGameOpen] = useState(false)
   const [cardsOpen, setCardsOpen] = useState(false)
   const [rulesOpen, setRulesOpen] = useState(false)
@@ -141,15 +142,18 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
     useSensor(TouchSensor, { activationConstraint: { delay: 120, tolerance: 8 } }),
   )
 
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
+  const finishDrag = () => {
     setDragging(null)
     lastDragEnd.current = Date.now()
+  }
+  const onDragEnd = ({ active, over }: DragEndEvent) => {
+    finishDrag()
     // The card can turn face down or go away mid-drag (an undo by either player), or a rule can change
     // so it may no longer be moved (the other player turns one back on): drop nothing then.
     const card = state.cards[String(active.id)]
-    if (!over || !card || card.hidden || !canMoveCard(state, card.id, seat)) return
+    if (!over || !dragging || !card || card.hidden || dragging.cardId !== card.id || findZone(state, card.id) !== dragging.from || !canMoveCard(state, card.id, seat)) return
     const { zone, slot } = parseDropId(String(over.id))
-    dispatch({ type: 'move', cardId: String(active.id), to: zone, slot })
+    dispatch({ type: 'move', cardId: card.id, from: dragging.from, to: zone, slot })
   }
 
   const select = useCallback((cardId: string) => {
@@ -205,11 +209,13 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   if (selected && (!state.cards[selected] || state.cards[selected].hidden)) setSelected(null)
 
   const screen = state.players[seat].screen
-  // A hidden card has no face to draw (an undo can hide the card in hand), so it shows as nothing.
-  // Nor does one this player may no longer move.
-  const draggedCard =
-    dragging && !state.cards[dragging]?.hidden && canMoveCard(state, dragging, seat) ? state.cards[dragging] : null
-  const dragFrom = dragging ? findZone(state, dragging) : null
+  const cardInHand = dragging ? state.cards[dragging.cardId] : null
+  const draggedCard = dragging && cardInHand && !cardInHand.hidden &&
+    findZone(state, dragging.cardId) === dragging.from && canMoveCard(state, dragging.cardId, seat) ? cardInHand : null
+  // Remove the overlay and refuse the drop if the room moves the card while it is in hand. Clearing
+  // the drag also prevents it coming back if the room later undoes that change before the release.
+  if (dragging && !draggedCard) setDragging(null)
+  const dragFrom = draggedCard ? dragging?.from ?? null : null
   const together = state.screenSync === 'together'
 
   return (
@@ -220,9 +226,14 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         sensors={sensors}
         // Drop onto whatever is under the finger, so a taken slot never redirects the card next door.
         collisionDetection={pointerWithin}
-        onDragStart={({ active }) => setDragging(String(active.id))}
+        onDragStart={({ active }) => {
+          const cardId = String(active.id)
+          const from = findZone(state, cardId)
+          if (from) setDragging({ cardId, from })
+        }}
+        cancelDrop={() => !draggedCard}
         onDragEnd={onDragEnd}
-        onDragCancel={() => setDragging(null)}
+        onDragCancel={finishDrag}
       >
         <div className={`board is-${screen}${aiOpen ? ' has-ai' : ''}`}>
           <header className="topbar">
@@ -341,7 +352,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
             }}
           />
         )}
-        {layoutOpen && <LayoutSheet state={state} dispatch={dispatch} onClose={closeLayout} />}
+        {layoutOpen && <LayoutSheet state={state} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeLayout} />}
         {newGameOpen && (
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}

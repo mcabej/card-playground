@@ -136,6 +136,26 @@ describe('parseClientMessage', () => {
     }
   })
 
+  it('accepts partial pile controls, layout confirmations and the source of a dragged card', () => {
+    const parseAction = (action: object) => parse({ type: 'action', action })
+    const counts = { gameNumber: 3, p1: 1, p2: 0 }
+    const rows = { type: 'setSetting', setting: 'rowCount', value: 2, seen: { ...counts, rowCount: 3 } }
+    const pile = { type: 'setPile', pile: 'pile1', secret: false, seen: { ...counts, on: true, secret: true } }
+    const drop = { type: 'move', cardId: 'c1', from: 'p1.pile1', to: 'p1.vanguard', slot: 2 }
+    for (const action of [rows, pile, drop, { type: 'setPile', pile: 'pile1', secret: true }]) {
+      expect(parseAction(action)).toEqual({ type: 'action', action })
+    }
+    for (const action of [
+      { ...drop, from: 'p9.pile1' },
+      { ...rows, setting: 'boardLimit' },
+      { ...rows, seen: { ...rows.seen, rowCount: null } },
+      { ...rows, seen: { ...rows.seen, gameNumber: 0 } },
+      { ...pile, seen: { ...pile.seen, p2: -1 } },
+      { ...pile, seen: { ...pile.seen, secret: 'true' } },
+      { ...pile, pile: 'sharedPile1' },
+    ]) expect(parseAction(action)).toBeNull()
+  })
+
   it('accepts the automations as a rule and a setting, strictly', () => {
     const action = (value: object) => parse({ type: 'action', action: value })
     expect(action({ type: 'setRule', rule: 'defeatAtZero', on: true })).toEqual({ type: 'action', action: { type: 'setRule', rule: 'defeatAtZero', on: true } })

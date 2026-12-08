@@ -617,8 +617,8 @@ export interface GameState {
 }
 
 export type Action =
-  /** `slot` picks a slot in a row; without it the card takes the row's first free slot. */
-  | { type: 'move'; cardId: string; to: ZoneId; slot?: number }
+  /** `slot` picks a row slot. `from` is the zone a dragged card must still be in. */
+  | { type: 'move'; cardId: string; to: ZoneId; slot?: number; from?: ZoneId }
   | { type: 'adjustHp'; cardId: string; delta: number }
   | { type: 'adjustEnergy'; cardId: string; delta: number }
   | { type: 'randomPick'; seat: Seat }
@@ -641,11 +641,11 @@ export type Action =
   | { type: 'renameZone'; kind: ZoneKind; name: string }
   /**
    * Switch an extra pile on or off, and change whether it is secret (a player's own pile only) or its
-   * name. Left out, `secret` and `name` stay as they are.
+   * name. Omitted fields keep their current values. `seen` guards a player’s decision to empty a pile.
    */
-  | { type: 'setPile'; pile: PileKind; on: boolean; secret?: boolean; name?: string }
-  /** Change one setting mid-game, keeping the table. `value` null is only for a team size: the same as the board limit. */
-  | { type: 'setSetting'; setting: GameSetting; value: number | null }
+  | { type: 'setPile'; pile: PileKind; on?: boolean; secret?: boolean; name?: string; seen?: SeenPileChange }
+  /** Change a setting mid-game. `seen` guards a player’s decision to remove rows. */
+  | { type: 'setSetting'; setting: GameSetting; value: number | null; seen?: SeenRowChange }
   | { type: 'setName'; seat: Seat; name: string }
   /** Rewrite a character. Every card of that character changes, for both players. */
   | { type: 'editCharacter'; defId: string; def: CharacterEdit }
@@ -709,6 +709,21 @@ export type Action =
   | { type: 'removeLastResult'; seen?: SeenResults }
   /** Delete every result. With `seen`, refused unless they are still the ones the player confirmed. */
   | { type: 'clearResults'; seen?: SeenResults }
+
+/** The card counts shown to each player. A secret pile needs only counts, never its contents. */
+export interface LayoutCardCounts {
+  p1: number
+  p2: number
+}
+
+export interface SeenRowChange extends LayoutCardCounts {
+  gameNumber: number
+  rowCount: number
+}
+
+export interface SeenPileChange extends LayoutCardCounts, PileSetup {
+  gameNumber: number
+}
 
 export interface ActionContext {
   /** Who did it. */
@@ -1026,7 +1041,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const card = ownValue(state.cards, action.cardId)
       const from = findZone(state, action.cardId)
       const to = action.to
-      if (!card || !from || !(to in state.zones)) return false
+      if (!card || !from || !(to in state.zones) || (action.from !== undefined && action.from !== from)) return false
       // Your own side and the pool, or (own-side rule off) any card you can see, to either side.
       if (!canTakeFrom(state, from, ctx.seat) || !canUseZone(state, to, ctx.seat)) return false
       // Taking a card out of the pool or your choices is a draft pick, and only allowed on your pick,
@@ -1441,8 +1456,9 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     }
 
     case 'setSetting': {
-      const { setting, value } = action
+      const { setting, value, seen } = action
       if (!GAME_SETTINGS.includes(setting) || !isSettingValue(setting, value) || state[setting] === value) return false
+      if (seen && (setting !== 'rowCount' || value === null || !sawRowChange(state, value, seen))) return false
       if (setting === 'teamSize') {
         // Only where the draft ends moves. Nobody loses a character when it goes down, and a player
         // already in the battle can go back to the draft for more when it goes up.
@@ -1614,34 +1630,37 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     }
 
     case 'setPile': {
-      const { pile, on } = action
-      if (!PILE_KINDS.includes(pile) || typeof on !== 'boolean') return false
-      const shared = !(SEAT_PILE_KINDS as readonly PileKind[]).includes(pile)
+      const { pile, seen } = action
+      if (!PILE_KINDS.includes(pile)) return false
+      const shared = pile === 'sharedPile1' || pile === 'sharedPile2'
       const before = state.piles[pile]
-      const secret = action.secret ?? before.secret
+      const on = action.on === undefined ? before.on : action.on
+      const secret = action.secret === undefined ? before.secret : action.secret
       // Only a player's own pile can be secret: a shared one would hide cards from both players.
-      if (typeof secret !== 'boolean' || (shared && secret)) return false
+      if (typeof on !== 'boolean' || typeof secret !== 'boolean' || (shared && secret)) return false
+      const after = { on, secret }
+      if (seen && (shared || !sawPileChange(state, pile, after, seen))) return false
       const oldName = state.zoneNames[pile]
       const name = action.name === undefined ? oldName : cleanZoneName(action.name)
       if (!name || zoneNameTaken(state, name, pile)) return false
       if (on === before.on && secret === before.secret && name === oldName) return false
       // A shared pile has no owner to give its cards back to, so it is taken away only once it is empty.
-      if (shared && before.on && !on && state.zones[pile as SharedPileKind].length > 0) return false
+      if (shared && before.on && !on && state.zones[pile].length > 0) return false
       // Cards leave a pile that is taken away, and a secret pile made open, which would otherwise turn
       // them face up. They go to their owner's team, still secret, as cards in a row taken away do.
-      const emptying = !shared && before.on && (!on || (before.secret && !secret))
       const moved: string[] = []
-      for (const seat of emptying ? SEATS : []) {
-        const zone = zoneId(seat, pile as SeatPileKind)
-        const ids = state.zones[zone].splice(0)
-        if (ids.length === 0) continue
-        state.zones[zoneId(seat, 'team')].push(...ids)
-        const team = zoneLabel(state, zoneId(seat, 'team'))
-        // Only a pile both players could see has its cards named, so nothing secret is named to anyone.
-        const what = before.secret ? (ids.length === 1 ? '1 character' : `${ids.length} characters`) : nameList(ids.map((id) => cardName(state, id)))
-        moved.push(`${what} to ${team}`)
+      if (!shared && pileEmpties(before, after)) {
+        for (const seat of SEATS) {
+          const ids = state.zones[zoneId(seat, pile)].splice(0)
+          if (ids.length === 0) continue
+          state.zones[zoneId(seat, 'team')].push(...ids)
+          const team = zoneLabel(state, zoneId(seat, 'team'))
+          // Only a pile both players could see has its cards named, so nothing secret is named to anyone.
+          const what = before.secret ? (ids.length === 1 ? '1 character' : `${ids.length} characters`) : nameList(ids.map((id) => cardName(state, id)))
+          moved.push(`${what} to ${team}`)
+        }
       }
-      state.piles[pile] = { on, secret }
+      state.piles[pile] = after
       state.zoneNames[pile] = name
       const parts: string[] = []
       if (name !== oldName) parts.push(`renamed ${oldName} to ${name}`)
@@ -2330,16 +2349,46 @@ export function firstFreeSlot(state: GameState, zone: ZoneId): number | null {
   return null
 }
 
-/**
- * Uses the first `count` rows of each board. More rows just adds empty ones. Cards in a row taken away
- * go to their owner's team, front row first and in slot order, where they can play them again.
- * Returns the cards that went to a team.
- */
+export function rowsRemoved(state: GameState, count: number): readonly RowKind[] {
+  return ROW_KINDS.slice(count, state.rowCount)
+}
+
+function layoutCardCounts(state: GameState, kinds: readonly SeatZoneKind[]): LayoutCardCounts {
+  const count = (seat: Seat) => kinds.reduce((total, kind) => total + state.zones[zoneId(seat, kind)].length, 0)
+  return { p1: count('p1'), p2: count('p2') }
+}
+
+export function seenRowChange(state: GameState, count: number): SeenRowChange {
+  return { gameNumber: state.gameNumber, rowCount: state.rowCount, ...layoutCardCounts(state, rowsRemoved(state, count)) }
+}
+
+export function sawRowChange(state: GameState, count: number, seen: SeenRowChange): boolean {
+  const current = seenRowChange(state, count)
+  return current.gameNumber === seen.gameNumber && current.rowCount === seen.rowCount && current.p1 === seen.p1 && current.p2 === seen.p2
+}
+
+function pileEmpties(before: PileSetup, after: PileSetup): boolean {
+  return before.on && (!after.on || (before.secret && !after.secret))
+}
+
+export function seenPileChange(state: GameState, pile: SeatPileKind, change: Partial<PileSetup>): SeenPileChange {
+  const before = state.piles[pile]
+  const kinds = pileEmpties(before, { ...before, ...change }) ? [pile] : []
+  return { gameNumber: state.gameNumber, ...before, ...layoutCardCounts(state, kinds) }
+}
+
+export function sawPileChange(state: GameState, pile: SeatPileKind, change: Partial<PileSetup>, seen: SeenPileChange): boolean {
+  const current = seenPileChange(state, pile, change)
+  return current.gameNumber === seen.gameNumber && current.on === seen.on && current.secret === seen.secret && current.p1 === seen.p1 && current.p2 === seen.p2
+}
+
+/** Adds empty rows or sends the removed rows' cards to their owner's team in row and slot order. */
 function setRowCount(state: GameState, count: number): string[] {
+  const removed = rowsRemoved(state, count)
   state.rowCount = count
   const benched: string[] = []
   for (const seat of SEATS) {
-    for (const kind of ROW_KINDS.slice(count)) {
+    for (const kind of removed) {
       const zone = zoneId(seat, kind)
       const ids = state.zones[zone].splice(0).sort((a, b) => state.cards[a].slot! - state.cards[b].slot!)
       for (const id of ids) delete state.cards[id].slot

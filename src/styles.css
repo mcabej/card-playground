@@ -3121,16 +3121,17 @@ button {
    let it be, as narrow as a row of slots needs, never wider than the field (nothing scrolls sideways),
    and no smaller than 78px tall (56px wide) unless the width forces it: then the field scrolls down
    instead. Up: a row's padding, border and label (--row-chrome) and the gap after it. Across: the
-   field's and a row's padding and border (--row-side), and 8px between slots. Fixed: the field's
+   field's content width (after its scrollbar), less the row's padding, border and side label
+   (--row-side) and 8px between slots. Fixed: the field's
    padding (16px), the band between the sides (18px) and the team's padding and label (34px). The
    team's cards are 0.7 of a row's, but never under 78px tall either: --fit-h takes whichever of the
    two leaves the rows less. */
 .field {
   --row-chrome: 34px;
   --field-gap: 6px;
-  --row-side: 34px;
+  --row-side: 18px;
   --budget-h: 100cqh;
-  --budget-w: calc(100cqw - var(--side-w));
+  --budget-w: 100cqw;
   --fixed: calc(16px + 18px + 34px + 2 * var(--field-gap));
   --rows-h: calc(var(--budget-h) - var(--fixed) - var(--rows, 4) * (var(--row-chrome) + var(--field-gap)));
   --fit-h: min((var(--rows-h) - 78px) / var(--rows, 4), var(--rows-h) / (var(--rows, 4) + 0.7));
@@ -3141,6 +3142,7 @@ button {
   --card-sm-w: calc(var(--card-sm-h) * 0.72);
   gap: var(--field-gap);
   overflow-y: auto;
+  container-type: inline-size;
 }
 
 /* Three rows a side: each row's name goes up its left edge instead of above it, which leaves the
@@ -3148,7 +3150,7 @@ button {
 .field.is-tight {
   --row-chrome: 8px;
   --field-gap: 4px;
-  --row-side: 50px;
+  --row-side: 32px;
 }
 
 .field.is-tight .zone-row {
@@ -3165,6 +3167,7 @@ button {
   overflow: hidden;
   writing-mode: vertical-rl;
   transform: rotate(180deg);
+  line-height: 16px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -3207,18 +3210,18 @@ button {
 /* A big number on a card goes to a line of its own (the art gives up the height), and past the card's
    width is cut short rather than pushed out of it; the card's sheet has it whole. The stats' type and
    padding shrink a little with the card, so everyday numbers still fit side by side. */
-.card-stats {
+.battle .card-stats {
   flex-wrap: wrap;
   gap: 0 2px;
   padding-inline: 3px;
   font-size: min(11px, var(--card-w) * 0.18);
 }
 
-.card-sm .card-stats {
+.battle .card-sm .card-stats {
   font-size: min(10px, var(--card-sm-w) * 0.18);
 }
 
-.card-stats .stat {
+.battle .card-stats .stat {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -3340,7 +3343,6 @@ button {
      thirds of the screen; where it needs more for readable cards, the battle scrolls down. */
   .field {
     --budget-h: 66cqh;
-    --budget-w: 100cqw;
   }
 
   .battle {
@@ -3422,6 +3424,10 @@ button {
 
 .layout-confirm p {
   margin: 0 0 8px;
+}
+
+.layout-notice {
+  margin-top: 8px;
 }
 
 .layout-confirm-buttons {

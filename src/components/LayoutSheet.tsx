@@ -1,30 +1,42 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   cleanZoneName,
   LAYOUT_LIMITS,
   ROW_COUNT_CHOICES,
   ROW_KINDS,
+  rowsRemoved,
+  sawPileChange,
+  sawRowChange,
   SEAT_PILE_KINDS,
   SEATS,
+  seenPileChange,
+  seenRowChange,
   SHARED_PILE_KINDS,
   ZONE_KINDS,
-  zoneId,
   type Action,
   type GameState,
+  type LayoutCardCounts,
+  type PileKind,
   type SeatPileKind,
-  type SeatZoneKind,
+  type SeenPileChange,
+  type SeenRowChange,
   type SharedPileKind,
   type ZoneKind,
 } from '../../shared/game.ts'
+import type { GameApi } from '../game/useLocalGame.ts'
 
 interface Props {
   state: GameState
-  dispatch: (action: Action) => void
+  dispatch: GameApi['dispatch']
+  outcomeOf: GameApi['outcomeOf']
   onClose: () => void
 }
 
-/** A change that moves cards off the table's layout, waiting for the player to confirm it. */
-type Pending = { kind: 'rows'; value: number } | { kind: 'pile'; pile: SeatPileKind; on: boolean; secret: boolean }
+type PileChange = { on: boolean } | { secret: boolean }
+type Pending =
+  | { kind: 'rows'; value: number; seen: SeenRowChange }
+  | { kind: 'pile'; pile: SeatPileKind; change: PileChange; seen: SeenPileChange }
+type LayoutControl = 'rows' | PileKind
 
 /** What each zone is for, beside its name field. The extra piles are named in their own section. */
 const ZONE_HINTS: Partial<Record<ZoneKind, string>> = {
@@ -41,8 +53,22 @@ const ZONE_HINTS: Partial<Record<ZoneKind, string>> = {
 const NAMED_KINDS = ZONE_KINDS.filter((kind) => ZONE_HINTS[kind] !== undefined)
 
 /** The table's layout for both players: how many rows, what each zone is called, and the extra piles. */
-export function LayoutSheet({ state, dispatch, onClose }: Props) {
+export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
   const [pending, setPending] = useState<Pending | null>(null)
+  const [request, setRequest] = useState<{ id: number; where: LayoutControl } | null>(null)
+  const [notice, setNotice] = useState<{ where: LayoutControl; text: string } | null>(null)
+  if (pending && !stillApplies(state, pending)) {
+    setPending(null)
+    const where = pending.kind === 'rows' ? 'rows' : pending.pile
+    setNotice({ where, text: 'The table changed before you confirmed. Choose again to see what would move now.' })
+  }
+  if (request) {
+    const outcome = outcomeOf(request.id)
+    if (outcome !== 'waiting') {
+      setRequest(null)
+      if (outcome !== 'changed') setNotice({ where: request.where, text: 'Change not applied. Check the table and try again.' })
+    }
+  }
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
@@ -52,33 +78,39 @@ export function LayoutSheet({ state, dispatch, onClose }: Props) {
 
   const team = state.zoneNames.team
 
-  const setRows = (value: number) => {
-    if (value === state.rowCount) return setPending(null)
-    // Fewer rows with cards in the ones taken away: say where they go first.
-    if (cardsPerSeat(state, rowsTakenAway(state, value)).total > 0) return setPending({ kind: 'rows', value })
+  const send = (where: LayoutControl, action: Action) => {
     setPending(null)
-    dispatch({ type: 'setSetting', setting: 'rowCount', value })
+    const id = dispatch(action)
+    setRequest(id === null ? null : { id, where })
+    setNotice(id === null ? { where, text: 'Change not sent. Reconnect and try again.' } : null)
+  }
+  const setRows = (value: number) => {
+    setNotice(null)
+    if (value === state.rowCount) return setPending(null)
+    const seen = seenRowChange(state, value)
+    if (seen.p1 + seen.p2 > 0) return setPending({ kind: 'rows', value, seen })
+    send('rows', { type: 'setSetting', setting: 'rowCount', value, seen })
   }
 
-  const setSeatPile = (pile: SeatPileKind, on: boolean, secret: boolean) => {
-    const before = state.piles[pile]
-    // The game empties a pile that is taken away, or a secret one made open, into its owner's team.
-    const emptying = before.on && (!on || (before.secret && !secret))
-    if (emptying && cardsPerSeat(state, [pile]).total > 0) return setPending({ kind: 'pile', pile, on, secret })
-    setPending(null)
-    dispatch({ type: 'setPile', pile, on, secret })
+  const setSeatPile = (pile: SeatPileKind, change: PileChange) => {
+    setNotice(null)
+    // Switching on or making secret cannot move cards. Both controls preserve the other setting.
+    if ('on' in change ? change.on : change.secret) return send(pile, { type: 'setPile', pile, ...change })
+    const seen = seenPileChange(state, pile, change)
+    if (seen.p1 + seen.p2 > 0) return setPending({ kind: 'pile', pile, change, seen })
+    send(pile, { type: 'setPile', pile, ...change, seen })
   }
 
   const confirm = () => {
-    if (!pending) return
-    if (pending.kind === 'rows') dispatch({ type: 'setSetting', setting: 'rowCount', value: pending.value })
-    else dispatch({ type: 'setPile', pile: pending.pile, on: pending.on, secret: pending.secret })
-    setPending(null)
+    if (!pending || !stillApplies(state, pending)) return
+    if (pending.kind === 'rows') send('rows', { type: 'setSetting', setting: 'rowCount', value: pending.value, seen: pending.seen })
+    else send(pending.pile, { type: 'setPile', pile: pending.pile, ...pending.change, seen: pending.seen })
   }
 
   const rowNames = ROW_KINDS.slice(0, state.rowCount).map((kind) => state.zoneNames[kind])
   const pendingRows = pending?.kind === 'rows' ? pending.value : null
   const shownRows = pendingRows ?? state.rowCount
+  const noticeFor = (where: LayoutControl) => notice?.where === where ? <p className="sheet-note layout-notice" role="status">{notice.text}</p> : null
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
@@ -116,9 +148,10 @@ export function LayoutSheet({ state, dispatch, onClose }: Props) {
               rows and slots there are. Table rules can switch it off.
             </p>
           )}
+          {noticeFor('rows')}
           {pending?.kind === 'rows' && (
             <Confirm
-              text={rowsWarning(state, pending.value, team)}
+              text={rowsWarning(state, pending.value, team, pending.seen)}
               action={pending.value === 1 ? 'Use 1 row' : `Use ${pending.value} rows`}
               onConfirm={confirm}
               onCancel={() => setPending(null)}
@@ -134,7 +167,7 @@ export function LayoutSheet({ state, dispatch, onClose }: Props) {
               return (
                 <li key={pile} className="layout-pile">
                   <NameField state={state} kind={pile} label={`Pile ${SEAT_PILE_KINDS.indexOf(pile) + 1}`} dispatch={dispatch} />
-                  <OnOff name={name} on={on} onChange={(next) => setSeatPile(pile, next, secret)} />
+                  <OnOff name={name} on={on} onChange={(next) => setSeatPile(pile, { on: next })} />
                   <div className="segmented segmented-wide" role="group" aria-label={`Who sees ${name}`}>
                     {[false, true].map((option) => (
                       <button
@@ -142,7 +175,7 @@ export function LayoutSheet({ state, dispatch, onClose }: Props) {
                         type="button"
                         className={option === secret ? 'is-active' : ''}
                         aria-pressed={option === secret}
-                        onClick={() => setSeatPile(pile, on, option)}
+                        onClick={() => option !== secret && setSeatPile(pile, { secret: option })}
                       >
                         {option ? 'Secret' : 'Open'}
                       </button>
@@ -153,10 +186,11 @@ export function LayoutSheet({ state, dispatch, onClose }: Props) {
                       ? 'Secret: only its owner sees the cards. The other player sees how many there are.'
                       : 'Open: both players see the cards.'}
                   </p>
+                  {noticeFor(pile)}
                   {pending?.kind === 'pile' && pending.pile === pile && (
                     <Confirm
-                      text={pileWarning(state, pile, pending.on, team)}
-                      action={pending.on ? `Make ${name} open` : `Take away ${name}`}
+                      text={pileWarning(state, pile, 'secret' in pending.change, team, pending.seen)}
+                      action={'secret' in pending.change ? `Make ${name} open` : `Take away ${name}`}
                       onConfirm={confirm}
                       onCancel={() => setPending(null)}
                     />
@@ -173,7 +207,7 @@ export function LayoutSheet({ state, dispatch, onClose }: Props) {
           </p>
           <ul className="layout-piles">
             {SHARED_PILE_KINDS.map((pile) => (
-              <SharedPile key={pile} state={state} pile={pile} dispatch={dispatch} />
+              <SharedPile key={pile} state={state} pile={pile} dispatch={dispatch} onToggle={(on) => send(pile, { type: 'setPile', pile, on })} notice={noticeFor(pile)} />
             ))}
           </ul>
 
@@ -198,7 +232,13 @@ export function LayoutSheet({ state, dispatch, onClose }: Props) {
   )
 }
 
-function SharedPile({ state, pile, dispatch }: { state: GameState; pile: SharedPileKind; dispatch: (action: Action) => void }) {
+function SharedPile({ state, pile, dispatch, onToggle, notice }: {
+  state: GameState
+  pile: SharedPileKind
+  dispatch: (action: Action) => void
+  onToggle: (on: boolean) => void
+  notice: ReactNode
+}) {
   const { on } = state.piles[pile]
   const name = state.zoneNames[pile]
   const count = state.zones[pile].length
@@ -207,7 +247,8 @@ function SharedPile({ state, pile, dispatch }: { state: GameState; pile: SharedP
   return (
     <li className="layout-pile">
       <NameField state={state} kind={pile} label={`Shared pile ${SHARED_PILE_KINDS.indexOf(pile) + 1}`} dispatch={dispatch} />
-      <OnOff name={name} on={on} offDisabled={stuck} onChange={(next) => dispatch({ type: 'setPile', pile, on: next })} />
+      <OnOff name={name} on={on} offDisabled={stuck} onChange={onToggle} />
+      {notice}
       {stuck && (
         <p className="sheet-hint layout-hint">
           To take it away, first move its {count === 1 ? 'card' : `${count} cards`} out: a shared pile has no owner to give them
@@ -312,41 +353,31 @@ function nameProblem(state: GameState, kind: ZoneKind, text: string): string | n
   return null
 }
 
-/** The rows of each side a smaller row count takes away. */
-function rowsTakenAway(state: GameState, count: number): SeatZoneKind[] {
-  return ROW_KINDS.slice(count, state.rowCount)
-}
-
-/** How many cards each player has in these kinds of zone, and in all. */
-function cardsPerSeat(state: GameState, kinds: readonly SeatZoneKind[]) {
-  const bySeat = SEATS.map((seat) => ({
-    seat,
-    count: kinds.reduce((sum, kind) => sum + state.zones[zoneId(seat, kind)].length, 0),
-  }))
-  return { bySeat, total: bySeat.reduce((sum, { count }) => sum + count, 0) }
+function stillApplies(state: GameState, pending: Pending) {
+  return pending.kind === 'rows'
+    ? sawRowChange(state, pending.value, pending.seen)
+    : sawPileChange(state, pending.pile, pending.change, pending.seen)
 }
 
 /** "Josh: 2, Sam: 1": whose cards move, by name. */
-function whose(state: GameState, kinds: readonly SeatZoneKind[]): string {
-  return cardsPerSeat(state, kinds)
-    .bySeat.filter(({ count }) => count > 0)
-    .map(({ seat, count }) => `${state.players[seat].name}: ${count}`)
+function whose(state: GameState, counts: LayoutCardCounts): string {
+  return SEATS.filter((seat) => counts[seat] > 0)
+    .map((seat) => `${state.players[seat].name}: ${counts[seat]}`)
     .join(', ')
 }
 
-function rowsWarning(state: GameState, count: number, team: string): string {
-  const kinds = rowsTakenAway(state, count)
-  const names = kinds.map((kind) => state.zoneNames[kind]).join(' and ')
-  const total = cardsPerSeat(state, kinds).total
+function rowsWarning(state: GameState, count: number, team: string, seen: SeenRowChange): string {
+  const names = rowsRemoved(state, count).map((kind) => state.zoneNames[kind]).join(' and ')
+  const total = seen.p1 + seen.p2
   const cards = total === 1 ? '1 character' : `${total} characters`
-  return `This takes away ${names} on both sides. ${cards} there (${whose(state, kinds)}) ${total === 1 ? 'goes' : 'go'} to their owner's ${team}, ready to play again.`
+  return `This takes away ${names} on both sides. ${cards} there (${whose(state, seen)}) ${total === 1 ? 'goes' : 'go'} to their owner's ${team}, ready to play again.`
 }
 
-function pileWarning(state: GameState, pile: SeatPileKind, stayingOn: boolean, team: string): string {
+function pileWarning(state: GameState, pile: SeatPileKind, stayingOn: boolean, team: string, seen: SeenPileChange): string {
   const name = state.zoneNames[pile]
-  const total = cardsPerSeat(state, [pile]).total
+  const total = seen.p1 + seen.p2
   const cards = total === 1 ? '1 card' : `${total} cards`
-  const who = whose(state, [pile])
+  const who = whose(state, seen)
   if (stayingOn) {
     return `Making ${name} open first moves its ${cards} (${who}) to their owner's ${team}, still face down to the other player, so none turns face up.`
   }

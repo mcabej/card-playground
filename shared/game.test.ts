@@ -55,6 +55,8 @@ import {
   LAYOUT_LIMITS,
   ROW_COUNT_CHOICES,
   seatLayout,
+  seenPileChange,
+  seenRowChange,
   sharedPiles,
   zoneInUse,
   zoneLabel,
@@ -3324,6 +3326,21 @@ describe('layout', () => {
   })
 
   describe('rows', () => {
+    it('rejects a row removal if its per-seat counts or game changed, including after an empty preview', () => {
+      const empty = setRows(named(), 3)
+      const [a, b] = empty.zones.pool
+      const filled = applyAction(empty, { type: 'move', cardId: a, to: 'p1.support' }, ctx())
+      const remove = (state: GameState) => ({ type: 'setSetting', setting: 'rowCount', value: 2, seen: seenRowChange(state, 2) }) satisfies Action
+      expect(applyAction(filled, remove(empty), asP2)).toBe(filled)
+      expect(applyAction(filled, remove(filled), asP2).zones['p1.team']).toEqual([a])
+      const shifted = run(filled, asP2, { type: 'move', cardId: b, to: 'p2.support' })
+      const sameTotal = applyAction(shifted, { type: 'move', cardId: a, to: 'p1.team' }, ctx())
+      expect(seenRowChange(sameTotal, 2)).toMatchObject({ p1: 0, p2: 1 })
+      expect(applyAction(sameTotal, remove(filled), asP2)).toBe(sameTotal)
+      const newGame = applyAction(empty, { type: 'newGame', mode: 'sharedPool' }, ctx())
+      expect(applyAction(newGame, remove(empty), asP2)).toBe(newGame)
+    })
+
     it('uses a third row like the others: slots, the limit, swaps and the random pick', () => {
       let state = setRows(named(), 3)
       expect(state.log.at(-1)?.text).toBe('set the board to 3 rows')
@@ -3400,6 +3417,34 @@ describe('layout', () => {
   })
 
   describe('extra piles', () => {
+    it('sets one pile field at a time and refuses to empty a pile whose setup or counts changed', () => {
+      const empty = pileOn(named(), true)
+      const [a, b] = empty.zones.pool
+      const filled = applyAction(empty, { type: 'move', cardId: a, to: 'p1.pile1' }, ctx())
+      const open = (state: GameState) => ({ type: 'setPile', pile: 'pile1', secret: false, seen: seenPileChange(state, 'pile1', { secret: false }) }) satisfies Action
+      expect(applyAction(filled, open(empty), asP2)).toBe(filled)
+      const shifted = applyAction(filled, { type: 'move', cardId: b, to: 'p2.pile1' }, asP2)
+      const sameTotal = applyAction(shifted, { type: 'move', cardId: a, to: 'p1.team' }, ctx())
+      expect(applyAction(sameTotal, open(filled), asP2)).toBe(sameTotal)
+      const opened = applyAction(filled, open(viewFor(filled, 'p2')), asP2)
+      expect(opened.piles.pile1).toEqual({ on: true, secret: false })
+      expect(opened.zones['p1.team']).toEqual([a])
+      // Switching it off does not undo someone else's privacy change.
+      expect(applyAction(opened, { type: 'setPile', pile: 'pile1', on: false }, ctx()).piles.pile1).toEqual({ on: false, secret: false })
+      expect(applyAction(opened, { type: 'setPile', pile: 'pile1', on: false, seen: seenPileChange(filled, 'pile1', { on: false }) }, ctx())).toBe(opened)
+    })
+
+    it('cannot drop a card from a pile once removal sent that card back to the team', () => {
+      const state = pileOn(named(), false)
+      const cardId = firstPoolCard(state)
+      const filled = applyAction(state, { type: 'move', cardId, from: 'pool', to: 'p1.pile1' }, ctx())
+      const drop = { type: 'move', cardId, from: 'p1.pile1', to: 'p1.vanguard' } satisfies Action
+      expect(applyAction(filled, drop, ctx()).zones['p1.vanguard']).toEqual([cardId])
+      const off = applyAction(filled, { type: 'setPile', pile: 'pile1', on: false }, asP2)
+      expect(off.zones['p1.team']).toEqual([cardId])
+      expect(applyAction(off, drop, ctx())).toBe(off)
+    })
+
     it('switches a pile on for each player, with a name and visibility, and lists it for the UI', () => {
       const state = pileOn(named(), true, ' Hand ')
       expect(state.piles.pile1).toEqual({ on: true, secret: true })

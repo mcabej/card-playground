@@ -37,7 +37,7 @@ import {
   type SeenResults,
   type ZoneId,
 } from './game.ts'
-import { parseScenario } from './scenario.ts'
+import { MAX_SCENARIO_CARDS, parseScenario } from './scenario.ts'
 import { isSavedScenarioId, MAX_SENT_SCENARIO_NAME, type SavedScenarioInfo } from './savedScenarios.ts'
 
 export type ClientMessage =
@@ -349,7 +349,14 @@ function parseAction(value: unknown): Action | null {
     case 'move':
       if (!isShortString(value.cardId, 32) || !isZone(value.to)) return null
       if (value.slot !== undefined && !isInt(value.slot, 0, 20)) return null
-      return { type: 'move', cardId: value.cardId, to: value.to, ...(value.slot !== undefined ? { slot: value.slot as number } : {}) }
+      if (value.from !== undefined && !isZone(value.from)) return null
+      return {
+        type: 'move',
+        cardId: value.cardId,
+        to: value.to,
+        ...(value.slot !== undefined ? { slot: value.slot } : {}),
+        ...(value.from !== undefined ? { from: value.from } : {}),
+      }
     case 'adjustHp':
     case 'adjustEnergy':
       return isShortString(value.cardId, 32) && isInt(value.delta, -99, 99)
@@ -382,7 +389,13 @@ function parseAction(value: unknown): Action | null {
     }
     case 'setSetting': {
       const setting = GAME_SETTINGS.find((s) => s === value.setting)
-      return setting && isSettingValue(setting, value.value) ? { type: 'setSetting', setting, value: value.value } : null
+      if (!setting || !isSettingValue(setting, value.value)) return null
+      if (value.seen === undefined) return { type: 'setSetting', setting, value: value.value }
+      if (setting !== 'rowCount' || !isObject(value.seen)) return null
+      const { rowCount } = value.seen
+      const counts = parseSeenLayoutCounts(value.seen)
+      if (!counts || rowCount === null || !isSettingValue('rowCount', rowCount)) return null
+      return { type: 'setSetting', setting, value: value.value, seen: { ...counts, rowCount } }
     }
     case 'setScreen': {
       const screen = SCREENS.find((s) => s === value.screen)
@@ -403,19 +416,24 @@ function parseAction(value: unknown): Action | null {
     }
     case 'setPile': {
       const pile = PILE_KINDS.find((p) => p === value.pile)
-      if (!pile || typeof value.on !== 'boolean') return null
+      if (!pile || (value.on !== undefined && typeof value.on !== 'boolean')) return null
       if (value.secret !== undefined && typeof value.secret !== 'boolean') return null
-      // A shared pile is never secret.
-      if (value.secret === true && SHARED_PILE_KINDS.some((p) => p === pile)) return null
+      const shared = SHARED_PILE_KINDS.some((p) => p === pile)
+      if (value.secret === true && shared) return null
       const name = value.name === undefined ? undefined : cleanZoneName(value.name)
-      if (name === null) return null
-      return {
+      if (name === null || (value.on === undefined && value.secret === undefined && name === undefined)) return null
+      const change = {
         type: 'setPile',
         pile,
-        on: value.on,
+        ...(value.on !== undefined ? { on: value.on } : {}),
         ...(value.secret !== undefined ? { secret: value.secret } : {}),
         ...(name !== undefined ? { name } : {}),
-      }
+      } satisfies Action
+      if (value.seen === undefined) return change
+      if (shared || !isObject(value.seen) || (value.on !== false && value.secret !== false)) return null
+      const { on, secret } = value.seen
+      const counts = parseSeenLayoutCounts(value.seen)
+      return counts && typeof on === 'boolean' && typeof secret === 'boolean' ? { ...change, seen: { ...counts, on, secret } } : null
     }
     case 'addMarkerType': {
       const name = cleanMarkerName(value.name)
@@ -549,8 +567,15 @@ function parseSeenResults(value: unknown): SeenResults | null {
   return { count: count as number, newest: newest as number | null }
 }
 
-function isInt(value: unknown, min: number, max: number): boolean {
-  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max
+function parseSeenLayoutCounts(value: Record<string, unknown>) {
+  const { gameNumber, p1, p2 } = value
+  return isInt(gameNumber, 1, Number.MAX_SAFE_INTEGER) && isInt(p1, 0, MAX_SCENARIO_CARDS) && isInt(p2, 0, MAX_SCENARIO_CARDS)
+    ? { gameNumber, p1, p2 }
+    : null
+}
+
+function isInt(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 }
 
 function isSeat(value: unknown): value is Seat {
