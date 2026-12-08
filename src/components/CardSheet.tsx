@@ -39,6 +39,7 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
         <div className="sheet" role="dialog" aria-label={`Edit ${def.name}`}>
           <CharacterForm
             def={def}
+            label="Edit card"
             roles={roles}
             onCancel={() => setEditing(false)}
             onSave={(edit) => {

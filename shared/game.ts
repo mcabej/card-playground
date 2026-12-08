@@ -30,6 +30,13 @@ export type CharacterEdit = Pick<CharacterDef, 'name' | 'role' | 'hp' | 'trait' 
 /** Longest text and biggest numbers a character can have. */
 export const CHARACTER_LIMITS = { name: 30, role: 20, text: 300, hp: 99, cost: 20, abilities: 6 } as const
 
+/** Most characters a game can have, so an open room can't be flooded with new ones. */
+export const MAX_CHARACTERS = 60
+
+/** Where a new character's card goes: where a new game would put it, or straight into your own team. */
+export type NewCharacterPlace = 'reserve' | 'team'
+export const NEW_CHARACTER_PLACES: readonly NewCharacterPlace[] = ['reserve', 'team']
+
 export interface CardInstance {
   id: string
   defId: string
@@ -188,6 +195,10 @@ export type Action =
   | { type: 'setName'; seat: Seat; name: string }
   /** Rewrite a character. Every card of that character changes, for both players. */
   | { type: 'editCharacter'; defId: string; def: CharacterEdit }
+  /** Make a new character. Each player gets one card of it, except in a shared pool, which gets just one. */
+  | { type: 'addCharacter'; def: CharacterEdit; to: NewCharacterPlace }
+  /** Delete a character and every card of it, for both players. */
+  | { type: 'removeCharacter'; defId: string }
   /** Switch to the draft or the battle screen: both players, or just this one, depending on `screenSync`. */
   | { type: 'setScreen'; screen: Screen }
   | { type: 'setScreenSync'; sync: ScreenSync }
@@ -231,18 +242,12 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     nextId: 1,
   }
 
-  const addCard = (def: CharacterDef, zone: ZoneId) => {
-    const id = `c${state.nextId++}`
-    state.cards[id] = { id, defId: def.id, hp: def.hp, energy: 0 }
-    state.zones[zone].push(id)
-  }
-
   if (usesPool(mode)) {
-    defs.forEach((def) => addCard(def, 'pool'))
+    defs.forEach((def) => addCard(state, def, 'pool'))
   } else {
     for (const seat of SEATS) {
       // Shuffle before handing out ids, so a hidden card's id says nothing about its character.
-      shuffle([...defs], random).forEach((def) => addCard(def, zoneId(seat, 'deck')))
+      shuffle([...defs], random).forEach((def) => addCard(state, def, zoneId(seat, 'deck')))
     }
   }
   return state
@@ -266,11 +271,22 @@ export function applyAction(state: GameState, action: Action, ctx: ActionContext
   const next = structuredClone(state)
   const changed = reduce(next, action, ctx)
   if (!changed) return state
-  if (action.type !== 'newGame' && action.type !== 'setScreen' && action.type !== 'setScreenSync') {
-    moveFinishedDrafters(state, next, ctx)
-  }
+  if (!NOT_DRAFT_MOVES.has(action.type)) moveFinishedDrafters(state, next, ctx)
   return next
 }
+
+/**
+ * Actions that change the setup or the characters rather than draft a card. They never end a
+ * draft, so e.g. deleting the last pool card doesn't throw both players onto the battle screen.
+ */
+const NOT_DRAFT_MOVES = new Set<Action['type']>([
+  'newGame',
+  'setScreen',
+  'setScreenSync',
+  'editCharacter',
+  'addCharacter',
+  'removeCharacter',
+])
 
 /**
  * Sends players to the battle screen the moment their draft is done: both players once both
@@ -462,6 +478,50 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const oldName = def.name
       Object.assign(def, edit)
       log(state, ctx, `edited ${oldName}: ${changes.join(', ')}`)
+      return true
+    }
+
+    case 'addCharacter': {
+      const edit = cleanCharacterEdit(action.def)
+      if (!edit || !NEW_CHARACTER_PLACES.includes(action.to)) return false
+      if (Object.keys(state.defs).length >= MAX_CHARACTERS) return false
+      // The id comes from the counter, not the name, so two characters can share a name.
+      // A new game restarts the counter, so skip ids an earlier added character still has.
+      let id = `def${state.nextId++}`
+      while (state.defs[id]) id = `def${state.nextId++}`
+      const def: CharacterDef = { id, ...edit }
+      state.defs[id] = def
+      const team = zoneId(ctx.seat, 'team')
+      const toTeam = action.to === 'team'
+      if (usesPool(state.mode)) {
+        addCard(state, def, toTeam ? team : 'pool')
+        log(state, ctx, `added ${def.name} to ${toTeam ? 'their team' : 'the pool'}`)
+        return true
+      }
+      for (const seat of SEATS) {
+        if (toTeam && seat === ctx.seat) addCard(state, def, team)
+        else addFaceDown(state, def, zoneId(seat, 'deck'), ctx.random)
+      }
+      const other = zoneLabel(state, zoneId(otherSeat(ctx.seat), 'deck'))
+      log(
+        state,
+        ctx,
+        toTeam ? `added ${def.name} to their team, and one to ${other}` : `added ${def.name} to both players' ${reserveName(state.mode)}s`,
+      )
+      return true
+    }
+
+    case 'removeCharacter': {
+      const def = state.defs[action.defId]
+      if (!def) return false
+      for (const zone of ALL_ZONES) {
+        state.zones[zone] = state.zones[zone].filter((cardId) => state.cards[cardId].defId !== def.id)
+      }
+      for (const card of Object.values(state.cards)) {
+        if (card.defId === def.id) delete state.cards[card.id]
+      }
+      delete state.defs[def.id]
+      log(state, ctx, `deleted ${def.name}`)
       return true
     }
 
@@ -661,6 +721,30 @@ export function zoneLabel(state: GameState, zone: ZoneId): string {
   // In "Draw & keep" each player's deck is their own hidden pool.
   const name = zoneKind(zone) === 'deck' && state.mode === 'drawKeep' ? 'pool' : zoneName(zone)
   return owner ? `${state.players[owner].name}'s ${name}` : name
+}
+
+/** Makes a fresh card of a character at the end of a zone. */
+function addCard(state: GameState, def: CharacterDef, zone: ZoneId): string {
+  const id = `c${state.nextId++}`
+  state.cards[id] = { id, defId: def.id, hp: def.hp, energy: 0 }
+  state.zones[zone].push(id)
+  return id
+}
+
+/**
+ * Shuffles a new card into a face-down pile. The new id goes last and the characters shift
+ * along under the ids, so a player can't spot the new card's place from its id.
+ */
+function addFaceDown(state: GameState, def: CharacterDef, zone: ZoneId, random: () => number) {
+  const ids = state.zones[zone]
+  const at = Math.floor(random() * (ids.length + 1))
+  addCard(state, def, zone)
+  const contents = ids.map((id) => {
+    const { id: _id, ...rest } = state.cards[id]
+    return rest
+  })
+  contents.splice(at, 0, contents.pop()!)
+  ids.forEach((id, i) => (state.cards[id] = { id, ...contents[i] }))
 }
 
 function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText'> = {}) {

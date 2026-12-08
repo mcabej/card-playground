@@ -1,13 +1,25 @@
 import { useRef, useState, type CSSProperties, type FormEvent } from 'react'
-import { CHARACTER_LIMITS, cleanCharacterEdit, type CharacterDef, type CharacterEdit } from '../../shared/game.ts'
+import { CHARACTER_LIMITS, cleanCharacterEdit, type CharacterEdit, type NewCharacterPlace } from '../../shared/game.ts'
 import { roleColor } from '../roles.ts'
 
 interface Props {
-  def: CharacterDef
+  /** What the fields start with: the character being edited, or a blank or copied one for a new card. */
+  def: CharacterEdit
+  /** Shown above the name, e.g. "Edit card" or "New card". */
+  label: string
   /** Roles other characters already use, offered as suggestions. */
   roles: string[]
-  onSave: (edit: CharacterEdit) => void
+  /** Only for a new card: where it can go, in the words of the current draft mode. */
+  places?: PlaceOption[]
+  onSave: (edit: CharacterEdit, place: NewCharacterPlace) => void
   onCancel: () => void
+}
+
+export interface PlaceOption {
+  value: NewCharacterPlace
+  label: string
+  /** One line on what happens to the card there. */
+  note: string
 }
 
 /** An ability row as typed. The cost stays text so the field can be empty while typing. */
@@ -20,12 +32,13 @@ interface AbilityRow {
 
 const limits = CHARACTER_LIMITS
 
-/** Rewrites a character's name, role, HP, trait and abilities. Lives inside the card sheet. */
-export function CharacterForm({ def, roles, onSave, onCancel }: Props) {
+/** Writes a character's name, role, HP, trait and abilities, for an edit or a new card. Lives inside a sheet. */
+export function CharacterForm({ def, label, roles, places, onSave, onCancel }: Props) {
   const [name, setName] = useState(def.name)
   const [role, setRole] = useState(def.role)
   const [hp, setHp] = useState(String(def.hp))
   const [trait, setTrait] = useState(def.trait)
+  const [place, setPlace] = useState<NewCharacterPlace>('reserve')
   // Rows get their own keys, because ability names can repeat or be blank.
   const nextKey = useRef(def.abilities.length)
   const [abilities, setAbilities] = useState<AbilityRow[]>(() =>
@@ -51,19 +64,39 @@ export function CharacterForm({ def, roles, onSave, onCancel }: Props) {
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (edit) onSave(edit)
+    if (edit) onSave(edit, place)
   }
 
   return (
     <form className="sheet-form" onSubmit={submit} style={{ '--role': roleColor(role) } as CSSProperties}>
       <header className="sheet-header">
         <div>
-          <div className="sheet-role">Edit card</div>
-          <h2 className="sheet-name">{def.name}</h2>
+          <div className="sheet-role">{label}</div>
+          <h2 className="sheet-name">{def.name || 'New character'}</h2>
         </div>
       </header>
 
       <div className="sheet-body char-form">
+        {places && (
+          <div className="form-field">
+            <span className="field-label">Where it goes</span>
+            <div className="segmented segmented-wide" role="group" aria-label="Where it goes">
+              {places.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={option.value === place ? 'is-active' : ''}
+                  aria-pressed={option.value === place}
+                  onClick={() => setPlace(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <p className="sheet-note">{places.find((option) => option.value === place)?.note}</p>
+          </div>
+        )}
+
         <label className="form-field">
           <span className="field-label">Name</span>
           <input

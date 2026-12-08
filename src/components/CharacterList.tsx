@@ -1,0 +1,160 @@
+import { useEffect, useState, type CSSProperties } from 'react'
+import {
+  CHARACTER_LIMITS,
+  DRAFT_MODE_INFO,
+  MAX_CHARACTERS,
+  reserveName,
+  usesPool,
+  type Action,
+  type CharacterEdit,
+  type DraftMode,
+  type GameState,
+} from '../../shared/game.ts'
+import { roleColor } from '../roles.ts'
+import { CharacterForm, type PlaceOption } from './CharacterForm.tsx'
+
+interface Props {
+  state: GameState
+  dispatch: (action: Action) => void
+  onClose: () => void
+}
+
+/** The form on top of the list: editing a character, or making a new one (blank or copied). */
+type FormState = { kind: 'edit'; defId: string } | { kind: 'new'; def: CharacterEdit }
+
+const BLANK: CharacterEdit = { name: '', role: '', hp: 10, trait: '', abilities: [] }
+
+/** Every character in the game, to edit, copy, delete or add to. Definitions are public, so it lists them all. */
+export function CharacterList({ state, dispatch, onClose }: Props) {
+  const [form, setForm] = useState<FormState | null>(null)
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const defs = Object.values(state.defs)
+  const full = defs.length >= MAX_CHARACTERS
+  // The other player may delete the character being edited; there is nothing left to edit then.
+  const editing = form?.kind === 'edit' ? state.defs[form.defId] : undefined
+  const formOpen = form?.kind === 'new' || editing !== undefined
+
+  useEffect(() => {
+    if (formOpen) return
+    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [formOpen, onClose])
+
+  if (form && formOpen) {
+    const roles = [...new Set(defs.map((def) => def.role))].sort()
+    return (
+      // No close on a backdrop tap here: a stray tap on an iPad would throw the edits away.
+      <div className="sheet-backdrop">
+        <div className="sheet" role="dialog" aria-label={editing ? `Edit ${editing.name}` : 'New card'}>
+          <CharacterForm
+            def={editing ?? (form.kind === 'new' ? form.def : BLANK)}
+            label={editing ? 'Edit card' : 'New card'}
+            roles={roles}
+            places={editing ? undefined : placeOptions(state.mode)}
+            onCancel={() => setForm(null)}
+            onSave={(def, to) => {
+              dispatch(editing ? { type: 'editCharacter', defId: editing.id, def } : { type: 'addCharacter', def, to })
+              setForm(null)
+            }}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet" role="dialog" aria-label="Cards" onClick={(event) => event.stopPropagation()}>
+        <header className="sheet-header">
+          <div>
+            <div className="sheet-role">
+              {defs.length} of {MAX_CHARACTERS} characters
+            </div>
+            <h2 className="sheet-name">Cards</h2>
+          </div>
+          <div className="sheet-header-buttons">
+            <button type="button" className="btn btn-primary" disabled={full} onClick={() => setForm({ kind: 'new', def: BLANK })}>
+              New card
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </header>
+
+        <div className="sheet-body">
+          {defs.length === 0 && <p>No characters yet. Press New card to make one.</p>}
+          <ul className="char-list">
+            {defs.map((def) => (
+              <li key={def.id} className="char-row" style={{ '--role': roleColor(def.role) } as CSSProperties}>
+                <button
+                  type="button"
+                  className="char-row-main"
+                  aria-label={`Edit ${def.name}`}
+                  onClick={() => setForm({ kind: 'edit', defId: def.id })}
+                >
+                  <span className="char-row-name">{def.name}</span>
+                  <span className="char-row-role">{def.role}</span>
+                  <span className="char-row-hp">{def.hp} HP</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={full}
+                  onClick={() => {
+                    setConfirming(null)
+                    setForm({ kind: 'new', def: { ...def, name: copyName(def.name) } })
+                  }}
+                >
+                  Copy
+                </button>
+                {confirming === def.id ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={() => {
+                      dispatch({ type: 'removeCharacter', defId: def.id })
+                      setConfirming(null)
+                    }}
+                  >
+                    Confirm
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn-ghost" onClick={() => setConfirming(def.id)}>
+                    Delete
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** "Pool" or "deck", and team, in the words of the current draft mode. */
+function placeOptions(mode: DraftMode): PlaceOption[] {
+  const reserve = reserveName(mode)
+  const modeName = DRAFT_MODE_INFO[mode].name
+  return usesPool(mode)
+    ? [
+        { value: 'reserve', label: 'The pool', note: `${modeName}: one card goes in the shared pool.` },
+        { value: 'team', label: 'My team', note: 'One card goes straight into your team. Your pick stays the same.' },
+      ]
+    : [
+        { value: 'reserve', label: `Both ${reserve}s`, note: `${modeName}: each player gets one, shuffled into their ${reserve}.` },
+        {
+          value: 'team',
+          label: 'My team',
+          note: `One goes straight into your team. The other player gets one shuffled into their ${reserve}.`,
+        },
+      ]
+}
+
+/** A copy's name, cut short so " (copy)" still fits under the name limit. */
+function copyName(name: string): string {
+  const suffix = ' (copy)'
+  return name.slice(0, CHARACTER_LIMITS.name - suffix.length) + suffix
+}

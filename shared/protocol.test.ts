@@ -50,6 +50,31 @@ describe('parseClientMessage', () => {
     expect(parse({ type: 'action', action: { type: 'editCharacter', defId: 'aldric' } })).toBeNull()
   })
 
+  it('accepts a new character and a deleted one', () => {
+    const def = { name: ' Vex ', role: 'Rogue', hp: 9, trait: '', abilities: [], id: 'aldric' }
+    expect(parse({ type: 'action', action: { type: 'addCharacter', def, to: 'team' } })).toEqual({
+      type: 'action',
+      action: { type: 'addCharacter', def: { name: 'Vex', role: 'Rogue', hp: 9, trait: '', abilities: [] }, to: 'team' },
+    })
+    expect(parse({ type: 'action', action: { type: 'removeCharacter', defId: 'aldric', sneaky: 1 } })).toEqual({
+      type: 'action',
+      action: { type: 'removeCharacter', defId: 'aldric' },
+    })
+  })
+
+  it('rejects a malformed new or deleted character', () => {
+    const def = { name: 'Vex', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    const add = (action: object) => parse({ type: 'action', action: { type: 'addCharacter', def, to: 'reserve', ...action } })
+    expect(add({})).not.toBeNull()
+    expect(add({ to: 'pool' })).toBeNull()
+    expect(add({ to: undefined })).toBeNull()
+    expect(add({ def: { ...def, hp: 0 } })).toBeNull()
+    expect(add({ def: undefined })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'removeCharacter', defId: '' } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'removeCharacter', defId: 7 } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'removeCharacter', defId: 'x'.repeat(65) } })).toBeNull()
+  })
+
   it('drops unknown extra fields', () => {
     expect(parse({ type: 'action', action: { type: 'adjustHp', cardId: 'c1', delta: -1, sneaky: true } })).toEqual({
       type: 'action',

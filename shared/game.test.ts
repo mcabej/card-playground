@@ -8,6 +8,7 @@ import {
   createGame,
   draftDone,
   findZone,
+  MAX_CHARACTERS,
   upgradeGame,
   viewFor,
   type Action,
@@ -687,5 +688,153 @@ describe('editing a character', () => {
     expect(applyAction(state, edit({ name: 'x'.repeat(31) }), ctx())).toBe(state)
     expect(applyAction(state, edit({ abilities: [{ name: '', cost: 0, text: 'Hits.' }] }), ctx())).toBe(state)
     expect(applyAction(state, edit({ abilities: Array(7).fill(aldric.abilities[0]) }), ctx())).toBe(state)
+  })
+})
+
+describe('adding a character', () => {
+  const newDef: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+  const add = (to: 'reserve' | 'team', def: CharacterEdit = newDef): Action => ({ type: 'addCharacter', def, to })
+  const cardsOf = (state: GameState, defId: string) => Object.values(state.cards).filter((card) => card.defId === defId)
+  const newId = (before: GameState, after: GameState) => Object.keys(after.defs).find((id) => !before.defs[id])!
+
+  it('puts one card in the shared pool and logs it', () => {
+    const state = sharedGame()
+    const next = applyAction(state, add('reserve', { ...newDef, name: ' Quill ' }), ctx())
+    const id = newId(state, next)
+    expect(next.defs[id]).toEqual({ id, ...newDef })
+    expect(cardsOf(next, id)).toHaveLength(1)
+    expect(next.zones.pool.at(-1)).toBe(cardsOf(next, id)[0].id)
+    expect(next.log.at(-1)?.text).toBe('added Quill to the pool')
+    expect(next.draftTurn).toBe('p1')
+  })
+
+  it('gives each player a card at a random place in their deck', () => {
+    const state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)
+    const next = applyAction(state, add('reserve'), ctx({ random: () => 0 }))
+    const id = newId(state, next)
+    for (const deck of ['p1.deck', 'p2.deck'] as const) {
+      const ids = next.zones[deck]
+      expect(ids).toHaveLength(SAMPLE_CHARACTERS.length + 1)
+      // On top, yet the deck's ids keep their order, so the new id sits last and gives nothing away.
+      expect(next.cards[ids[0]].defId).toBe(id)
+      expect(ids.slice(0, -1)).toEqual(state.zones[deck])
+      expect(next.cards[ids[1]].defId).toBe(state.cards[state.zones[deck][0]].defId)
+    }
+    expect(next.log.at(-1)?.text).toBe("added Quill to both players' decks")
+  })
+
+  it('calls them pools in a draw & keep game', () => {
+    const state = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
+    const next = applyAction(state, add('reserve'), ctx())
+    expect(next.zones['p1.deck']).toHaveLength(SAMPLE_CHARACTERS.length + 1)
+    expect(next.log.at(-1)?.text).toBe("added Quill to both players' pools")
+  })
+
+  it("puts the card in the maker's team, without using up their pick", () => {
+    const state = sharedGame()
+    const next = applyAction(state, add('team'), ctx({ seat: 'p2' }))
+    const [card] = cardsOf(next, newId(state, next))
+    expect(next.zones['p2.team']).toEqual([card.id])
+    expect(next.zones.pool).toHaveLength(SAMPLE_CHARACTERS.length)
+    expect(next.draftTurn).toBe('p1')
+    expect(next.log.at(-1)?.text).toBe('added Quill to their team')
+  })
+
+  it("puts the other player's copy in their deck in an own-deck game", () => {
+    const state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)
+    const next = applyAction(state, add('team'), ctx())
+    const id = newId(state, next)
+    expect(next.zones['p1.team'].map((cardId) => next.cards[cardId].defId)).toEqual([id])
+    expect(next.zones['p1.deck']).toEqual(state.zones['p1.deck'])
+    expect(next.zones['p2.deck'].some((cardId) => next.cards[cardId].defId === id)).toBe(true)
+    expect(next.log.at(-1)?.text).toBe("added Quill to their team, and one to Player 2's Deck")
+  })
+
+  it('does not end a draft, even when it fills the team', () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks', boardLimit: 3 }, () => 0)
+    state = applyAction(state, { type: 'draw', seat: 'p1', count: 3 }, ctx())
+    state = applyAction(state, { type: 'draw', seat: 'p2', count: 2 }, ctx({ seat: 'p2' }))
+    const next = applyAction(state, add('team'), ctx({ seat: 'p2' }))
+    expect(draftDone(next, 'p2')).toBe(true)
+    expect(next.players.p2.screen).toBe('draft')
+  })
+
+  it('gives every character its own id, even with the same name or after a new game', () => {
+    let state = sharedGame()
+    state = applyAction(state, add('reserve'), ctx())
+    state = applyAction(state, add('reserve'), ctx())
+    state = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx())
+    state = applyAction(state, add('reserve'), ctx())
+    const vexes = Object.values(state.defs).filter((def) => def.name === 'Quill')
+    expect(new Set(vexes.map((def) => def.id)).size).toBe(3)
+    expect(state.zones.pool).toHaveLength(SAMPLE_CHARACTERS.length + 3)
+  })
+
+  it('stops at the character limit', () => {
+    let state = createGame([], { mode: 'sharedPool' }, () => 0)
+    for (let i = 0; i < MAX_CHARACTERS; i++) state = applyAction(state, add('reserve'), ctx())
+    expect(Object.keys(state.defs)).toHaveLength(MAX_CHARACTERS)
+    expect(applyAction(state, add('reserve'), ctx())).toBe(state)
+  })
+
+  it('rejects a bad character or place', () => {
+    const state = sharedGame()
+    expect(applyAction(state, add('reserve', { ...newDef, name: '' }), ctx())).toBe(state)
+    expect(applyAction(state, add('reserve', { ...newDef, hp: 0 }), ctx())).toBe(state)
+    expect(applyAction(state, { ...add('reserve'), to: 'pool' } as unknown as Action, ctx())).toBe(state)
+  })
+})
+
+describe('deleting a character', () => {
+  const remove: Action = { type: 'removeCharacter', defId: 'aldric' }
+  const hasAldric = (state: GameState) => Object.values(state.cards).some((card) => card.defId === 'aldric')
+
+  it('removes it from the pool, a team and the board', () => {
+    let state = sharedGame()
+    state = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.vanguard' }, ctx())
+    state = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p2.team' }, ctx({ seat: 'p2' }))
+    const next = applyAction(state, { type: 'removeCharacter', defId: 'marla' }, ctx({ seat: 'p2' }))
+    expect(next.defs.marla).toBeUndefined()
+    expect(next.zones['p2.team']).toEqual([])
+    expect(next.zones['p1.vanguard']).toHaveLength(1)
+    expect(Object.values(next.cards).some((card) => card.defId === 'marla')).toBe(false)
+    expect(next.log.at(-1)?.text).toBe('deleted Marla')
+    const again = applyAction(next, remove, ctx())
+    expect(again.zones['p1.vanguard']).toEqual([])
+    expect(again.zones.pool).toHaveLength(SAMPLE_CHARACTERS.length - 2)
+  })
+
+  it("removes every copy from both players' decks, teams and choices", () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
+    state = applyAction(state, { type: 'offer', seat: 'p1', count: SAMPLE_CHARACTERS.length }, ctx())
+    const next = applyAction(state, remove, ctx({ seat: 'p2' }))
+    expect(hasAldric(next)).toBe(false)
+    expect(next.zones['p1.offer']).toHaveLength(SAMPLE_CHARACTERS.length - 1)
+    expect(next.zones['p2.deck']).toHaveLength(SAMPLE_CHARACTERS.length - 1)
+  })
+
+  it('does not start the battle when the last pool card goes', () => {
+    let state = createGame([SAMPLE_CHARACTERS[0]], { mode: 'sharedPool' }, () => 0)
+    state = applyAction(state, remove, ctx())
+    expect(state.zones.pool).toEqual([])
+    expect(state.players.p1.screen).toBe('draft')
+    expect(state.players.p2.screen).toBe('draft')
+  })
+
+  it('leaves a new game without it, and a new game works with no characters at all', () => {
+    let state = applyAction(sharedGame(), remove, ctx())
+    state = applyAction(state, { type: 'newGame', mode: 'ownDecks' }, ctx())
+    expect(state.zones['p1.deck']).toHaveLength(SAMPLE_CHARACTERS.length - 1)
+    expect(hasAldric(state)).toBe(false)
+    for (const def of Object.values(state.defs)) state = applyAction(state, { type: 'removeCharacter', defId: def.id }, ctx())
+    expect(state.defs).toEqual({})
+    state = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx())
+    expect(state.zones.pool).toEqual([])
+    expect(state.cards).toEqual({})
+  })
+
+  it('rejects an unknown character', () => {
+    const state = sharedGame()
+    expect(applyAction(state, { type: 'removeCharacter', defId: 'nobody' }, ctx())).toBe(state)
   })
 })

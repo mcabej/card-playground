@@ -6,6 +6,8 @@ The table enforces no rules. Players move cards between areas and change HP and 
 
 To try a design idea, tap a card and press **Edit card**. You can change its name, role, max HP, trait and abilities. The change applies to every copy of that character, for both players, and shows in the game log.
 
+To add or remove characters, press **Cards** in the top bar. It lists every character in the game. Tap one to edit it, press **Copy** to start a new card from it, or **Delete** (tap twice) to remove it and all its cards from the table. **New card** makes one from scratch. A new card goes where a new game would put it (the pool, or one in each player's pool or deck), or straight into your own team. A game holds up to 60 characters.
+
 ## Run it
 
 ```sh
@@ -49,6 +51,6 @@ The deploy uses two repo secrets, `CLOUDFLARE_API_TOKEN` (an "Edit Cloudflare Wo
 | `shared/protocol.ts` | Messages between a browser and its room, and the checks on everything a browser sends. |
 | `worker/` | The Cloudflare Worker. Each game room is a Durable Object that holds the game, applies every action with the shared rules and sends the new state to both players. |
 
-Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`, `editCharacter`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
+Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`, `editCharacter`, `addCharacter`, `removeCharacter`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
 
 To add a new kind of change, add an action to `shared/game.ts`, handle it in `reduce`, and add a test in `shared/game.test.ts`.

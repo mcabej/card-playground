@@ -31,6 +31,7 @@ import type { GameApi } from '../game/useLocalGame.ts'
 import { BattleScreen } from './BattleScreen.tsx'
 import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
+import { CharacterList } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
 
 interface Props {
@@ -52,6 +53,7 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
   const [selected, setSelected] = useState<string | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
   const [newGameOpen, setNewGameOpen] = useState(false)
+  const [cardsOpen, setCardsOpen] = useState(false)
   const lastDragEnd = useRef(0)
 
   // Mouse: drag after moving 6px. Touch: press and hold briefly, so a quick tap opens the card
@@ -74,9 +76,10 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
     if (Date.now() - lastDragEnd.current > 250) setSelected(cardId)
   }, [])
   const closeSheet = useCallback(() => setSelected(null), [])
-  // The open card can turn face down, e.g. when the other player drafts it. Close it for good,
-  // so it doesn't pop open again if the card later comes back into view.
-  if (selected && state.cards[selected]?.hidden) setSelected(null)
+  const closeCards = useCallback(() => setCardsOpen(false), [])
+  // The open card can turn face down, e.g. when the other player drafts it, or be deleted. Close it
+  // for good, so it doesn't pop open again if the card (or a new one with its id) comes into view.
+  if (selected && (!state.cards[selected] || state.cards[selected].hidden)) setSelected(null)
 
   const screen = state.players[seat].screen
   const draggedCard = dragging ? state.cards[dragging] : null
@@ -122,6 +125,9 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
             </div>
             <div className="topbar-actions">
               {toolbar}
+              <button type="button" className="btn" onClick={() => setCardsOpen(true)}>
+                Cards
+              </button>
               <button type="button" className="btn" onClick={() => setNewGameOpen(true)}>
                 New game
               </button>
@@ -140,6 +146,7 @@ export function Board({ game: fullGame, seat, toolbar }: Props) {
         </DragOverlay>
 
         {selected && <CardSheet cardId={selected} state={state} mySeat={seat} dispatch={dispatch} onClose={closeSheet} />}
+        {cardsOpen && <CharacterList state={state} dispatch={dispatch} onClose={closeCards} />}
         {newGameOpen && (
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}

@@ -4,6 +4,7 @@ import {
   ALL_ZONES,
   cleanCharacterEdit,
   DRAFT_MODES,
+  NEW_CHARACTER_PLACES,
   SCREEN_SYNCS,
   SCREENS,
   SEATS,
@@ -122,6 +123,13 @@ function parseAction(value: unknown): Action | null {
       const def = cleanCharacterEdit(value.def)
       return isShortString(value.defId, 64) && def ? { type: 'editCharacter', defId: value.defId, def } : null
     }
+    case 'addCharacter': {
+      const def = cleanCharacterEdit(value.def)
+      const to = NEW_CHARACTER_PLACES.find((place) => place === value.to)
+      return def && to ? { type: 'addCharacter', def, to } : null
+    }
+    case 'removeCharacter':
+      return isShortString(value.defId, 64) ? { type: 'removeCharacter', defId: value.defId } : null
     default:
       return null
   }
