@@ -412,11 +412,10 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       if (!card || !from || !(to in state.zones)) return false
       // Your own side and the pool, or (own-side rule off) any card you can see, to either side.
       if (!canTakeFrom(state, from, ctx.seat) || !canUseZone(state, to, ctx.seat)) return false
-      // A face-down card of your own may only go where you see it, so the log can name it to you.
-      if (isSecretFrom(from, ctx.seat) && isSecretFrom(to, ctx.seat)) return false
-      // Taking a card out of the pool or your choices is a draft pick, and only allowed on your pick.
+      // Taking a card out of the pool or your choices is a draft pick, and only allowed on your pick,
+      // wherever it goes: even into choices, where it would be hidden without the pick passing.
+      if (isDraftSource(from) && !canPick(state, ctx.seat)) return false
       const drafting = isDraftSource(from) && !isDraftSource(to)
-      if (drafting && !canPick(state, ctx.seat)) return false
       // The other player learns the card only if they could see it before or after the move.
       const other = otherSeat(ctx.seat)
       const unseen = isSecretFrom(from, other) && isSecretFrom(to, other)
@@ -424,13 +423,9 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       if (!isRowZone(to)) {
         if (from === to) return false
         removeFrom(state.zones[from], card.id)
-        state.zones[to].push(card.id)
         delete card.slot
-        if (to === 'pool' || zoneKind(to) === 'deck') {
-          card.hp = state.defs[card.defId].hp
-          card.energy = 0
-          delete card.markers
-        }
+        if (to === 'pool' || zoneKind(to) === 'deck') putInReserve(state, card.id, to)
+        else state.zones[to].push(card.id)
         if (drafting) {
           finishDraft(state, ctx, card.id, from, to)
         } else if (zoneKind(from) === 'team' && (to === 'pool' || to === zoneId(ctx.seat, 'deck'))) {
@@ -579,7 +574,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       // Each player draws from their own pool, so neither can run the other out of characters.
       const pool = state.zones[reserveZone(state.mode, action.seat)]
       // One set of choices at a time: keep one before drawing again.
-      if (action.seat !== ctx.seat) return false
+      // Dealing from the shared pool takes cards out of it, so like any pick it waits for your turn.
+      if (action.seat !== ctx.seat || !canPick(state, ctx.seat)) return false
       if (choices.length > 0 || pool.length === 0 || action.count < 1) return false
       const count = Math.min(action.count, pool.length)
       for (let i = 0; i < count; i++) {
@@ -839,11 +835,12 @@ function isDraftSource(zone: ZoneId): boolean {
 function finishDraft(state: GameState, ctx: ActionContext, cardId: string, from: ZoneId, to: ZoneId) {
   const returned = zoneKind(from) === 'offer' ? state.zones[from].splice(0) : []
   const back = reserveZone(state.mode, ctx.seat)
-  returned.forEach((id) => state.zones[back].push(id))
+  returned.forEach((id) => putInReserve(state, id, back))
   const rest = returned.length > 0 ? ` (${returned.length} went back to ${reserveLabel(state, back)})` : ''
   const card = state.cards[cardId]
+  // "drafted Aldric" means into your own team; anywhere else (the other player's team too) is named.
   const where =
-    zoneKind(to) === 'team' ? '' : ` into ${zoneLabel(state, to)}${card.slot !== undefined ? ` slot ${card.slot + 1}` : ''}`
+    to === zoneId(ctx.seat, 'team') ? '' : ` into ${zoneLabel(state, to)}${card.slot !== undefined ? ` slot ${card.slot + 1}` : ''}`
   const verb = from === 'pool' ? 'drafted' : 'kept'
   // A pick that goes straight onto the board is face up; one that goes where the other player can't see stays secret.
   const publicText = isSecretFrom(to, otherSeat(ctx.seat)) ? `${verb} a character${rest}` : undefined
@@ -892,10 +889,12 @@ export function canUseZone(state: GameState, zone: ZoneId, seat: Seat): boolean 
   return owner === null || owner === seat || !state.rules.ownSideOnly
 }
 
-/** Whether `seat` may take cards out of this zone: as `canUseZone`, but never the other side's face-down cards. */
+/**
+ * Whether `seat` may take cards out of this zone: as `canUseZone`, but never a card face down to
+ * them, not even from their own deck. Cards leave a deck only by Draw or Draw & keep.
+ */
 function canTakeFrom(state: GameState, zone: ZoneId, seat: Seat): boolean {
-  if (!canUseZone(state, zone, seat)) return false
-  return zoneOwner(zone) === seat || !isSecretFrom(zone, seat)
+  return canUseZone(state, zone, seat) && !isSecretFrom(zone, seat)
 }
 
 /**
@@ -977,6 +976,19 @@ function addCard(state: GameState, def: CharacterDef, zone: ZoneId): string {
   state.cards[id] = { id, defId: def.id, hp: def.hp, energy: 0 }
   state.zones[zone].push(id)
   return id
+}
+
+/**
+ * Puts a card at the end of the pool or a deck as good as new: full HP, no energy, no markers.
+ * Every way back into a pool or deck goes through here, so nothing carries over to whoever draws it next.
+ */
+function putInReserve(state: GameState, cardId: string, zone: ZoneId) {
+  const card = state.cards[cardId]
+  card.hp = state.defs[card.defId].hp
+  card.energy = 0
+  delete card.markers
+  delete card.slot
+  state.zones[zone].push(cardId)
 }
 
 /**

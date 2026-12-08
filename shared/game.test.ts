@@ -384,6 +384,12 @@ describe('draft turns', () => {
     expect(canMoveCard(state, firstPoolCard(state), 'p2')).toBe(false)
   })
 
+  it('does not let a player without the pick take pool cards into their choices, by moving or dealing', () => {
+    const state = sharedGame()
+    expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p2.offer' }, asP2)).toBe(state)
+    expect(applyAction(state, { type: 'offer', seat: 'p2', count: 3 }, asP2)).toBe(state)
+  })
+
   it('has no turns in draw & keep: both players draw and keep whenever they like', () => {
     let state = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
     state = applyAction(state, { type: 'offer', seat: 'p1', count: 3 }, ctx())
@@ -696,6 +702,7 @@ describe('editing a character', () => {
     const [mine, theirs] = (['p1.deck', 'p2.deck'] as const).map(
       (deck) => state.zones[deck].find((id) => state.cards[id].defId === 'aldric')!,
     )
+    state = applyAction(state, { type: 'draw', seat: 'p1', count: SAMPLE_CHARACTERS.length }, ctx())
     state = applyAction(state, { type: 'move', cardId: mine, to: 'p1.vanguard' }, ctx())
     state = applyAction(state, { type: 'adjustHp', cardId: mine, delta: -5 }, ctx())
     state = applyAction(state, edit({ hp: 20 }), ctx())
@@ -1078,9 +1085,37 @@ describe('table rules', () => {
       const { state } = setup()
       expect(state.draftTurn).toBe('p2')
       expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p2.team' }, ctx())).toBe(state)
-      const next = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.team' }, asP2)
+      const cardId = firstPoolCard(state)
+      const next = applyAction(state, { type: 'move', cardId, to: 'p1.team' }, asP2)
       expect(next.zones['p1.team']).toHaveLength(2)
       expect(next.draftTurn).toBe('p1')
+      // Not "drafted X", which would read as p2 taking it. Both saw it in the pool, and p1 now holds it.
+      const text = `drafted ${cardName(state, cardId)} into Player 1's Team`
+      expect(viewFor(next, 'p1').log.at(-1)?.text).toBe(text)
+      expect(viewFor(next, 'p2').log.at(-1)?.text).toBe(text)
+    })
+
+    it("names the other player's team when keeping a choice into it, and only to who may know the card", () => {
+      let state = off(createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0), 'ownSideOnly')
+      state = applyAction(state, { type: 'offer', seat: 'p1', count: 2 }, ctx())
+      const [kept] = state.zones['p1.offer']
+      const next = applyAction(state, { type: 'move', cardId: kept, to: 'p2.team' }, ctx())
+      expect(next.zones['p2.team']).toEqual([kept])
+      const text = `kept ${cardName(state, kept)} into Player 2's Team (1 went back to their pool)`
+      expect(viewFor(next, 'p1').log.at(-1)?.text).toBe(text)
+      expect(viewFor(next, 'p2').log.at(-1)?.text).toBe(text)
+      // Into your own team the other player learns nothing.
+      const own = applyAction(state, { type: 'move', cardId: kept, to: 'p1.team' }, ctx())
+      expect(viewFor(own, 'p1').log.at(-1)?.text).toBe(`kept ${cardName(state, kept)} (1 went back to their pool)`)
+      expect(viewFor(own, 'p2').log.at(-1)?.text).toBe('kept a character (1 went back to their pool)')
+    })
+
+    it("does not let a player without the pick take a pool card into either player's choices", () => {
+      const { state } = setup()
+      expect(state.draftTurn).toBe('p2')
+      for (const to of ['p1.offer', 'p2.offer'] as const) {
+        expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to }, ctx())).toBe(state)
+      }
     })
 
     it("lets either player change the energy of any card they can see", () => {
@@ -1137,23 +1172,28 @@ describe('table rules', () => {
       expect(viewFor(defeated, 'p2').log.at(-1)?.text).toBe("moved Marla to Player 1's Defeated")
     })
 
-    it("does not let a player send a face-down card of their own where they can't see it", () => {
-      const decks = off(createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0), 'ownSideOnly')
-      const top = decks.zones['p1.deck'][0]
-      expect(applyAction(decks, { type: 'move', cardId: top, to: 'p2.team' }, ctx())).toBe(decks)
-      expect(applyAction(decks, { type: 'move', cardId: top, to: 'p2.deck' }, ctx())).toBe(decks)
-      const onBoard = applyAction(decks, { type: 'move', cardId: top, to: 'p2.vanguard' }, ctx())
-      expect(viewFor(onBoard, 'p2').log.at(-1)?.text).toBe(`moved ${cardName(decks, top)} to Player 2's Vanguard slot 1`)
+    it('never lets a player move a face-down card out of their own deck, onto either board or anywhere else', () => {
+      for (const mode of ['ownDecks', 'drawKeep'] as const) {
+        const decks = off(createGame(SAMPLE_CHARACTERS, { mode }, () => 0), 'ownSideOnly')
+        const top = decks.zones['p1.deck'][0]
+        expect(canMoveCard(decks, top, 'p1')).toBe(false)
+        for (const to of ['p1.vanguard', 'p2.vanguard', 'p2.rearguard', 'p1.team', 'p2.team', 'p1.defeated', 'p2.deck', 'pool'] as const) {
+          expect(applyAction(decks, { type: 'move', cardId: top, to }, ctx())).toBe(decks)
+        }
+      }
     })
   })
 
   describe('secrets with every rule on', () => {
-    it('does not name a card taken from your own deck into your team to the other player', () => {
-      const decks = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
-      const cardId = decks.zones['p1.deck'][0]
-      const next = applyAction(decks, { type: 'move', cardId, to: 'p1.team' }, ctx())
-      expect(viewFor(next, 'p1').log.at(-1)?.text).toBe(`moved ${cardName(decks, cardId)} to Player 1's Team`)
-      expect(viewFor(next, 'p2').log.at(-1)?.text).toBe("moved a character to Player 1's Team")
+    it('never lets a player move a face-down card out of their own deck: only Draw and Draw & keep take one out', () => {
+      for (const mode of ['ownDecks', 'drawKeep'] as const) {
+        const decks = createGame(SAMPLE_CHARACTERS, { mode }, () => 0)
+        const top = decks.zones['p1.deck'][0]
+        expect(canMoveCard(decks, top, 'p1')).toBe(false)
+        for (const to of ['p1.vanguard', 'p1.rearguard', 'p1.team', 'p1.offer', 'p1.defeated'] as const) {
+          expect(applyAction(decks, { type: 'move', cardId: top, to }, ctx())).toBe(decks)
+        }
+      }
     })
 
     it('does not name a choice put back in your own pool to the other player', () => {
@@ -1359,7 +1399,23 @@ describe('markers', () => {
     expect(applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 1 }, ctx())).toBe(state)
   })
 
-  it('never reuses the id of a removed marker type', () => {
+  it('sends unkept choices back to the pool clean, so a marked or hurt choice comes back as new', () => {
+    let state = addType(addType(createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0), 'Shield'), 'Stunned', 'tag')
+    state = applyAction(state, { type: 'offer', seat: 'p1', count: 2 }, ctx())
+    const [kept, marked] = state.zones['p1.offer']
+    state = applyAction(state, { type: 'adjustMarker', cardId: marked, markerId: typeId(state, 'Shield'), delta: 2 }, ctx())
+    state = applyAction(state, { type: 'setTag', cardId: marked, markerId: typeId(state, 'Stunned'), on: true }, ctx())
+    state = applyAction(state, { type: 'adjustHp', cardId: marked, delta: -3 }, ctx())
+    state = applyAction(state, { type: 'adjustEnergy', cardId: marked, delta: 2 }, ctx())
+    state = applyAction(state, { type: 'move', cardId: kept, to: 'p1.team' }, ctx())
+    expect(state.zones['p1.deck']).toContain(marked)
+    state = applyAction(state, { type: 'offer', seat: 'p1', count: SAMPLE_CHARACTERS.length }, ctx())
+    expect(state.zones['p1.offer']).toContain(marked)
+    const def = state.defs[state.cards[marked].defId]
+    expect(state.cards[marked]).toEqual({ id: marked, defId: def.id, hp: def.hp, energy: 0 })
+  })
+
+  it('gives a marker made again with the same name a fresh id', () => {
     let state = addType(sharedGame(), 'Shield', 'counter', ctx({ random: () => 0.5 }))
     const first = state.markerTypes[0].id
     state = applyAction(state, { type: 'removeMarkerType', markerId: first }, ctx())
