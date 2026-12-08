@@ -35,16 +35,20 @@ const cards = (n: number) => (n === 1 ? '1 card' : `${n} cards`)
 function effectText(preview: SettingPreview | null, name: (seat: Seat) => string): string | null {
   if (!preview) return null
   const parts: string[] = []
-  const benched = SEATS.filter((seat) => preview.benched[seat] > 0)
-  if (benched.length > 0) {
-    const total = preview.benched.p1 + preview.benched.p2
-    const who = benched.length === 1 ? name(benched[0]) : benched.map((seat) => `${name(seat)}: ${preview.benched[seat]}`).join(', ')
-    parts.push(`${cards(total)} back to the team (${who})`)
+  // "3 cards back to the team (Ann: 2, Ben: 1)", or just "(Ann)" when they are all one player's.
+  const counted = (per: Record<Seat, number>, what: (total: number) => string) => {
+    const seats = SEATS.filter((seat) => per[seat] > 0)
+    if (seats.length === 0) return []
+    const who = seats.length === 1 ? name(seats[0]) : seats.map((seat) => `${name(seat)}: ${per[seat]}`).join(', ')
+    const total = per.p1 + per.p2
+    return [`${cards(total)} ${what(total)} (${who})`]
   }
+  parts.push(...counted(preview.benched, () => 'back to the team'))
+  parts.push(...counted(preview.moved, (total) => (total === 1 ? 'moves along its row' : 'move along their rows')))
   const players = (seats: Seat[], one: (name: string) => string, both: string) =>
     seats.length === 0 ? [] : [seats.length === 2 ? both : one(name(seats[0]))]
   parts.push(...players(preview.draftsDone, (who) => `ends ${who}'s draft`, 'ends both drafts'))
-  parts.push(...players(preview.boardsFull, (who) => `${who}'s board is full`, 'both boards are full'))
+  parts.push(...players(preview.boardsFull, (who) => `no room left on ${who}'s board`, 'no room left on either board'))
   if (preview.energy > 0 || preview.energyUnseen > 0) {
     // A player's view can't see these cards' energy: say how many the change may reach.
     const unseen = preview.energyUnseen > 0 ? `up to ${preview.energyUnseen} face-down ${preview.energyUnseen === 1 ? 'card' : 'cards'}` : ''
@@ -68,6 +72,8 @@ export function SettingsSheet({ state, dispatch, onClose }: Props) {
     for (const setting of SHOWN) {
       all[setting] = new Map()
       for (const choice of choicesOf(setting)) {
+        // The value it has now is no change: the engine would refuse it, so don't run it.
+        if (choice === state[setting]) continue
         const text = effectText(settingPreview(state, setting, choice), name)
         if (text) all[setting].set(choice, text)
       }
@@ -78,7 +84,7 @@ export function SettingsSheet({ state, dispatch, onClose }: Props) {
   const limitRuleOff = !state.rules.boardLimit
   // What each setting does, whatever the choice. The dotted choices are listed under it.
   const about: Record<GameSetting, string> = {
-    slotsPerRow: "Fewer slots packs each row; a card that no longer fits goes back to its owner's team.",
+    slotsPerRow: "Fewer slots packs each row: a card past the end moves along its row, or goes back to its owner's team if it no longer fits.",
     boardLimit: limitRuleOff
       ? `The board limit rule is off, so the limit stops nobody joining the board. ${
           state.teamSize === null ? 'It still sets how many each player drafts.' : "A team size is set, so it doesn't change the draft either."

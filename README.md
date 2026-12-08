@@ -27,13 +27,13 @@ The turn marker can also do one thing by itself: with **Energy each turn** above
 
 **Settings** in the menu (☰) changes the table's numbers in the middle of a game, one tap each, for both players at once. The game log says who changed what, and Undo takes it back.
 
-- **Slots per row**: more adds empty slots. Fewer packs the cards in each row into the slots left; a card that no longer fits goes back to its owner's team. The sheet says how many cards that would move before you tap.
+- **Slots per row**: more adds empty slots. Fewer packs the cards in each row into the slots left, so a card past the end moves along its row; a card that no longer fits goes back to its owner's team. With fewer slots a board can have no room left even under the board limit. The sheet says all of this before you tap.
 - **Characters on the board** (the board limit): a lower limit takes nobody off the board. A player at or over it can't add anyone until they are under it. With no team size set, the draft ends at this many too.
 - **Team size**: how many characters each player drafts, or **Board limit** to follow the board limit. It applies to the draft straight away: a player who already has that many is done drafting, but nobody loses a character and nobody is moved to the battle.
 - **Starting energy**: the energy a card starts with. Cards already drafted keep their energy; cards not drafted yet (in the pool, a deck or dealt choices) take the new value if their energy is still the old starting energy, and every card in the next game starts with it.
 - **Energy each turn**: what the turn marker gives when it passes (0 is off). It starts from the next turn, and does nothing until the turn marker is on (**Trackers & turns**).
 
-A choice that would change something for a card or a player has a small dot: cards back to the team, a draft that ends, a board that becomes full, or cards whose energy changes. The note under the setting lists each dotted choice and what it does. The sheet asks the game engine by trying the change on a copy of the table, so it says what will really happen. **New game** has slots per row and the board limit too; the others carry over to the next game.
+A choice that would change something for a card or a player has a small dot: cards back to the team, cards that move along their row, a draft that ends, a board with no room left for another character (the limit, or no free slot), or cards whose energy changes. The note under the setting lists each dotted choice and what it does. The sheet asks the game engine by trying the change on a copy of the table, so it says what will really happen. **New game** has slots per row and the board limit too; the others carry over to the next game.
 
 ## Trackers and turns
 
@@ -43,7 +43,7 @@ Trackers are numbers that live on no card: life, score, mana, the round. The tur
 - In the strip, − and + change a value by one. Either player can change any value, including the other player's. Your own value comes first, marked **You**. Quick taps count as one change: one line in the game log and one undo step. The value moves as you tap; taps made while the connection is down show at once and reach the room when it comes back. Your next move (a card, a roll, **End turn**) always reaches the room after the taps before it.
 - **Undo** right after tapping takes the taps back. If they haven't gone to the room yet, they are just dropped (if you tapped two trackers, only the last one tapped). If they have gone and the room hasn't answered yet, Undo waits for it, and does nothing if the taps turned out to change nothing (say the other player already took the value to its limit), so it never takes back an older move by surprise.
 - **Who goes first?** starts the turn marker at turn 1 with either player, or one picked at random. **End turn** in the strip passes it to the other player (either player can press it; pressing twice by accident ends the turn once). The sheet can also set whose turn and which number directly, or stop counting turns.
-- The turn marker is only a marker: nothing else on the table checks it, and it is not the draft's Turn order rule.
+- The turn marker checks no moves: either player can still do anything at any time, and it is not the draft's Turn order rule. Its one effect is **Energy each turn** (see **Settings**): when it is above 0, passing the turn gives energy to the characters on the board of the player whose turn starts.
 - A new game keeps the trackers, with every value back at its start, and stops the turn marker.
 
 ## Markers

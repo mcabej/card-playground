@@ -2299,6 +2299,9 @@ describe('settingPreview', () => {
     }
     return state
   }
+  /** `seat` puts the first card of their team in `row`, at `slot`. */
+  const placeAt = (state: GameState, seat: Seat, row: 'vanguard' | 'rearguard', slot: number) =>
+    applyAction(state, { type: 'move', cardId: state.zones[`${seat}.team`][0], to: `${seat}.${row}`, slot }, ctx({ seat }))
   const set = (state: GameState, setting: GameSetting, value: number | null) => applyAction(state, { type: 'setSetting', setting, value }, ctx())
   const preview = (state: GameState, setting: GameSetting, value: number | null) => settingPreview(state, setting, value)!
 
@@ -2307,7 +2310,14 @@ describe('settingPreview', () => {
     expect(settingPreview(state, 'slotsPerRow', state.slotsPerRow)).toBeNull()
     expect(settingPreview(state, 'boardLimit', 0)).toBeNull()
     expect(settingPreview(state, 'startEnergy', null)).toBeNull()
-    expect(settingPreview(state, 'slotsPerRow', 6)).toEqual({ benched: { p1: 0, p2: 0 }, draftsDone: [], boardsFull: [], energy: 0, energyUnseen: 0 })
+    expect(settingPreview(state, 'slotsPerRow', 6)).toEqual({
+      benched: { p1: 0, p2: 0 },
+      moved: { p1: 0, p2: 0 },
+      draftsDone: [],
+      boardsFull: [],
+      energy: 0,
+      energyUnseen: 0,
+    })
   })
 
   it('leaves the state it is given alone', () => {
@@ -2369,6 +2379,37 @@ describe('settingPreview', () => {
         expect(boardCount(set(state, 'slotsPerRow', 2), 'p1')).toBe(2)
       })
 
+      it('says a board fills when fewer slots leave no free slot, even with the limit rule off', () => {
+        for (const limitRule of [true, false]) {
+          let state = take(game(mode, { limitRule, teamSize: 5 }), 'p1', 3)
+          state = placeAt(placeAt(state, 'p1', 'vanguard', 0), 'p1', 'rearguard', 0)
+          expect(preview(state, 'slotsPerRow', 1)).toMatchObject({ benched: { p1: 0, p2: 0 }, boardsFull: ['p1'] })
+          expect(preview(state, 'slotsPerRow', 2).boardsFull).toEqual([])
+          // The engine agrees: the third card has nowhere to go, in either row.
+          const one = set(state, 'slotsPerRow', 1)
+          const third = one.zones['p1.team'][0]
+          for (const to of ['p1.vanguard', 'p1.rearguard'] as const) {
+            expect(applyAction(one, { type: 'move', cardId: third, to }, ctx())).toBe(one)
+          }
+        }
+      })
+
+      it('counts cards that stay on the board but move along their row', () => {
+        // A lone card in the last slot of an otherwise empty row.
+        let state = take(game(mode, { teamSize: 5 }), 'p1', 3)
+        state = placeAt(state, 'p1', 'vanguard', 4)
+        expect(preview(state, 'slotsPerRow', 1)).toMatchObject({ benched: { p1: 0, p2: 0 }, moved: { p1: 1, p2: 0 } })
+        expect(preview(state, 'slotsPerRow', 6).moved).toEqual({ p1: 0, p2: 0 })
+        // A sparse row: slots 1 and 5 filled. Three slots moves only the one past the end.
+        state = placeAt(state, 'p1', 'vanguard', 0)
+        expect(preview(state, 'slotsPerRow', 3)).toMatchObject({ benched: { p1: 0, p2: 0 }, moved: { p1: 1, p2: 0 } })
+        // One slot keeps the first, sends the other to the team: benched, not moved.
+        expect(preview(state, 'slotsPerRow', 1)).toMatchObject({ benched: { p1: 1, p2: 0 }, moved: { p1: 0, p2: 0 } })
+        // The engine agrees.
+        const three = set(state, 'slotsPerRow', 3)
+        expect(three.zones['p1.vanguard'].map((id) => three.cards[id].slot).sort()).toEqual([0, 1])
+      })
+
       it('counts exactly the cards the engine gives a new starting energy, and on a view only what it can see', () => {
         let state = take(game(mode), 'p1', 1)
         if (mode === 'drawKeep') state = applyAction(state, { type: 'offer', seat: 'p2', count: 2 }, ctx({ seat: 'p2' }))
@@ -2408,8 +2449,8 @@ describe('settingPreview', () => {
         ]
         for (const seat of SEATS) {
           for (const [setting, value] of cases) {
-            const { benched, draftsDone, boardsFull } = preview(state, setting, value)
-            expect(preview(viewFor(state, seat), setting, value)).toMatchObject({ benched, draftsDone, boardsFull })
+            const { benched, moved, draftsDone, boardsFull } = preview(state, setting, value)
+            expect(preview(viewFor(state, seat), setting, value)).toMatchObject({ benched, moved, draftsDone, boardsFull })
           }
         }
       })

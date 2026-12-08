@@ -1015,7 +1015,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
 
       // A new arrival on a player's board (not a move between their own rows) must fit under the limit.
       const arriving = !isRowZone(from) || zoneOwner(from) !== zoneOwner(to)
-      if (arriving && boardFull(state, zoneOwner(to)!)) return false
+      if (arriving && !boardHasRoom(state, zoneOwner(to)!, to)) return false
       if (from !== to) {
         removeFrom(state.zones[from], card.id)
         state.zones[to].push(card.id)
@@ -2147,6 +2147,16 @@ export function boardFull(state: GameState, seat: Seat): boolean {
 }
 
 /**
+ * Whether a new character can join `seat`'s board now: under the board limit (while its rule is on)
+ * and with a free slot, in `row` or else in any row in use. The move reducer asks this, so a preview
+ * that asks it too can't disagree with it.
+ */
+export function boardHasRoom(state: GameState, seat: Seat, row?: ZoneId): boolean {
+  if (boardFull(state, seat)) return false
+  return (row ? [row] : rowsInUse(state, seat)).some((zone) => firstFreeSlot(state, zone) !== null)
+}
+
+/**
  * Characters `seat` has drafted so far and not lost: their team plus the board. Like the Defeated
  * pile, an extra pile doesn't count: it may be a discard pile as well as a hand.
  */
@@ -2174,9 +2184,11 @@ export function draftDone(state: GameState, seat: Seat): boolean {
 export interface SettingPreview {
   /** Cards that would leave each player's board for their team (fewer slots or rows). */
   benched: Record<Seat, number>
+  /** Cards that would stay on each player's board but in another slot (fewer slots packs a row). */
+  moved: Record<Seat, number>
   /** Players whose draft would be done who still need cards now. */
   draftsDone: Seat[]
-  /** Players who can put another character on the board now and could not after. */
+  /** Players who can put another character on the board now and could not after: the limit, or no free slot. */
   boardsFull: Seat[]
   /** Face-up cards whose energy would change now (a new starting energy). */
   energy: number
@@ -2189,21 +2201,29 @@ export interface SettingPreview {
 
 /**
  * Dry-runs `setSetting` on a copy and compares the table before and after with the engine's own
- * checks (`boardCount`, `draftDone`, `boardFull`), so it can't drift from the reducer. Null when the
+ * checks (`draftDone`, `boardHasRoom`), so it can't drift from the reducer. Null when the
  * engine would refuse the change (out of range, or the value it already has).
  *
  * Works on a player's view too. Row, team and pile sizes are all known there, so everything is exact
  * except the energy of face-down cards: those are counted in `energyUnseen` instead of `energy`.
  */
 export function settingPreview(state: GameState, setting: GameSetting, value: number | null): SettingPreview | null {
+  // The log is the biggest part of the table and nothing here reads it: a setting only adds a line.
+  // Leaving it out spares copying it on every dry run; the reducer runs the same either way.
+  const input = state.log.length > 0 ? { ...state, log: [] } : state
   // Who acts doesn't matter to a setting, and it draws nothing at random.
-  const after = applyAction(state, { type: 'setSetting', setting, value }, { seat: 'p1', random: () => 0, now: 0 })
-  if (after === state) return null
-  const onBoard = (game: GameState, seat: Seat) => new Set(rowsInUse(game, seat).flatMap((zone) => game.zones[zone]))
+  const after = applyAction(input, { type: 'setSetting', setting, value }, { seat: 'p1', random: () => 0, now: 0 })
+  if (after === input) return null
   const benched = { p1: 0, p2: 0 }
+  const moved = { p1: 0, p2: 0 }
   for (const seat of SEATS) {
-    const now = onBoard(after, seat)
-    benched[seat] = [...onBoard(state, seat)].filter((id) => !now.has(id)).length
+    for (const zone of rowsInUse(state, seat)) {
+      for (const id of state.zones[zone]) {
+        const where = findZone(after, id)
+        if (!where || !rowsInUse(after, seat).includes(where)) benched[seat]++
+        else if (where !== zone || after.cards[id].slot !== state.cards[id].slot) moved[seat]++
+      }
+    }
   }
   let energy = 0
   let energyUnseen = 0
@@ -2217,8 +2237,9 @@ export function settingPreview(state: GameState, setting: GameSetting, value: nu
   }
   return {
     benched,
+    moved,
     draftsDone: SEATS.filter((seat) => !draftDone(state, seat) && draftDone(after, seat)),
-    boardsFull: SEATS.filter((seat) => !boardFull(state, seat) && boardFull(after, seat)),
+    boardsFull: SEATS.filter((seat) => boardHasRoom(state, seat) && !boardHasRoom(after, seat)),
     energy,
     energyUnseen,
   }
