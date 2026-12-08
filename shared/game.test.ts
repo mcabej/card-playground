@@ -44,6 +44,7 @@ import {
   mergeCharacterEdit,
   NOTE_MAX,
   upgradeGame,
+  usesPool,
   viewFor,
   DEFAULT_PILES,
   DEFAULT_ZONE_NAMES,
@@ -60,6 +61,7 @@ import {
   type GameSetting,
   type GameResult,
   type GameState,
+  type ZoneId,
 } from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
 import { scenarioFromState } from './scenario.ts'
@@ -662,15 +664,66 @@ describe('cards in a zone the table does not use', () => {
     expect(stranded(state)).toHaveLength(4)
     const loaded = upgradeGame(state)
     expect(stranded(loaded)).toEqual([])
-    // Choices and a deck card go back to the pool they came from, as unkept choices do.
-    expect(loaded.zones.pool.slice(-3)).toEqual([kept, other, decked])
-    // A row or pile card goes to its owner's team, as when a row or pile is taken away, without its slot.
-    expect(loaded.zones['p1.team']).toEqual([rowed])
+    // In "Take turns" the pool is open to both players, so choices and a deck card, hidden there, go
+    // to their owner's team instead. A row or pile card goes to its owner's team, as when a row or
+    // pile is taken away, without its slot.
+    expect(loaded.zones['p1.team']).toEqual([kept, other, rowed])
     expect(loaded.cards[rowed].slot).toBeUndefined()
-    expect(loaded.zones['p2.team']).toEqual([piled])
+    expect(loaded.zones['p2.team']).toEqual([decked, piled])
     expect(cardCount(loaded)).toBe(cardCount(state))
     // Nothing left to place: the same object back.
     expect(upgradeGame(loaded)).toBe(loaded)
+  })
+
+  /** Every card `seat` sees face up, by id, with what the view shows of it. */
+  const seen = (state: GameState, seat: 'p1' | 'p2') => {
+    const view = viewFor(state, seat)
+    return new Map(Object.values(view.cards).filter((card) => !card.hidden).map((card) => [card.id, JSON.stringify(card)]))
+  }
+
+  /**
+   * Legacy rooms with a card in every zone `placeCards` handles, for each mode: unused draft zones
+   * (decks and choices in "Take turns", the pool elsewhere, choices in "Own deck"), a row past the row
+   * count, and a secret and an open pile that are off.
+   */
+  const legacyTables = () =>
+    DRAFT_MODES.map((mode) => {
+      const state = structuredClone(createGame(SAMPLE_CHARACTERS, { mode }, () => 0))
+      const take = () => (usesPool(mode) ? state.zones.pool : state.zones['p1.deck']).shift()!
+      const put = (zone: ZoneId) => {
+        const id = take()
+        state.zones[zone].push(id)
+        return id
+      }
+      const draftZones: ZoneId[] = mode === 'sharedPool' ? ['p1.deck', 'p2.deck', 'p1.offer', 'p2.offer'] : mode === 'ownDecks' ? ['pool', 'p1.offer', 'p2.offer'] : ['pool']
+      draftZones.forEach(put)
+      state.cards[put('p2.support')].slot = 0
+      state.piles.pile1.secret = true
+      put('p1.pile1')
+      put('p2.pile2')
+      return state
+    })
+
+  it('shows no seat a card it could not see before, except a face-down deck card to its owner in "Take turns"', () => {
+    for (const state of legacyTables()) {
+      const loaded = upgradeGame(state)
+      expect(stranded(loaded), state.mode).toEqual([])
+      for (const seat of SEATS) {
+        const before = seen(state, seat)
+        // That game has no zone hidden from both players: its owner's team is the least it can show.
+        const allowed = (id: string) => state.mode === 'sharedPool' && state.zones[`${seat}.deck`].includes(id)
+        const revealed = [...seen(loaded, seat).keys()].filter((id) => !before.has(id) && !allowed(id))
+        expect(revealed, `${state.mode} ${seat}`).toEqual([])
+      }
+    }
+  })
+
+  it('keeps one seat\'s choices and a deck card in "Take turns" off the open pool, in their owner\'s team', () => {
+    const { state, kept, other, decked } = storedTable()
+    const loaded = upgradeGame(state)
+    expect(loaded.zones.pool).not.toContain(kept)
+    expect(loaded.zones['p1.team']).toEqual(expect.arrayContaining([kept, other]))
+    expect(loaded.zones['p2.team']).toContain(decked)
   })
 
   it("puts a pool card of a game with a set per player in the deck of the player short of it", () => {

@@ -829,7 +829,8 @@ function hasStrandedCards(state: GameState): boolean {
 /**
  * Each zone's card ids, with every card in a zone the table does not use placed where the game puts
  * cards it takes back: from a draft zone (pool, deck, choices) to their player's pool or deck, as
- * unkept choices go; from anywhere else to their owner's team, as from a row or pile taken away.
+ * unkept choices go, unless that would show a player a card hidden from them (then to the owner's
+ * team); from anywhere else to their owner's team, as from a row or pile taken away.
  * A card in the pool has no owner: with a set per player it goes to a player short of that character.
  * Placed cards go at the end, so a deck's top cards stay as they were. A card keeps any slot it had.
  */
@@ -844,7 +845,14 @@ export function placeCards(state: GameState): Record<ZoneId, string[]> {
       const seat = zoneOwner(zone) ?? (held('p2') < held('p1') ? 'p2' : 'p1')
       const kind = zoneKind(zone)
       const draft = kind === 'pool' || kind === 'deck' || kind === 'offer'
-      zones[draft ? reserveZone(state.mode, seat) : zoneId(seat, 'team')].push(id)
+      const team = zoneId(seat, 'team')
+      const back = draft ? reserveZone(state.mode, seat) : team
+      // Placing a card must not show a player one they could not see. In "Take turns" the reserve is
+      // the open pool, which would show a seat's choices to the other player and a face-down deck card
+      // to both: those go to the owner's team, hidden from the other player. That game has no zone
+      // hidden from both, so a deck card's owner does see it: the least any place there shows.
+      const reveals = SEATS.some((viewer) => isSecretFrom(state, zone, viewer) && !isSecretFrom(state, back, viewer))
+      zones[reveals ? team : back].push(id)
     }
   }
   return zones

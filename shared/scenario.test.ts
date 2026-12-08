@@ -498,7 +498,7 @@ describe('parseScenario', () => {
     expect(errorFor(hidden)).toBe('This scenario has cards in p1.deck, which is not in use on its table')
   })
 
-  it('is made from a table with cards where its draft mode has no screen, putting them back where unkept cards go', () => {
+  it('is made from a table with cards where its draft mode has no screen, placing them as a room load does', () => {
     const state = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0)
     const [offered, decked] = state.zones.pool
     // Moves and deals into such a zone are refused...
@@ -510,9 +510,11 @@ describe('parseScenario', () => {
     stored.zones['p1.offer'].push(offered)
     stored.zones['p2.deck'].push(decked)
     const scenario = scenarioFromState(stored, 'x')!
-    // Back in the pool they came from, as unkept choices go, and the file loads.
-    expect(Object.keys(scenario.zones)).toEqual(['pool'])
-    expect(sorted(scenario.zones.pool!)).toEqual(sorted(scenarioFromState(state, 'x')!.zones.pool!))
+    // In their owner's team, hidden from the other player as they were (the open pool would show
+    // them), and the file loads.
+    expect(Object.keys(scenario.zones)).toEqual(['pool', 'p1.team', 'p2.team'])
+    expect(scenario.zones['p1.team']).toHaveLength(1)
+    expect(scenario.zones['p2.team']).toHaveLength(1)
     expect(readScenario(JSON.parse(JSON.stringify(scenario)))).toEqual({ ok: true, scenario })
 
     // In an "Own deck" game a card in the unused pool goes to the deck of a player short of that character.
