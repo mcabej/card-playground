@@ -50,57 +50,16 @@ export function aiConfigured(env: Env): boolean {
  */
 export function claudeModel(env: Env, signal: AbortSignal, options: { fetch?: typeof fetch; stallMs?: number } = {}): AiModel {
   const { fetch: send = fetch, stallMs = AI_STALL_MS } = options
-  // Runs whenever any part of an answer arrives, to restart the current call's stall timer.
-  let heard = () => {}
-  // Runs when a response's body is over (ended, failed or cancelled), to stop that timer: the SDK may
-  // then wait before trying again, and that wait is no stall.
-  let rest = () => {}
+  const stalls = stallWatch(send, stallMs)
   const client = new Anthropic({
     apiKey: env.ANTHROPIC_API_KEY,
     timeout: AI_CALL_TIMEOUT_MS,
     maxRetries: 1,
-    // Watches the raw bytes, not the SDK's events: the SDK drops pings, which are what keep a quiet stream alive.
-    // Every body is watched, a failed response's too, so a body that goes silent is never waited on for long.
-    fetch: async (url, init) => {
-      const response = await send(url, init)
-      heard()
-      if (!response.body) {
-        rest()
-        return response
-      }
-      const reader = response.body.getReader()
-      const watched = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          try {
-            const { done, value } = await reader.read()
-            if (done) {
-              rest()
-              controller.close()
-            } else {
-              heard()
-              controller.enqueue(value)
-            }
-          } catch (error) {
-            rest()
-            controller.error(error)
-          }
-        },
-        cancel(reason) {
-          rest()
-          return reader.cancel(reason)
-        },
-      })
-      return new Response(watched, { status: response.status, statusText: response.statusText, headers: response.headers })
-    },
+    fetch: stalls.fetch,
   })
   return async (messages, maxTokens) => {
     const stalled = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    heard = () => {
-      clearTimeout(timer)
-      timer = setTimeout(() => stalled.abort(), stallMs)
-    }
-    rest = () => clearTimeout(timer)
+    stalls.watch(() => stalled.abort())
     try {
       // Streamed, so a long answer (a whole new card set) is not cut off by an HTTP timeout. The
       // stream is only collected: the changes still wait for the finished answer and its stop reason.
@@ -128,10 +87,60 @@ export function claudeModel(env: Env, signal: AbortSignal, options: { fetch?: ty
       }
       throw explain(error)
     } finally {
-      clearTimeout(timer)
-      heard = () => {}
-      rest = () => {}
+      stalls.stop()
     }
+  }
+}
+
+/**
+ * Watches the raw bytes of every response, not the SDK's events: the SDK drops pings, which are what
+ * keep a quiet stream alive. A timer runs only while someone is waiting for the next bytes: it starts
+ * when a read asks for them and stops when they come, so time nobody is reading (the SDK working, or
+ * waiting before a retry with a failed response it never read) is never counted, whatever the SDK
+ * does with that body. `watch` says what to do on a stall; `stop` ends the watch and every timer.
+ */
+export function stallWatch(send: typeof fetch, stallMs: number) {
+  const timers = new Set<ReturnType<typeof setTimeout>>()
+  let onStall: (() => void) | null = null
+  const watchedFetch = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const response = await send(url, init)
+    if (!response.body) return response
+    const reader = response.body.getReader()
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          const stall = onStall
+          const timer = stall ? setTimeout(stall, stallMs) : undefined
+          if (timer !== undefined) timers.add(timer)
+          try {
+            const { done, value } = await reader.read()
+            if (done) controller.close()
+            else controller.enqueue(value)
+          } catch (error) {
+            controller.error(error)
+          } finally {
+            clearTimeout(timer)
+            if (timer !== undefined) timers.delete(timer)
+          }
+        },
+        cancel: (reason) => reader.cancel(reason),
+      },
+      // Nothing is read ahead: a read happens only when the consumer asks for one.
+      { highWaterMark: 0 },
+    )
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+  }
+  return {
+    fetch: watchedFetch,
+    watch(stall: () => void) {
+      onStall = stall
+    },
+    stop() {
+      onStall = null
+      for (const timer of timers) clearTimeout(timer)
+      timers.clear()
+    },
+    armed: () => timers.size > 0,
   }
 }
 

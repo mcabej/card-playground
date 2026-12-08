@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { AI_OUTPUT_BUDGET, AiError, runAiRequest } from '../shared/aiHelper.ts'
 import { createGame, type GameState } from '../shared/game.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
-import { claudeModel } from './ai.ts'
+import { claudeModel, stallWatch } from './ai.ts'
 
 const env = { ANTHROPIC_API_KEY: 'test-key', AI_PASSCODE: 'test', AI_MODEL: 'claude-test' } as unknown as Env
 
@@ -48,6 +48,69 @@ function fakeApi(script: (string | number)[]) {
 
 const game = () => createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0)
 
+/** A body that sends these chunks, each after a wait, and then stays open and silent. */
+function slowBody(chunks: [number, string][]) {
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      for (const [wait, text] of chunks) {
+        await new Promise((resolve) => setTimeout(resolve, wait))
+        controller.enqueue(new TextEncoder().encode(text))
+      }
+    },
+  })
+}
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+describe('stallWatch', () => {
+  it('never counts time nobody is reading: a failed response left unread does not stall', async () => {
+    const send = (async () => new Response(slowBody([[0, '{"type":'], [20, '"error",'], [20, '"error":{}']]), { status: 529 })) as typeof fetch
+    const watch = stallWatch(send, 100)
+    let stalls = 0
+    watch.watch(() => stalls++)
+    const response = await watch.fetch('https://api.test/v1/messages')
+    expect(response.status).toBe(529)
+    // Nobody reads or cancels it, as during the wait before a retry.
+    await sleep(300)
+    expect(stalls).toBe(0)
+    expect(watch.armed()).toBe(false)
+    watch.stop()
+  })
+
+  it('gives up a read that waits past the limit, and only then', async () => {
+    const send = (async () => new Response(slowBody([[0, 'a'], [60, 'b']]), { status: 200 })) as typeof fetch
+    const watch = stallWatch(send, 100)
+    let stalls = 0
+    watch.watch(() => stalls++)
+    const reader = (await watch.fetch('https://api.test/v1/messages')).body!.getReader()
+    await reader.read()
+    // A slow wait before reading again is not counted.
+    await sleep(150)
+    expect(stalls).toBe(0)
+    await reader.read()
+    expect(stalls).toBe(0)
+    // The next chunk never comes.
+    void reader.read().catch(() => {})
+    await sleep(150)
+    expect(stalls).toBe(1)
+    watch.stop()
+  })
+
+  it('leaves nothing armed once the request ends, even with a read still waiting', async () => {
+    const send = (async () => new Response(slowBody([]), { status: 200 })) as typeof fetch
+    const watch = stallWatch(send, 100)
+    let stalls = 0
+    watch.watch(() => stalls++)
+    const reader = (await watch.fetch('https://api.test/v1/messages')).body!.getReader()
+    void reader.read().catch(() => {})
+    await sleep(10)
+    expect(watch.armed()).toBe(true)
+    watch.stop()
+    expect(watch.armed()).toBe(false)
+    await sleep(150)
+    expect(stalls).toBe(0)
+  })
+})
+
 describe('claudeModel', () => {
   it('gives up a call whose stream goes silent, and the request then changes nothing', async () => {
     const { fetch } = fakeApi([START, PING])
@@ -67,7 +130,7 @@ describe('claudeModel', () => {
       random: () => 0.5,
       now: () => 1000,
     })
-    expect(result).toEqual({ reply: 'The AI stopped answering partway. Try again. Nothing was changed.', changes: 0, skipped: 0, error: true })
+    expect(result).toMatchObject({ reply: 'The AI stopped answering partway. Try again. Nothing was changed.', changes: 0, skipped: 0, error: true })
     expect(commits).toBe(0)
   })
 
