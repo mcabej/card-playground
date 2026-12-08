@@ -1,5 +1,13 @@
 import { DurableObject } from 'cloudflare:workers'
-import { applyAction, createGame, SEATS, type ActionContext, type GameState, type Seat } from '../shared/game.ts'
+import {
+  applyAction,
+  createGame,
+  SEATS,
+  upgradeGame,
+  type ActionContext,
+  type GameState,
+  type Seat,
+} from '../shared/game.ts'
 import { isRoomId, parseClientMessage, type ServerMessage } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
 
@@ -47,8 +55,13 @@ export class GameRoom extends DurableObject<Env> {
     super(ctx, env)
     ctx.blockConcurrencyWhile(async () => {
       const stored = await ctx.storage.get(['game', 'history', 'seats'])
-      this.game = (stored.get('game') as GameState | undefined) ?? newGame()
-      this.history = (stored.get('history') as HistoryEntry[] | undefined) ?? []
+      const saved = stored.get('game') as GameState | undefined
+      this.game = saved ? upgradeGame(saved) : newGame()
+      // Undo restores old states, so they need the same upgrade.
+      this.history = ((stored.get('history') as HistoryEntry[] | undefined) ?? []).map((entry) => ({
+        ...entry,
+        state: upgradeGame(entry.state),
+      }))
       this.seats = (stored.get('seats') as Record<Seat, string | null> | undefined) ?? { p1: null, p2: null }
     })
   }

@@ -6,7 +6,9 @@ import {
   canMoveCard,
   cardInSlot,
   createGame,
+  draftDone,
   findZone,
+  upgradeGame,
   type Action,
   type ActionContext,
   type GameState,
@@ -436,5 +438,101 @@ describe('board limit', () => {
   it('can be changed with a new game', () => {
     const state = applyAction(sharedGame(), { type: 'newGame', mode: 'sharedPool', boardLimit: 3 }, ctx())
     expect(state.boardLimit).toBe(3)
+  })
+})
+
+describe('screens', () => {
+  /** Alternate picks from the shared pool, p1 first, until each player has `each` characters. */
+  const draftShared = (state: GameState, each: number) => {
+    for (let i = 0; i < each * 2; i++) {
+      state = applyAction(state, { type: 'randomPick', seat: state.draftTurn }, ctx({ seat: state.draftTurn }))
+    }
+    return state
+  }
+  const limit3 = (screenSync?: 'together' | 'separate') =>
+    createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool', boardLimit: 3, screenSync }, () => 0)
+
+  it('starts both players on the draft screen, switching together', () => {
+    const state = sharedGame()
+    expect(state.players.p1.screen).toBe('draft')
+    expect(state.players.p2.screen).toBe('draft')
+    expect(state.screenSync).toBe('together')
+  })
+
+  it('moves both players to the battle once both teams are drafted', () => {
+    let state = limit3()
+    state = draftShared(state, 2)
+    state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx({ seat: 'p1' }))
+    // p1 is done, p2 is not: everyone stays on the draft.
+    expect(state.players.p1.screen).toBe('draft')
+    state = applyAction(state, { type: 'randomPick', seat: 'p2' }, ctx({ seat: 'p2' }))
+    expect(state.players.p1.screen).toBe('battle')
+    expect(state.players.p2.screen).toBe('battle')
+    expect(state.log.at(-1)?.text).toBe('made the last pick. On to the battle!')
+  })
+
+  it('moves each player on their own when screens switch separately', () => {
+    let state = limit3('separate')
+    state = draftShared(state, 2)
+    state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx({ seat: 'p1' }))
+    expect(state.players.p1.screen).toBe('battle')
+    expect(state.players.p2.screen).toBe('draft')
+  })
+
+  it('lets a player go back to the draft without being sent straight back', () => {
+    let state = draftShared(limit3('separate'), 3)
+    state = applyAction(state, { type: 'setScreen', screen: 'draft' }, ctx({ seat: 'p1' }))
+    expect(state.players.p1.screen).toBe('draft')
+    expect(state.players.p2.screen).toBe('battle')
+    // Placing a character is not a finished draft, so p1 stays where they are.
+    const cardId = state.zones['p1.team'][0]
+    state = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard' }, ctx({ seat: 'p1' }))
+    expect(state.players.p1.screen).toBe('draft')
+  })
+
+  it('switches both players at once when screens are together', () => {
+    const state = applyAction(sharedGame(), { type: 'setScreen', screen: 'battle' }, ctx({ seat: 'p2' }))
+    expect(state.players.p1.screen).toBe('battle')
+    expect(state.players.p2.screen).toBe('battle')
+    expect(applyAction(state, { type: 'setScreen', screen: 'battle' }, ctx())).toBe(state)
+  })
+
+  it('lines both players up on the switcher’s screen when changing to together', () => {
+    let state = applyAction(limit3('separate'), { type: 'setScreen', screen: 'battle' }, ctx({ seat: 'p2' }))
+    expect(state.players.p1.screen).toBe('draft')
+    state = applyAction(state, { type: 'setScreenSync', sync: 'together' }, ctx({ seat: 'p2' }))
+    expect(state.screenSync).toBe('together')
+    expect(state.players.p1.screen).toBe('battle')
+  })
+
+  it('puts everyone back on the draft for a new game and keeps the setting unless changed', () => {
+    let state = applyAction(limit3('separate'), { type: 'setScreen', screen: 'battle' }, ctx())
+    state = applyAction(state, { type: 'newGame', mode: 'ownDecks' }, ctx())
+    expect(state.players.p1.screen).toBe('draft')
+    expect(state.screenSync).toBe('separate')
+    state = applyAction(state, { type: 'newGame', mode: 'ownDecks', screenSync: 'together' }, ctx())
+    expect(state.screenSync).toBe('together')
+  })
+
+  it('counts an own-deck draft as done once the board limit is drawn', () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks', screenSync: 'separate' }, () => 0)
+    state = applyAction(state, { type: 'draw', seat: 'p1', count: 5 }, ctx())
+    expect(draftDone(state, 'p1')).toBe(true)
+    expect(state.players.p1.screen).toBe('battle')
+    // Drawing reinforcements later changes nothing about the screen.
+    state = applyAction(state, { type: 'setScreen', screen: 'draft' }, ctx())
+    state = applyAction(state, { type: 'draw', seat: 'p1', count: 1 }, ctx())
+    expect(state.players.p1.screen).toBe('draft')
+  })
+
+  it('upgrades a game saved before screens existed', () => {
+    const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
+    delete old.screenSync
+    old.players = { p1: { name: 'Josh' }, p2: { name: 'Sam' } }
+    const state = upgradeGame(old as unknown as GameState)
+    expect(state.screenSync).toBe('together')
+    expect(state.players.p1).toEqual({ name: 'Josh', screen: 'draft' })
+    const current = sharedGame()
+    expect(upgradeGame(current)).toBe(current)
   })
 })
