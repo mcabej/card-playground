@@ -9,11 +9,12 @@ import {
   type GameState,
   type Seat,
 } from '../shared/game.ts'
-import { MAX_TRANSCRIPT, runAiRequest } from '../shared/aiHelper.ts'
+import { runAiRequest } from '../shared/aiHelper.ts'
 import { HISTORY_PREFIX, keyLegacyHistory, pushHistory, type StoredEntry } from '../shared/history.ts'
-import { isRoomId, parseClientMessage, type AiEntry, type ServerMessage } from '../shared/protocol.ts'
+import { isRoomId, parseClientMessage, type AiEntry, type AiReason, type ServerMessage } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
+import { addEntry, loadTranscript } from './transcript.ts'
 
 const ROOM_SOCKET = /^\/api\/rooms\/([^/]+)\/ws$/
 
@@ -124,13 +125,8 @@ export class GameRoom extends DurableObject<Env> {
       this.history = history.map(({ key, value }) => ({ key, value: { ...value, state: upgradeGame(value.state) } }))
       this.seats = (stored.get('seats') as Record<Seat, string | null> | undefined) ?? { p1: null, p2: null }
       this.aiGuard = loadAiGuard(stored.get('ai:guard'))
-      const transcript = (stored.get('ai:transcript') as AiEntry[] | undefined) ?? []
-      const last = transcript.at(-1)
-      // A question with no answer: the room restarted while the AI was working on it.
-      this.transcript =
-        last?.from === 'player'
-          ? addEntry(transcript, { seat: last.seat, from: 'ai', text: 'The AI helper was interrupted, so nothing was changed. Ask again.', error: true })
-          : transcript
+      // A question with no answer gets one: the room restarted while the AI was working on it.
+      this.transcript = loadTranscript(stored.get('ai:transcript') as AiEntry[] | undefined)
     })
   }
 
@@ -186,7 +182,7 @@ export class GameRoom extends DurableObject<Env> {
     if (!seat) return
 
     if (message.type === 'askAi') {
-      await this.askAi(ws, seat, message.text, message.passcode)
+      await this.askAi(ws, seat, message.id, message.text, message.passcode)
       return
     }
 
@@ -245,13 +241,20 @@ export class GameRoom extends DurableObject<Env> {
    * meanwhile. The AI works on its own copy of the game; when it is done, its changes are made on
    * the game as it is then, all at once, as one undo step for the player who asked.
    */
-  private async askAi(ws: WebSocket, seat: Seat, text: string, passcode: string) {
-    const answer = (ok: boolean, message: string) => this.send(ws, { type: 'aiResult', ok, message })
+  private async askAi(ws: WebSocket, seat: Seat, id: string, text: string, passcode: string) {
+    // To every socket of this seat, not just the one that asked: after a reconnect the asker is on a
+    // new one. The id tells the asking tab its own answer apart from another tab's.
+    const answer = (reason: AiReason, message: string, changes = 0) => {
+      const result: ServerMessage = { type: 'aiResult', id, ok: reason === 'ok', reason, message, changes }
+      for (const socket of this.ctx.getWebSockets()) {
+        if (socket === ws || (socket.deserializeAttachment() as SocketInfo).seat === seat) this.send(socket, result)
+      }
+    }
     const locked = () => this.aiGuard.lockedUntil[seat] > Date.now()
-    if (!aiConfigured(this.env)) return answer(false, 'The AI helper is not set up for this game.')
-    if (locked()) return answer(false, 'Too many wrong passcodes. Try again in a few minutes.')
+    if (!aiConfigured(this.env)) return answer('notSetUp', 'The AI helper is not set up for this game.')
+    if (locked()) return answer('locked', 'Too many wrong passcodes. Try again in a few minutes.')
     // One check per seat at a time, so a burst of guesses can't all start before the lock is set.
-    if (this.checking.has(seat)) return answer(false, 'Still checking your last passcode. Wait a moment.')
+    if (this.checking.has(seat)) return answer('checking', 'Still checking your last passcode. Wait a moment.')
     this.checking.add(seat)
     let matches: boolean
     try {
@@ -261,7 +264,7 @@ export class GameRoom extends DurableObject<Env> {
     }
     // From here on nothing waits until the request is marked as running, so two can't both start.
     // The lock may have been set while the check waited, so look again.
-    if (locked()) return answer(false, 'Too many wrong passcodes. Try again in a few minutes.')
+    if (locked()) return answer('locked', 'Too many wrong passcodes. Try again in a few minutes.')
     const now = Date.now()
     const { fails, lockedUntil } = this.aiGuard
     if (!matches) {
@@ -273,20 +276,20 @@ export class GameRoom extends DurableObject<Env> {
         lockedUntil: lock ? { ...lockedUntil, [seat]: now + PASSCODE_LOCK_MS } : lockedUntil,
       }
       if (this.save(() => this.ctx.storage.kv.put('ai:guard', guard))) this.aiGuard = guard
-      return answer(false, 'Wrong passcode.')
+      return answer('wrongPasscode', 'Wrong passcode.')
     }
-    if (this.aiSeat) return answer(false, 'The AI is still working on a request. Wait for it to finish.')
+    if (this.aiSeat) return answer('busy', 'The AI is still working on a request. Wait for it to finish.')
     const recent = this.aiGuard.recent.filter((at) => at > now - HOUR_MS)
-    if (recent.length >= MAX_AI_REQUESTS_PER_HOUR) return answer(false, 'This game has asked the AI a lot this hour. Try again later.')
+    if (recent.length >= MAX_AI_REQUESTS_PER_HOUR) return answer('hourlyLimit', 'This game has asked the AI a lot this hour. Try again later.')
 
     const guard: AiGuard = { fails: { ...fails, [seat]: 0 }, lockedUntil: { ...lockedUntil, [seat]: 0 }, recent: [...recent, now] }
     const before = this.transcript
-    const asked = addEntry(before, { seat, from: 'player', text })
+    const asked = addEntry(before, { seat, from: 'player', text, requestId: id })
     const saved = this.save(() => {
       this.ctx.storage.kv.put('ai:guard', guard)
       this.ctx.storage.kv.put('ai:transcript', asked)
     })
-    if (!saved) return answer(false, 'Something went wrong. Try again.')
+    if (!saved) return answer('saveFailed', 'Something went wrong. Try again.')
     this.aiGuard = guard
     this.transcript = asked
     this.aiSeat = seat
@@ -295,6 +298,7 @@ export class GameRoom extends DurableObject<Env> {
     let reply: AiEntry['text'] = 'Something went wrong, so nothing was changed. Try again.'
     let failed = true
     let skipped = 0
+    let changes = 0
     // Set once the reply is stored with the changes, so it isn't added again below.
     let answered = false
     // Cleared when the request ends, so a finished request leaves no timer keeping the room awake.
@@ -316,7 +320,7 @@ export class GameRoom extends DurableObject<Env> {
             const { history, dropped } = pushHistory(this.history, { state: this.game, by: seat })
             const added = history.at(-1)!
             // The reply goes in the same transaction: changes never land next to an unanswered question.
-            const chat = addEntry(this.transcript, { seat, from: 'ai', text })
+            const chat = addEntry(this.transcript, { seat, from: 'ai', text, requestId: id, changed: true })
             const ok = this.save(() => {
               this.ctx.storage.kv.put('game', next)
               this.ctx.storage.kv.put(added.key, added.value)
@@ -336,16 +340,17 @@ export class GameRoom extends DurableObject<Env> {
       reply = result.reply
       failed = result.error
       skipped = result.skipped
+      changes = result.changes
     } finally {
       clearTimeout(timer)
       this.aiSeat = null
       if (!answered) {
-        const chat = addEntry(this.transcript, { seat, from: 'ai', text: reply, ...(failed ? { error: true as const } : {}) })
+        const chat = addEntry(this.transcript, { seat, from: 'ai', text: reply, requestId: id, ...(failed ? { error: true as const } : {}) })
         if (this.save(() => this.ctx.storage.kv.put('ai:transcript', chat))) this.transcript = chat
       }
       this.broadcastAi()
       // The asker hears which changes could not be made, not just "Done."
-      answer(!failed, failed || skipped > 0 ? reply : 'Done.')
+      answer(failed ? 'failed' : 'ok', failed || skipped > 0 ? reply : 'Done.', changes)
       await this.keepAliveAfterSave()
     }
   }
@@ -437,12 +442,6 @@ export class GameRoom extends DurableObject<Env> {
       // The socket closed in the meantime; it will be cleaned up.
     }
   }
-}
-
-/** The chat with one more entry, keeping the newest MAX_TRANSCRIPT. */
-function addEntry(transcript: AiEntry[], entry: Omit<AiEntry, 'id' | 'at'>): AiEntry[] {
-  const id = (transcript.at(-1)?.id ?? 0) + 1
-  return [...transcript, { id, at: Date.now(), ...entry }].slice(-MAX_TRANSCRIPT)
 }
 
 function newGame(): GameState {

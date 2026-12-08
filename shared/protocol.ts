@@ -42,13 +42,49 @@ export type ClientMessage =
   | { type: 'hello'; token: string; name: string }
   | { type: 'action'; action: Action }
   | { type: 'undo' }
-  /** Asks the AI helper to change the game. Only the player who sends it sees the passcode. */
-  | { type: 'askAi'; text: string; passcode: string }
+  /**
+   * Asks the AI helper to change the game. Only the player who sends it sees the passcode. `id` is
+   * made by the browser, so it can tell its own request's question, reply and result from any other.
+   */
+  | { type: 'askAi'; id: string; text: string; passcode: string }
 
 /** Longest request to the AI helper a player may type. */
 export const MAX_AI_TEXT = 500
 /** Longest AI passcode a browser may send. */
 export const MAX_AI_PASSCODE = 200
+
+// Letters, digits, - and _ only: it is stored and sent to both players, so nothing else gets in.
+const AI_REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/
+
+export function isAiRequestId(value: unknown): value is string {
+  return typeof value === 'string' && AI_REQUEST_ID.test(value)
+}
+
+/** A new request id. getRandomValues, unlike randomUUID, also works on a plain-http LAN address (an iPad in dev). */
+export function newAiRequestId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Why a request ended, for the browser to act on (the message is only for people). `ok` is the only
+ * success; every reason but `failed` and `ok` comes before the room took the request.
+ */
+export type AiReason =
+  | 'ok'
+  /** No API key, passcode or model on this Worker. */
+  | 'notSetUp'
+  /** Too many wrong passcodes from this seat lately. */
+  | 'locked'
+  /** This seat's previous passcode is still being checked. */
+  | 'checking'
+  | 'wrongPasscode'
+  /** Another request is running. */
+  | 'busy'
+  | 'hourlyLimit'
+  /** Storing the question failed, so the request never started. */
+  | 'saveFailed'
+  /** Taken, but the model call or storing its changes failed: nothing changed. */
+  | 'failed'
 
 /** One line in the AI helper chat both players see. */
 export interface AiEntry {
@@ -60,6 +96,10 @@ export interface AiEntry {
   text: string
   /** Set on a reply that says something went wrong. */
   error?: true
+  /** The request this question or reply belongs to. Missing in chats stored before requests had ids. */
+  requestId?: string
+  /** Set on a reply whose request changed the table (one undo step for the player who asked). */
+  changed?: true
 }
 
 export type ServerMessage =
@@ -85,8 +125,8 @@ export type ServerMessage =
       thinking: Seat | null
       transcript: AiEntry[]
     }
-  /** The answer to this browser's own request: done, or why it failed (wrong passcode, busy...). */
-  | { type: 'aiResult'; ok: boolean; message: string }
+  /** The answer to this browser's own request (`id` is the request's): done, or why it failed. */
+  | { type: 'aiResult'; id: string; ok: boolean; reason: AiReason; message: string; changes: number }
 
 const ROOM_ID = /^[a-z0-9]{4,12}$/
 
@@ -132,8 +172,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     }
     case 'askAi': {
       const text = typeof value.text === 'string' ? value.text.trim() : ''
-      if (!text || text.length > MAX_AI_TEXT || !isShortString(value.passcode, MAX_AI_PASSCODE)) return null
-      return { type: 'askAi', text, passcode: value.passcode }
+      if (!text || text.length > MAX_AI_TEXT || !isShortString(value.passcode, MAX_AI_PASSCODE) || !isAiRequestId(value.id)) return null
+      return { type: 'askAi', id: value.id, text, passcode: value.passcode }
     }
     default:
       return null

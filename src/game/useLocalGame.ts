@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { applyAction, createGame, type Action, type GameState, type Seat } from '../../shared/game.ts'
-import type { AiEntry } from '../../shared/protocol.ts'
+import type { AiEntry, ServerMessage } from '../../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../../shared/sampleCharacters.ts'
 
 /** What the board needs from a game, wherever the game actually runs. */
@@ -21,10 +21,15 @@ export interface AiChat {
   thinking: Seat | null
   /** Shared by both players, oldest first. */
   transcript: AiEntry[]
-  /** The answer to this browser's own last request: done, or what went wrong (wrong passcode, busy...). */
-  lastResult: { ok: boolean; message: string } | null
-  ask: (text: string, passcode: string) => void
+  /** Whether the room's connection is up. A request sent while it is down would be lost. */
+  connected: boolean
+  /** The latest answer to a request from this seat: done, or what went wrong. Its id says which request. */
+  lastResult: AiResult | null
+  /** Sends a request with an id made by the browser. False when it could not be sent (no connection). */
+  ask: (id: string, text: string, passcode: string) => boolean
 }
+
+export type AiResult = Omit<Extract<ServerMessage, { type: 'aiResult' }>, 'type'>
 
 const MAX_UNDO = 50
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Action, GameState, Seat } from '../../shared/game.ts'
 import type { ClientMessage, ServerMessage } from '../../shared/protocol.ts'
-import type { AiChat, GameApi } from './useLocalGame.ts'
+import type { AiChat, AiResult, GameApi } from './useLocalGame.ts'
 
 export type RoomStatus = 'connecting' | 'open' | 'reconnecting' | 'full'
 
@@ -22,7 +22,7 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
   const [status, setStatus] = useState<RoomStatus>('connecting')
   const [latest, setLatest] = useState<Extract<ServerMessage, { type: 'state' }> | null>(null)
   const [aiChat, setAiChat] = useState<Extract<ServerMessage, { type: 'ai' }> | null>(null)
-  const [aiResult, setAiResult] = useState<AiChat['lastResult']>(null)
+  const [aiResult, setAiResult] = useState<AiResult | null>(null)
   const socket = useRef<WebSocket | null>(null)
 
   useEffect(() => {
@@ -50,7 +50,7 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
           return
         }
         if (message.type === 'aiResult') {
-          setAiResult({ ok: message.ok, message: message.message })
+          setAiResult({ id: message.id, ok: message.ok, reason: message.reason, message: message.message, changes: message.changes })
           return
         }
         setLatest(message)
@@ -72,21 +72,26 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
     }
   }, [roomId, token, name])
 
+  /** False when the socket is not open, so the message was not sent. */
   const send = useCallback((message: ClientMessage) => {
-    if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message))
+    if (socket.current?.readyState !== WebSocket.OPEN) return false
+    socket.current.send(JSON.stringify(message))
+    return true
   }, [])
   const dispatch = useCallback((action: Action) => send({ type: 'action', action }), [send])
   const undo = useCallback(() => send({ type: 'undo' }), [send])
-  const ask = useCallback(
-    (text: string, passcode: string) => {
-      setAiResult(null)
-      send({ type: 'askAi', text, passcode })
-    },
-    [send],
-  )
+  const ask = useCallback((id: string, text: string, passcode: string) => send({ type: 'askAi', id, text, passcode }), [send])
 
   const ai: AiChat | null = aiChat
-    ? { available: aiChat.available, thinking: aiChat.thinking, transcript: aiChat.transcript, lastResult: aiResult, ask }
+    ? {
+        available: aiChat.available,
+        thinking: aiChat.thinking,
+        transcript: aiChat.transcript,
+        // Open once the room has sent the state on this connection, so a request can't go to a socket that is gone.
+        connected: status === 'open',
+        lastResult: aiResult,
+        ask,
+      }
     : null
 
   const game: GameApi | null = latest

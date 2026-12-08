@@ -157,11 +157,39 @@ button {
 .board.has-ai {
   --side-w: 250px;
   --draft-side-w: 280px;
+  /* Restated, so they follow a --card-h changed for the panel: they keep the value worked out where they are set. */
+  --card-w: calc(var(--card-h) * 0.72);
+  --card-sm-h: calc(var(--card-h) * 0.7);
+  --card-sm-w: calc(var(--card-sm-h) * 0.72);
   grid-template-columns: minmax(0, 1fr) var(--ai-w, 320px);
 }
 
 .board.has-ai > .topbar {
   grid-column: 1 / -1;
+}
+
+/* With the panel beside it, a row of 5 or 6 slots is wider than the field: its cards shrink until it
+   fits, rather than spill over the side column. The field takes the table's size under another name,
+   since a variable can't be worked out from itself. The width left is the screen less the panel, the
+   side column, and the field's and row's padding and borders (34px); the slots have 8px gaps. */
+@media (min-width: 861px) {
+  .board.has-ai .battle {
+    --table-card-h: var(--card-h);
+  }
+
+  .board.has-ai:has(.slot:nth-child(5)) .field {
+    --card-h: min(var(--table-card-h), (100vw - var(--ai-w, 320px) - var(--side-w) - 34px - 32px) / 5 / 0.72);
+  }
+
+  .board.has-ai:has(.slot:nth-child(6)) .field {
+    --card-h: min(var(--table-card-h), (100vw - var(--ai-w, 320px) - var(--side-w) - 34px - 40px) / 6 / 0.72);
+  }
+
+  .board.has-ai:has(.slot:nth-child(5)) .field {
+    --card-w: calc(var(--card-h) * 0.72);
+    --card-sm-h: calc(var(--card-h) * 0.7);
+    --card-sm-w: calc(var(--card-sm-h) * 0.72);
+  }
 }
 
 .ai-panel {
@@ -320,7 +348,8 @@ button {
   gap: 8px;
 }
 
-.ai-example {
+/* The .ai-panel in front of these rules makes them beat .btn, .input and .sheet-note, which come later in this file. */
+.ai-panel .ai-example {
   min-height: 44px;
   padding: 8px 12px;
   font-weight: 500;
@@ -337,11 +366,11 @@ button {
   border-top: 1px solid var(--border);
 }
 
-.ai-notice {
+.ai-panel .ai-notice {
   margin: 0;
 }
 
-.ai-input {
+.ai-panel .ai-input {
   min-height: 84px;
   padding: 10px 12px;
   line-height: 1.35;
@@ -381,14 +410,14 @@ button {
   color: var(--danger);
 }
 
-.ai-send {
+.ai-panel .ai-send {
   flex: none;
   min-width: 96px;
   min-height: 44px;
   font-size: 16px;
 }
 
-.ai-forget {
+.ai-panel .ai-forget {
   padding: 0 10px;
   color: var(--muted);
   font-size: 13px;
@@ -404,21 +433,42 @@ button {
     grid-template-rows: auto minmax(0, 1fr) auto;
   }
 
-  /* Whatever doesn't fit (the side areas) scrolls, rather than spilling under the panel. */
+  /* Whatever doesn't fit (the side areas) scrolls, rather than spilling under the panel. The side
+     column keeps its full height under the board, as on the draft screen, so it can't shrink to nothing. */
   .board.has-ai .battle {
+    grid-template-rows: max-content max-content;
     overflow-y: auto;
   }
 
-  .ai-input {
+  .board.has-ai .side {
+    overflow: visible;
+  }
+
+  .ai-panel .ai-input {
     min-height: 64px;
   }
 
-  /* A fixed height, so the board doesn't jump as the chat grows. */
+  /* A fixed height, so the board doesn't jump as the chat grows. If the compose area needs more (an
+     error and the passcode box, or an on-screen keyboard), the panel scrolls, so Send stays reachable. */
   .ai-panel {
     height: var(--ai-h);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     border-left: none;
     border-top: 1px solid var(--border);
     box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+  }
+
+  /* Some of the chat stays in sight above the compose area. */
+  .ai-panel .ai-transcript {
+    min-height: 88px;
+  }
+
+  /* The passcode box is a one-off: the panel grows for it, up to a cap, before it has to scroll. */
+  .ai-panel:has(.ai-passcode) {
+    height: auto;
+    min-height: var(--ai-h);
+    max-height: 50dvh;
   }
 
   /* Only a note to read (practice, or not set up): no need to take the space. */

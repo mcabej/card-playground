@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
+import { isAiRequestId, isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newAiRequestId, newRoomId, parseClientMessage } from './protocol.ts'
 import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, NOTE_MAX, TRACKER_LIMITS } from './game.ts'
 
 import { createGame } from './game.ts'
@@ -10,14 +10,34 @@ const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
 describe('parseClientMessage', () => {
   it('accepts a request to the AI helper, trimmed, and rejects a bad one', () => {
-    expect(parse({ type: 'askAi', text: ' Add a healer ', passcode: 'pass', extra: 1 })).toEqual({ type: 'askAi', text: 'Add a healer', passcode: 'pass' })
-    expect(parse({ type: 'askAi', text: 'x'.repeat(MAX_AI_TEXT), passcode: 'pass' })).not.toBeNull()
-    expect(parse({ type: 'askAi', text: 'x'.repeat(MAX_AI_TEXT + 1), passcode: 'pass' })).toBeNull()
-    expect(parse({ type: 'askAi', text: '   ', passcode: 'pass' })).toBeNull()
-    expect(parse({ type: 'askAi', text: 7, passcode: 'pass' })).toBeNull()
-    expect(parse({ type: 'askAi', text: 'Add a healer' })).toBeNull()
-    expect(parse({ type: 'askAi', text: 'Add a healer', passcode: '' })).toBeNull()
-    expect(parse({ type: 'askAi', text: 'Add a healer', passcode: 'x'.repeat(MAX_AI_PASSCODE + 1) })).toBeNull()
+    const id = 'req_0123-abcDEF'
+    expect(parse({ type: 'askAi', id, text: ' Add a healer ', passcode: 'pass', extra: 1 })).toEqual({ type: 'askAi', id, text: 'Add a healer', passcode: 'pass' })
+    expect(parse({ type: 'askAi', id, text: 'x'.repeat(MAX_AI_TEXT), passcode: 'pass' })).not.toBeNull()
+    expect(parse({ type: 'askAi', id, text: 'x'.repeat(MAX_AI_TEXT + 1), passcode: 'pass' })).toBeNull()
+    expect(parse({ type: 'askAi', id, text: '   ', passcode: 'pass' })).toBeNull()
+    expect(parse({ type: 'askAi', id, text: 7, passcode: 'pass' })).toBeNull()
+    expect(parse({ type: 'askAi', id, text: 'Add a healer' })).toBeNull()
+    expect(parse({ type: 'askAi', id, text: 'Add a healer', passcode: '' })).toBeNull()
+    expect(parse({ type: 'askAi', id, text: 'Add a healer', passcode: 'x'.repeat(MAX_AI_PASSCODE + 1) })).toBeNull()
+  })
+
+  it('needs a well-formed request id on a request to the AI helper', () => {
+    const ask = (id: unknown) => parse({ type: 'askAi', id, text: 'Add a healer', passcode: 'pass' })
+    expect(ask(newAiRequestId())).not.toBeNull()
+    expect(ask('a'.repeat(8))).not.toBeNull()
+    expect(ask('a'.repeat(64))).not.toBeNull()
+    expect(ask(undefined)).toBeNull()
+    expect(ask(12345678)).toBeNull()
+    expect(ask(['abcdefgh'])).toBeNull()
+    expect(ask('a'.repeat(7))).toBeNull()
+    expect(ask('a'.repeat(65))).toBeNull()
+    for (const bad of ['abcd efgh', 'abcdefgh\n', '<script>x', 'abcdéfgh', 'abcd/efgh', '../../etc']) expect(ask(bad)).toBeNull()
+  })
+
+  it('makes request ids that pass its own check and differ', () => {
+    const ids = new Set(Array.from({ length: 50 }, newAiRequestId))
+    expect(ids.size).toBe(50)
+    for (const id of ids) expect(isAiRequestId(id)).toBe(true)
   })
 
   it('accepts well-formed messages', () => {
