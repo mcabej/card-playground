@@ -39,3 +39,12 @@ export function pushHistory<T>(history: StoredEntry<T>[], value: T): { history: 
 export function keyLegacyHistory<T>(list: T[]): StoredEntry<T>[] {
   return list.slice(-MAX_HISTORY).map((value, i) => ({ key: historyKey(i + 1), value }))
 }
+
+/**
+ * The game an undo goes back to: the older snapshot, but with card ids carrying on from the newest
+ * game. Otherwise a card made after the undo could get the id of a card made before it, and a stale
+ * move from the other browser, sent before it heard of the undo, could hit the wrong card.
+ */
+export function restoreSnapshot<T extends { nextId: number }>(current: T, snapshot: T): T {
+  return snapshot.nextId >= current.nextId ? snapshot : { ...snapshot, nextId: current.nextId }
+}

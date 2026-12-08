@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { applyAction, createGame, type Action, type GameState, type Seat } from '../../shared/game.ts'
+import { restoreSnapshot } from '../../shared/history.ts'
 import type { AiEntry, ServerMessage } from '../../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../../shared/sampleCharacters.ts'
 
@@ -55,7 +56,7 @@ export function useLocalGame(seat: Seat): GameApi {
       setHistory((history) =>
         history.past.length === 0
           ? history
-          : { present: history.past[history.past.length - 1], past: history.past.slice(0, -1) },
+          : { present: restoreSnapshot(history.present, history.past[history.past.length - 1]), past: history.past.slice(0, -1) },
       ),
     [],
   )

@@ -10,7 +10,7 @@ import {
   type Seat,
 } from '../shared/game.ts'
 import { runAiRequest } from '../shared/aiHelper.ts'
-import { HISTORY_PREFIX, keyLegacyHistory, pushHistory, type StoredEntry } from '../shared/history.ts'
+import { HISTORY_PREFIX, keyLegacyHistory, pushHistory, restoreSnapshot, type StoredEntry } from '../shared/history.ts'
 import { isRoomId, parseClientMessage, type AiEntry, type AiReason, type ServerMessage } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
@@ -189,14 +189,15 @@ export class GameRoom extends DurableObject<Env> {
     if (message.type === 'undo') {
       const last = this.history.at(-1)
       if (!last || last.value.by !== seat) return
+      const restored = restoreSnapshot(this.game, last.value.state)
       // Storage first: if a write fails, the room keeps the game it has.
       const saved = this.save(() => {
-        this.ctx.storage.kv.put('game', last.value.state)
+        this.ctx.storage.kv.put('game', restored)
         this.ctx.storage.kv.delete(last.key)
       })
       if (!saved) return
       this.history.pop()
-      this.game = last.value.state
+      this.game = restored
       this.broadcast()
       await this.keepAliveAfterSave()
       return

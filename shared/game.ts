@@ -693,6 +693,11 @@ export interface GameOptions {
   trackers?: Tracker[]
   results?: GameResult[]
   names?: Record<Seat, { name: string }>
+  /**
+   * The first card id's number. A game that replaces another carries on from the old one's `nextId`,
+   * so a stale move from the other browser can never reach a new card that reuses an old id.
+   */
+  nextId?: number
 }
 
 export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
@@ -726,7 +731,7 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
       p2: { name: names.p2.name, screen: 'draft' },
     },
     log: [],
-    nextId: 1,
+    nextId: options.nextId ?? 1,
   }
 
   if (usesPool(mode)) {
@@ -1238,6 +1243,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
           trackers: state.trackers,
           results: state.results,
           names: state.players,
+          nextId: state.nextId,
         },
         ctx.random,
       )
@@ -1382,7 +1388,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers, results } = state
       // Results are by character name, so they still mean something with another card set.
       const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers, results }
-      const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
+      const fresh = createGame(defs, { ...options, names: state.players, nextId: state.nextId }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
       const count = defs.length === 1 ? '1 character' : `${defs.length} characters`
@@ -2091,8 +2097,8 @@ function addFaceDown(state: GameState, def: CharacterDef, zone: ZoneId, random: 
 
 /**
  * A new character's or marker type's id. Random, not from the name, so two characters can share a
- * name, and not from `nextId`, which restarts on a new game and goes back on undo: a reused id would
- * send a stale Delete or edit from the other browser to the wrong character or marker.
+ * name. Random also means an id that comes back on undo is never handed out again: a reused id
+ * would send a stale Delete or edit from the other browser to the wrong character or marker.
  */
 function newRandomId(prefix: string, taken: Record<string, unknown>, random: () => number): string {
   const base = `${prefix}-${Math.floor(random() * 36 ** 8).toString(36)}`
