@@ -50,6 +50,7 @@ import { SettingsSheet } from './SettingsSheet.tsx'
 import { TableStrip } from './TableStrip.tsx'
 import { TrackersSheet } from './TrackersSheet.tsx'
 import { TableMenu, type MenuItem } from './TableMenu.tsx'
+import { useSheetFocus } from './useSheetFocus.ts'
 
 interface Props {
   game: GameApi
@@ -116,10 +117,13 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [aiOpen, setAiOpen] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
   const lastDragEnd = useRef(0)
-  // Where focus goes back to when a sheet opened from the menu closes: the ☰ button.
-  const menuOpener = useRef<HTMLElement | null>(null)
-  // A sheet with a form is open: Ctrl+Z there belongs to the browser's own text undo.
-  const formOpen = cardsOpen || newGameOpen || trackersOpen || markersOpen || scenariosOpen || layoutOpen || editor !== null
+  // The AI panel is not modal. Keep its opener separately from the sheets' focus.
+  const aiOpener = useRef<HTMLElement | null>(null)
+  const sheetFocus = useSheetFocus()
+  // Ctrl+Z belongs to text editing in the menu sheets. The card detail still supports Undo for HP and markers.
+  const formOpen = cardsOpen || newGameOpen || rulesOpen || settingsOpen || trackersOpen || markersOpen ||
+    scenariosOpen || resultsOpen || layoutOpen || editor !== null
+  const sheetOpen = formOpen || selected !== null
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -161,45 +165,22 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
     if (Date.now() - lastDragEnd.current > 250) setSelected(cardId)
   }, [])
   const closeSheet = useCallback(() => setSelected(null), [])
-  const closeCards = useCallback(() => {
-    setCardsOpen(false)
-    menuOpener.current?.focus()
-  }, [])
-  const closeRules = useCallback(() => {
-    setRulesOpen(false)
-    menuOpener.current?.focus()
-  }, [])
-  const closeTrackers = useCallback(() => {
-    setTrackersOpen(false)
-    menuOpener.current?.focus()
-  }, [])
-  const closeMarkers = useCallback(() => {
-    setMarkersOpen(false)
-    menuOpener.current?.focus()
-  }, [])
-  const closeScenarios = useCallback(() => {
-    setScenariosOpen(false)
-    menuOpener.current?.focus()
-  }, [])
-  const closeSettings = useCallback(() => {
-    setSettingsOpen(false)
-    menuOpener.current?.focus()
-  }, [])
-  const closeLayout = useCallback(() => {
-    setLayoutOpen(false)
-    menuOpener.current?.focus()
-  }, [])
+  const closeCards = useCallback(() => setCardsOpen(false), [])
+  const closeRules = useCallback(() => setRulesOpen(false), [])
+  const closeTrackers = useCallback(() => setTrackersOpen(false), [])
+  const closeMarkers = useCallback(() => setMarkersOpen(false), [])
+  const closeScenarios = useCallback(() => setScenariosOpen(false), [])
+  const closeSettings = useCallback(() => setSettingsOpen(false), [])
+  const closeLayout = useCallback(() => setLayoutOpen(false), [])
+  const closeResults = useCallback(() => setResultsOpen(false), [])
+  const closeNewGame = useCallback(() => setNewGameOpen(false), [])
   const closeAi = useCallback(() => {
     setAiOpen(false)
-    menuOpener.current?.focus()
+    aiOpener.current?.focus()
   }, [])
-  const closeNewGame = () => {
-    setNewGameOpen(false)
-    menuOpener.current?.focus()
-  }
-  const openFromMenu = (open: (on: boolean) => void) => () => {
-    menuOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    open(true)
+  const openAi = () => {
+    aiOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setAiOpen(true)
   }
   const editCard = useCallback((def: CharacterDef) => setEditor({ kind: 'edit', defId: def.id, original: def }), [])
   // Someone deleted the character being edited: there is nothing left to save it to.
@@ -235,7 +216,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         onDragEnd={onDragEnd}
         onDragCancel={finishDrag}
       >
-        <div className={`board is-${screen}${aiOpen ? ' has-ai' : ''}`}>
+        <div className={`board is-${screen}${aiOpen ? ' has-ai' : ''}`} ref={sheetFocus.board} inert={sheetOpen}>
           <header className="topbar">
             <div className="topbar-start">
               <h1 className="title">
@@ -277,16 +258,16 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
               </button>
               <TableMenu
                 items={[
-                  { label: 'Cards', onSelect: openFromMenu(setCardsOpen) },
-                  { label: 'Table rules', onSelect: openFromMenu(setRulesOpen) },
-                  { label: 'Settings', onSelect: openFromMenu(setSettingsOpen) },
-                  { label: 'Trackers & turns', onSelect: openFromMenu(setTrackersOpen) },
-                  { label: 'Markers', onSelect: openFromMenu(setMarkersOpen) },
-                  { label: 'Scenarios', onSelect: openFromMenu(setScenariosOpen) },
-                  { label: 'Results', onSelect: openFromMenu(setResultsOpen) },
-                  { label: 'Layout', onSelect: openFromMenu(setLayoutOpen) },
-                  { label: 'New game', onSelect: openFromMenu(setNewGameOpen) },
-                  { label: 'AI helper', onSelect: openFromMenu(setAiOpen) },
+                  { label: 'Cards', onSelect: () => setCardsOpen(true) },
+                  { label: 'Table rules', onSelect: () => setRulesOpen(true) },
+                  { label: 'Settings', onSelect: () => setSettingsOpen(true) },
+                  { label: 'Trackers & turns', onSelect: () => setTrackersOpen(true) },
+                  { label: 'Markers', onSelect: () => setMarkersOpen(true) },
+                  { label: 'Scenarios', onSelect: () => setScenariosOpen(true) },
+                  { label: 'Results', onSelect: () => setResultsOpen(true) },
+                  { label: 'Layout', onSelect: () => setLayoutOpen(true) },
+                  { label: 'New game', onSelect: () => setNewGameOpen(true) },
+                  { label: 'AI helper', onSelect: openAi },
                   ...menuItems,
                 ]}
               />
@@ -316,55 +297,43 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
           )}
         </DragOverlay>
 
-        {/* The sheet or list under an open editor comes back when it closes. */}
-        {selected && !editor && !markersOpen && (
-          <CardSheet
-            cardId={selected}
-            state={state}
-            mySeat={seat}
-            dispatch={dispatch}
-            taps={taps}
-            onEdit={editCard}
-            // Opened from the card, the Markers sheet goes back to the card when it closes.
-            onManageMarkers={() => {
-              menuOpener.current = null
-              setMarkersOpen(true)
-            }}
-            onClose={closeSheet}
-          />
-        )}
-        {cardsOpen && !editor && <CharacterList state={state} dispatch={dispatch} onOpenEditor={setEditor} onClose={closeCards} />}
-        {editor && <CharacterEditor editor={editor} state={state} dispatch={dispatch} onClose={() => setEditor(null)} />}
-        {rulesOpen && <RulesSheet state={state} dispatch={dispatch} onClose={closeRules} />}
-        {settingsOpen && <SettingsSheet state={state} dispatch={dispatch} onClose={closeSettings} />}
-        {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
-        {markersOpen && <MarkersSheet state={state} dispatch={dispatch} onClose={closeMarkers} />}
-        {scenariosOpen && <ScenariosSheet scenarios={scenarios} outcomeOf={fullGame.outcomeOf} state={state} seat={seat} onClose={closeScenarios} />}
-        {resultsOpen && (
-          <ResultsSheet
-            state={state}
-            seat={seat}
-            dispatch={dispatch}
-            outcomeOf={fullGame.outcomeOf}
-            onClose={() => {
-              setResultsOpen(false)
-              menuOpener.current?.focus()
-            }}
-          />
-        )}
-        {layoutOpen && <LayoutSheet state={state} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeLayout} />}
-        {newGameOpen && (
-          <NewGameSheet
-            slotsPerRow={state.slotsPerRow}
-            boardLimit={state.boardLimit}
-            screenSync={state.screenSync}
-            onPick={(mode, slotsPerRow, boardLimit, screenSync) => {
-              dispatch({ type: 'newGame', mode, slotsPerRow, boardLimit, screenSync })
-              closeNewGame()
-            }}
-            onClose={closeNewGame}
-          />
-        )}
+        <div ref={sheetFocus.dialogs}>
+          {/* Hidden while a child sheet is open, so the opener is still there when focus returns. */}
+          {selected && (
+            <CardSheet
+              cardId={selected}
+              state={state}
+              mySeat={seat}
+              dispatch={dispatch}
+              taps={taps}
+              hidden={editor !== null || markersOpen}
+              onEdit={editCard}
+              onManageMarkers={() => setMarkersOpen(true)}
+              onClose={closeSheet}
+            />
+          )}
+          {cardsOpen && <CharacterList state={state} dispatch={dispatch} hidden={editor !== null} onOpenEditor={setEditor} onClose={closeCards} />}
+          {editor && <CharacterEditor editor={editor} state={state} dispatch={dispatch} onClose={() => setEditor(null)} />}
+          {rulesOpen && <RulesSheet state={state} dispatch={dispatch} onClose={closeRules} />}
+          {settingsOpen && <SettingsSheet state={state} dispatch={dispatch} onClose={closeSettings} />}
+          {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
+          {markersOpen && <MarkersSheet state={state} dispatch={dispatch} onClose={closeMarkers} />}
+          {scenariosOpen && <ScenariosSheet scenarios={scenarios} outcomeOf={fullGame.outcomeOf} state={state} seat={seat} onClose={closeScenarios} />}
+          {resultsOpen && <ResultsSheet state={state} seat={seat} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeResults} />}
+          {layoutOpen && <LayoutSheet state={state} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeLayout} />}
+          {newGameOpen && (
+            <NewGameSheet
+              slotsPerRow={state.slotsPerRow}
+              boardLimit={state.boardLimit}
+              screenSync={state.screenSync}
+              onPick={(mode, slotsPerRow, boardLimit, screenSync) => {
+                dispatch({ type: 'newGame', mode, slotsPerRow, boardLimit, screenSync })
+                closeNewGame()
+              }}
+              onClose={closeNewGame}
+            />
+          )}
+        </div>
       </DndContext>
       </LogDispatchContext.Provider>
     </SeatContext.Provider>
@@ -383,6 +352,11 @@ function NewGameSheet({ slotsPerRow, boardLimit, screenSync, onPick, onClose }: 
   const [slots, setSlots] = useState(slotsPerRow)
   const [limit, setLimit] = useState(boardLimit)
   const [sync, setSync] = useState(screenSync)
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet sheet-small" role="dialog" aria-label="New game" onClick={(event) => event.stopPropagation()}>

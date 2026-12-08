@@ -1099,6 +1099,10 @@ button {
   background: rgba(0, 0, 0, 0.55);
 }
 
+.sheet-backdrop[hidden] {
+  display: none;
+}
+
 .sheet {
   display: flex;
   flex-direction: column;

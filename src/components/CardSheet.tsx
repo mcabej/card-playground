@@ -24,6 +24,8 @@ interface Props {
   dispatch: (action: Action) => void
   /** The board's quick changes, for the markers: they outlive this sheet, so taps go out after it closes. */
   taps: PendingTaps
+  /** A child sheet is open. Keep this sheet mounted so focus can return to its opener. */
+  hidden: boolean
   /** Opens the board's character editor, which outlives this sheet. */
   onEdit: (def: CharacterDef) => void
   /** Opens the Markers sheet, which manages the marker types. */
@@ -32,15 +34,16 @@ interface Props {
 }
 
 /** Full card text plus big touch controls for HP and energy. Cards move by dragging. */
-export function CardSheet({ cardId, state, mySeat, dispatch, taps, onEdit, onManageMarkers, onClose }: Props) {
+export function CardSheet({ cardId, state, mySeat, dispatch, taps, hidden, onEdit, onManageMarkers, onClose }: Props) {
   const card = state.cards[cardId]
   const zone = findZone(state, cardId)
 
   useEffect(() => {
+    if (hidden) return
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [hidden, onClose])
 
   const def = card && state.defs[card.defId]
   if (!card || !zone || !def) return null
@@ -57,7 +60,7 @@ export function CardSheet({ cardId, state, mySeat, dispatch, taps, onEdit, onMan
   const revealed = isSecretFrom(state, zone, mySeat)
 
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
+    <div className="sheet-backdrop" hidden={hidden} onClick={onClose}>
       <div
         className="sheet"
         role="dialog"

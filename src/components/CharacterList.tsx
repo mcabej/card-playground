@@ -64,6 +64,7 @@ export function CharacterEditor({ editor, state, dispatch, onClose }: EditorProp
 interface Props {
   state: GameState
   dispatch: (action: Action) => void
+  hidden: boolean
   onOpenEditor: (editor: EditorState) => void
   onClose: () => void
 }
@@ -76,7 +77,7 @@ const TAB_NAMES: Record<Tab, string> = { characters: 'Characters', sets: 'Card s
  * Every character in the game, to edit, copy, delete or add to. Definitions are public, so it lists
  * them all. A second tab saves and loads them as card sets, kept apart so the list stays easy to scan.
  */
-export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props) {
+export function CharacterList({ state, dispatch, hidden, onOpenEditor, onClose }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('characters')
   const [setName, setSetName] = useState('')
@@ -86,13 +87,14 @@ export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props)
   if (confirming && !state.defs[confirming]) setConfirming(null)
 
   useEffect(() => {
+    if (hidden) return
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [hidden, onClose])
 
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
+    <div className="sheet-backdrop" hidden={hidden} onClick={onClose}>
       <div
         className="sheet"
         role="dialog"
