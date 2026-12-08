@@ -3352,4 +3352,80 @@ button {
   }
 }
 
+/* The Layout sheet. */
+.layout-sheet {
+  width: min(560px, 100%);
+}
+
+.layout-hint {
+  margin: 6px 0 0;
+}
+
+.layout-piles,
+.layout-names {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.layout-pile {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.layout-pile .segmented {
+  background: var(--bg);
+}
+
+.layout-pile .segmented button.is-active {
+  background: var(--surface-2);
+}
+
+.layout-name-row {
+  display: flex;
+  gap: 8px;
+}
+
+.layout-name-row > .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.layout-name-row > .btn {
+  min-height: 44px;
+}
+
+.layout-name .markers-error {
+  margin-top: 6px;
+}
+
+.layout-confirm {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+
+.layout-confirm p {
+  margin: 0 0 8px;
+}
+
+.layout-confirm-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.layout-confirm-buttons .btn {
+  min-height: 44px;
+}
+
 /* --- end layout --- */

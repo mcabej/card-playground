@@ -35,6 +35,17 @@ The turn marker can also do one thing by itself: with **Energy each turn** above
 
 A choice that would change something for a card or a player has a small dot: cards back to the team, cards that move along their row, a draft that ends, a board with no room left for another character (the limit, or no free slot), or cards whose energy changes. The note under the setting lists each dotted choice and what it does. The sheet asks the game engine by trying the change on a copy of the table, so it says what will really happen. **New game** has slots per row and the board limit too; the others carry over to the next game.
 
+## Layout
+
+**Layout** in the menu (☰) changes the table itself, for both players straight away. Each change is a line in the game log and can be undone. A new game or card set keeps the layout.
+
+- **Rows on each side**: 1, 2 or 3 board rows per player (Vanguard and Rearguard to start). A new row starts empty. A row taken away sends its cards to their owner's team, and the sheet says how many will move before it does. The board limit counts every row together, so a third row adds slots, not room for more characters, while the Board limit rule is on.
+- **Extra piles**: each player can have up to two piles of their own (a hand, a discard pile), and there can be up to two shared piles on the table. Each has a name and is on or off. A player's own pile is **Open** (both players see its cards) or **Secret** (only its owner does; the other player sees the backs and how many there are). Shared piles are always open, and either player can take from them.
+- Taking away a player's pile, or making a secret pile open, moves its cards to their owner's team first, still hidden from the other player, so nothing secret turns face up. The sheet asks first when cards would move. A shared pile can only be taken away once it is empty: it has nobody to give its cards back to.
+- **Names**: every zone can be renamed (rows, team, defeated, pool, deck, choices and the piles): one line, up to 20 characters, and no two zones can share a name. The new name shows everywhere, in the log too. The sheet says why a name won't do.
+
+On the battle screen each pile is a small stack beside the board, showing its top card and how many cards it holds. Drag a card onto the stack to put it in; tap the stack to open it and see every card, then drag one out or tap it to read it. With three rows a side, row names sit up the left edge of each row so the cards keep their size. Cards grow and shrink with the room the screen has and the number of rows and slots; when they would get too small to read, the board scrolls down rather than shrink them further.
+
 ## Trackers and turns
 
 Trackers are numbers that live on no card: life, score, mana, the round. The turn marker shows whose turn it is and counts the turns. Both show in a strip under the top bar, on the draft and the battle screen, only once there is something in it.

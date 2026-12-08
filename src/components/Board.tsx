@@ -38,6 +38,7 @@ import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
 import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
+import { LayoutSheet } from './LayoutSheet.tsx'
 import { MarkersSheet } from './MarkersSheet.tsx'
 import { LogDispatchContext } from './logDispatch.ts'
 import { RandomBanner, RandomControl } from './RandomTools.tsx'
@@ -99,6 +100,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [scenariosOpen, setScenariosOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [resultsOpen, setResultsOpen] = useState(false)
+  const [layoutOpen, setLayoutOpen] = useState(false)
   // Undo minds the taps first. With taps waiting there is something to undo even when the room has
   // nothing of this player's yet.
   const undoMine = tapControl.undo
@@ -110,7 +112,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   // Where focus goes back to when a sheet opened from the menu closes: the ☰ button.
   const menuOpener = useRef<HTMLElement | null>(null)
   // A sheet with a form is open: Ctrl+Z there belongs to the browser's own text undo.
-  const formOpen = cardsOpen || newGameOpen || trackersOpen || markersOpen || scenariosOpen || editor !== null
+  const formOpen = cardsOpen || newGameOpen || trackersOpen || markersOpen || scenariosOpen || layoutOpen || editor !== null
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -171,6 +173,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   }, [])
   const closeSettings = useCallback(() => {
     setSettingsOpen(false)
+    menuOpener.current?.focus()
+  }, [])
+  const closeLayout = useCallback(() => {
+    setLayoutOpen(false)
     menuOpener.current?.focus()
   }, [])
   const closeAi = useCallback(() => {
@@ -261,6 +267,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                   { label: 'Markers', onSelect: openFromMenu(setMarkersOpen) },
                   { label: 'Scenarios', onSelect: openFromMenu(setScenariosOpen) },
                   { label: 'Results', onSelect: openFromMenu(setResultsOpen) },
+                  { label: 'Layout', onSelect: openFromMenu(setLayoutOpen) },
                   { label: 'New game', onSelect: openFromMenu(setNewGameOpen) },
                   { label: 'AI helper', onSelect: openFromMenu(setAiOpen) },
                   ...menuItems,
@@ -327,6 +334,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
             }}
           />
         )}
+        {layoutOpen && <LayoutSheet state={state} dispatch={dispatch} onClose={closeLayout} />}
         {newGameOpen && (
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}
