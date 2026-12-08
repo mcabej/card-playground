@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
-import { CHARACTER_LIMITS, MAX_CHARACTERS } from './game.ts'
+import { CHARACTER_LIMITS, MARKER_LIMITS, MAX_CHARACTERS } from './game.ts'
 
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
@@ -49,6 +49,43 @@ describe('parseClientMessage', () => {
     expect(parse({ type: 'action', action: { type: 'setRule', rule: 'gravity', on: false } })).toBeNull()
     expect(parse({ type: 'action', action: { type: 'setRule', rule: 'toString', on: false } })).toBeNull()
     expect(parse({ type: 'action', action: { type: 'setRule', on: false } })).toBeNull()
+  })
+
+  it('accepts marker actions, tidied, and rejects loose ones', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    expect(action({ type: 'addMarkerType', name: ' Shield ', kind: 'counter', id: 'x' })).toEqual({
+      type: 'action',
+      action: { type: 'addMarkerType', name: 'Shield', kind: 'counter' },
+    })
+    expect(action({ type: 'addMarkerType', name: 'Stunned', kind: 'tag' })).not.toBeNull()
+    expect(action({ type: 'addMarkerType', name: 'Shield', kind: 'dial' })).toBeNull()
+    expect(action({ type: 'addMarkerType', name: '  ', kind: 'tag' })).toBeNull()
+    expect(action({ type: 'addMarkerType', name: 'x'.repeat(MARKER_LIMITS.name + 1), kind: 'tag' })).toBeNull()
+    expect(action({ type: 'addMarkerType', name: 7, kind: 'tag' })).toBeNull()
+    expect(action({ type: 'renameMarkerType', markerId: 'mk-1', name: ' Guard ' })).toEqual({
+      type: 'action',
+      action: { type: 'renameMarkerType', markerId: 'mk-1', name: 'Guard' },
+    })
+    expect(action({ type: 'renameMarkerType', markerId: '', name: 'Guard' })).toBeNull()
+    expect(action({ type: 'renameMarkerType', markerId: 'mk-1' })).toBeNull()
+    expect(action({ type: 'removeMarkerType', markerId: 'mk-1', sneaky: 1 })).toEqual({
+      type: 'action',
+      action: { type: 'removeMarkerType', markerId: 'mk-1' },
+    })
+    expect(action({ type: 'removeMarkerType', markerId: 7 })).toBeNull()
+    expect(action({ type: 'adjustMarker', cardId: 'c1', markerId: 'mk-1', delta: -2 })).toEqual({
+      type: 'action',
+      action: { type: 'adjustMarker', cardId: 'c1', markerId: 'mk-1', delta: -2 },
+    })
+    expect(action({ type: 'adjustMarker', cardId: 'c1', markerId: 'mk-1', delta: 1.5 })).toBeNull()
+    expect(action({ type: 'adjustMarker', cardId: 'c1', markerId: 'mk-1', delta: MARKER_LIMITS.max + 1 })).toBeNull()
+    expect(action({ type: 'adjustMarker', cardId: 'c1', delta: 1 })).toBeNull()
+    expect(action({ type: 'setTag', cardId: 'c1', markerId: 'mk-1', on: true })).toEqual({
+      type: 'action',
+      action: { type: 'setTag', cardId: 'c1', markerId: 'mk-1', on: true },
+    })
+    expect(action({ type: 'setTag', cardId: 'c1', markerId: 'mk-1', on: 1 })).toBeNull()
+    expect(action({ type: 'setTag', cardId: '', markerId: 'mk-1', on: false })).toBeNull()
   })
 
   it('accepts an edited character and tidies it', () => {

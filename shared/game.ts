@@ -41,11 +41,32 @@ export const CARD_SET_NAME_MAX = 40
 export type NewCharacterPlace = 'reserve' | 'team'
 export const NEW_CHARACTER_PLACES: readonly NewCharacterPlace[] = ['reserve', 'team']
 
+/** A marker is a number (Shield 2) or simply on or off (Stunned). */
+export type MarkerKind = 'counter' | 'tag'
+export const MARKER_KINDS: readonly MarkerKind[] = ['counter', 'tag']
+
+/** A kind of marker the players made up for this game. Any card can carry it. */
+export interface MarkerType {
+  id: string
+  name: string
+  kind: MarkerKind
+  /** Which colour of the marker palette it shows in, 0 to MARKER_COLORS - 1. */
+  color: number
+}
+
+/** Most marker types a game can have, the longest marker name and the biggest counter. */
+export const MARKER_LIMITS = { types: 20, name: 20, max: 99 } as const
+
+/** How many colours the marker palette has. The model hands them out so players never pick one. */
+export const MARKER_COLORS = 8
+
 export interface CardInstance {
   id: string
   defId: string
   hp: number
   energy: number
+  /** Marker type id → value: a counter's number, or 1 for a tag. Absent when the card has none. */
+  markers?: Record<string, number>
   /** Which slot the card is locked into, while it sits in a Vanguard or Rearguard row. */
   slot?: number
   /** Set only in a player's view (`viewFor`): a face-down card whose character they may not know. */
@@ -213,6 +234,8 @@ export interface GameState {
   screenSync: ScreenSync
   /** Which table rules are on. A new game or card set keeps them. */
   rules: TableRules
+  /** Markers players can put on cards, in the order they were added. A new game or card set keeps them. */
+  markerTypes: MarkerType[]
   defs: Record<string, CharacterDef>
   cards: Record<string, CardInstance>
   zones: Record<ZoneId, string[]>
@@ -244,6 +267,14 @@ export type Action =
   | { type: 'setScreen'; screen: Screen }
   | { type: 'setScreenSync'; sync: ScreenSync }
   | { type: 'setRule'; rule: TableRule; on: boolean }
+  | { type: 'addMarkerType'; name: string; kind: MarkerKind }
+  | { type: 'renameMarkerType'; markerId: string; name: string }
+  /** Delete a marker type and take it off every card. */
+  | { type: 'removeMarkerType'; markerId: string }
+  /** Change a counter marker on a card. At 0 the card no longer has it. */
+  | { type: 'adjustMarker'; cardId: string; markerId: string; delta: number }
+  /** Put a tag marker on a card or take it off. */
+  | { type: 'setTag'; cardId: string; markerId: string; on: boolean }
 
 export interface ActionContext {
   /** Who did it. */
@@ -262,6 +293,7 @@ export interface GameOptions {
   boardLimit?: number
   screenSync?: ScreenSync
   rules?: TableRules
+  markerTypes?: MarkerType[]
   names?: Record<Seat, { name: string }>
 }
 
@@ -275,6 +307,7 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     draftTurn: 'p1',
     screenSync,
     rules: { ...(options.rules ?? DEFAULT_RULES) },
+    markerTypes: structuredClone(options.markerTypes ?? []),
     defs: Object.fromEntries(defs.map((def) => [def.id, def])),
     cards: {},
     zones: Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>,
@@ -304,9 +337,11 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
 export function upgradeGame(state: GameState): GameState {
   const old = state as Partial<GameState> & Pick<GameState, 'players'>
   const hasRules = old.rules && TABLE_RULES.every((rule) => typeof old.rules![rule] === 'boolean')
-  if (old.screenSync && hasRules && SEATS.every((seat) => old.players[seat].screen)) return state
+  const current = old.screenSync && hasRules && Array.isArray(old.markerTypes)
+  if (current && SEATS.every((seat) => old.players[seat].screen)) return state
   const next = structuredClone(state)
   next.screenSync ??= 'together'
+  next.markerTypes ??= []
   // Rooms saved before table rules played with every rule on.
   next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
@@ -394,6 +429,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         if (to === 'pool' || zoneKind(to) === 'deck') {
           card.hp = state.defs[card.defId].hp
           card.energy = 0
+          delete card.markers
         }
         if (drafting) {
           finishDraft(state, ctx, card.id, from, to)
@@ -454,19 +490,77 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const after = Math.max(0, before + action.delta)
       if (after === before) return false
       card[field] = after
-      const label = field === 'hp' ? 'HP' : 'energy'
-      const key = `${field}:${card.id}`
-      const last = state.log.at(-1)
-      if (last?.merge?.key === key && last.seat === ctx.seat && ctx.now - last.at < MERGE_WINDOW_MS) {
-        last.text = `${cardName(state, card.id)} ${label} ${last.merge.from} → ${after}`
-        last.at = ctx.now
+      logCount(state, ctx, card.id, field, field === 'hp' ? 'HP' : 'energy', before, after)
+      return true
+    }
+
+    case 'adjustMarker':
+    case 'setTag': {
+      const card = ownValue(state.cards, action.cardId)
+      const type = state.markerTypes.find((t) => t.id === action.markerId)
+      if (!card || !type || type.kind !== (action.type === 'adjustMarker' ? 'counter' : 'tag')) return false
+      // Like HP: either player, on any card they can see. A hidden card's log line would name it.
+      const zone = findZone(state, card.id)!
+      if (isSecretFrom(zone, ctx.seat)) return false
+      const before = card.markers?.[type.id] ?? 0
+      let after: number
+      if (action.type === 'adjustMarker') {
+        if (!Number.isInteger(action.delta)) return false
+        after = Math.min(MARKER_LIMITS.max, Math.max(0, before + action.delta))
       } else {
-        const secret = isSecretFrom(findZone(state, card.id)!, otherSeat(ctx.seat))
-        log(state, ctx, `${cardName(state, card.id)} ${label} ${before} → ${after}`, {
-          merge: { key, from: before },
-          ...(secret ? { publicText: `changed a hidden character's ${label}` } : {}),
-        })
+        if (typeof action.on !== 'boolean') return false
+        after = action.on ? 1 : 0
       }
+      if (after === before) return false
+      const markers = (card.markers ??= {})
+      if (after > 0) markers[type.id] = after
+      else delete markers[type.id]
+      if (Object.keys(markers).length === 0) delete card.markers
+      if (action.type === 'adjustMarker') {
+        logCount(state, ctx, card.id, `marker:${type.id}`, type.name, before, after)
+        return true
+      }
+      const name = cardName(state, card.id)
+      const secret = isSecretFrom(zone, otherSeat(ctx.seat))
+      const text = action.on ? `${name} is ${type.name}` : `${name} is no longer ${type.name}`
+      const publicText = action.on ? `a hidden character is ${type.name}` : `a hidden character is no longer ${type.name}`
+      log(state, ctx, text, secret ? { publicText } : {})
+      return true
+    }
+
+    case 'addMarkerType': {
+      const name = cleanMarkerName(action.name)
+      if (!name || !MARKER_KINDS.includes(action.kind) || state.markerTypes.length >= MARKER_LIMITS.types) return false
+      if (markerNameTaken(state, name)) return false
+      const taken = Object.fromEntries(state.markerTypes.map((t) => [t.id, t]))
+      // The first colour no marker has yet, so markers look different for as long as the palette lasts.
+      const used = new Set(state.markerTypes.map((t) => t.color))
+      const free = Array.from({ length: MARKER_COLORS }, (_, i) => i).find((i) => !used.has(i))
+      const color = free ?? state.markerTypes.length % MARKER_COLORS
+      state.markerTypes.push({ id: newRandomId('mk', taken, ctx.random), name, kind: action.kind, color })
+      log(state, ctx, `added the marker ${name}`)
+      return true
+    }
+
+    case 'renameMarkerType': {
+      const type = state.markerTypes.find((t) => t.id === action.markerId)
+      const name = cleanMarkerName(action.name)
+      if (!type || !name || name === type.name || markerNameTaken(state, name, type.id)) return false
+      log(state, ctx, `renamed the marker ${type.name} to ${name}`)
+      type.name = name
+      return true
+    }
+
+    case 'removeMarkerType': {
+      const type = state.markerTypes.find((t) => t.id === action.markerId)
+      if (!type) return false
+      state.markerTypes = state.markerTypes.filter((t) => t !== type)
+      for (const card of Object.values(state.cards)) {
+        if (!card.markers) continue
+        delete card.markers[type.id]
+        if (Object.keys(card.markers).length === 0) delete card.markers
+      }
+      log(state, ctx, `removed the marker ${type.name}`)
       return true
     }
 
@@ -513,7 +607,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const screenSync = SCREEN_SYNCS.find((sync) => sync === action.screenSync) ?? state.screenSync
       const fresh = createGame(
         Object.values(state.defs),
-        { mode: action.mode, slotsPerRow, boardLimit, screenSync, rules: state.rules, names: state.players },
+        { mode: action.mode, slotsPerRow, boardLimit, screenSync, rules: state.rules, markerTypes: state.markerTypes, names: state.players },
         ctx.random,
       )
       Object.assign(state, fresh, { log: state.log })
@@ -551,7 +645,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const edit = cleanCharacterEdit(action.def)
       if (!edit || !NEW_CHARACTER_PLACES.includes(action.to)) return false
       if (Object.keys(state.defs).length >= MAX_CHARACTERS) return false
-      const id = newCharacterId(state.defs, ctx.random)
+      const id = newRandomId('def', state.defs, ctx.random)
       const def: CharacterDef = { id, ...edit }
       state.defs[id] = def
       const team = zoneId(ctx.seat, 'team')
@@ -597,12 +691,12 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const defs: CharacterDef[] = []
       const taken: Record<string, CharacterDef> = {}
       for (const edit of edits as CharacterEdit[]) {
-        const def = { id: newCharacterId(taken, ctx.random), ...edit }
+        const def = { id: newRandomId('def', taken, ctx.random), ...edit }
         taken[def.id] = def
         defs.push(def)
       }
-      const { mode, slotsPerRow, boardLimit, screenSync, rules } = state
-      const options = { mode, slotsPerRow, boardLimit, screenSync, rules }
+      const { mode, slotsPerRow, boardLimit, screenSync, rules, markerTypes } = state
+      const options = { mode, slotsPerRow, boardLimit, screenSync, rules, markerTypes }
       const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
@@ -678,6 +772,16 @@ export function cleanCharacterEdit(value: unknown): CharacterEdit | null {
     cleanAbilities.push({ name: abilityName, cost: ability.cost, text })
   }
   return { name: cleanName, role: cleanRole, hp, trait: cleanTrait, abilities: cleanAbilities }
+}
+
+/** A marker's name, trimmed. Null when it is not text, empty or too long. */
+export function cleanMarkerName(value: unknown): string | null {
+  return cleanText(value, MARKER_LIMITS.name) || null
+}
+
+/** Whether another marker type already has this name (in any case), which would make the log ambiguous. */
+function markerNameTaken(state: GameState, name: string, exceptId?: string): boolean {
+  return state.markerTypes.some((t) => t.id !== exceptId && t.name.toLowerCase() === name.toLowerCase())
 }
 
 /** A card set's name, trimmed and cut to fit. Any text goes, including none. */
@@ -892,12 +996,12 @@ function addFaceDown(state: GameState, def: CharacterDef, zone: ZoneId, random: 
 }
 
 /**
- * A new character's id. Random, not from the name, so two characters can share a name, and not from
- * `nextId`, which restarts on a new game and goes back on undo: a reused id would send a stale
- * Delete or edit from the other browser to the wrong character.
+ * A new character's or marker type's id. Random, not from the name, so two characters can share a
+ * name, and not from `nextId`, which restarts on a new game and goes back on undo: a reused id would
+ * send a stale Delete or edit from the other browser to the wrong character or marker.
  */
-function newCharacterId(taken: Record<string, CharacterDef>, random: () => number): string {
-  const base = `def-${Math.floor(random() * 36 ** 8).toString(36)}`
+function newRandomId(prefix: string, taken: Record<string, unknown>, random: () => number): string {
+  const base = `${prefix}-${Math.floor(random() * 36 ** 8).toString(36)}`
   let id = base
   // Only a fixed test random repeats itself; a suffix still keeps those ids apart.
   for (let n = 2; Object.hasOwn(taken, id); n++) id = `${base}-${n}`
@@ -907,6 +1011,25 @@ function newCharacterId(taken: Record<string, CharacterDef>, random: () => numbe
 /** A record entry by an id from an action. Only its own keys, so 'constructor' or 'toString' find nothing. */
 function ownValue<T>(record: Record<string, T>, id: string): T | undefined {
   return Object.hasOwn(record, id) ? record[id] : undefined
+}
+
+/**
+ * Logs a number on a card going from `before` to `after` ("Aldric HP 12 → 9"). Quick repeated taps
+ * by the same player merge into one line, and the other player gets no name for a card hidden from them.
+ */
+function logCount(state: GameState, ctx: ActionContext, cardId: string, field: string, label: string, before: number, after: number) {
+  const key = `${field}:${cardId}`
+  const last = state.log.at(-1)
+  if (last?.merge?.key === key && last.seat === ctx.seat && ctx.now - last.at < MERGE_WINDOW_MS) {
+    last.text = `${cardName(state, cardId)} ${label} ${last.merge.from} → ${after}`
+    last.at = ctx.now
+    return
+  }
+  const secret = isSecretFrom(findZone(state, cardId)!, otherSeat(ctx.seat))
+  log(state, ctx, `${cardName(state, cardId)} ${label} ${before} → ${after}`, {
+    merge: { key, from: before },
+    ...(secret ? { publicText: `changed a hidden character's ${label}` } : {}),
+  })
 }
 
 /** The game with one more log line, by `ctx.seat`. For a note that is not an action of its own, like a request to the AI helper. */

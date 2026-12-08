@@ -3,8 +3,11 @@
 import {
   ALL_ZONES,
   cleanCharacterEdit,
+  cleanMarkerName,
   cleanSetName,
   DRAFT_MODES,
+  MARKER_KINDS,
+  MARKER_LIMITS,
   MAX_CHARACTERS,
   NEW_CHARACTER_PLACES,
   SCREEN_SYNCS,
@@ -167,6 +170,25 @@ function parseAction(value: unknown): Action | null {
       const rule = TABLE_RULES.find((r) => r === value.rule)
       return rule && typeof value.on === 'boolean' ? { type: 'setRule', rule, on: value.on } : null
     }
+    case 'addMarkerType': {
+      const name = cleanMarkerName(value.name)
+      const kind = MARKER_KINDS.find((k) => k === value.kind)
+      return name && kind ? { type: 'addMarkerType', name, kind } : null
+    }
+    case 'renameMarkerType': {
+      const name = cleanMarkerName(value.name)
+      return isShortString(value.markerId, 64) && name ? { type: 'renameMarkerType', markerId: value.markerId, name } : null
+    }
+    case 'removeMarkerType':
+      return isShortString(value.markerId, 64) ? { type: 'removeMarkerType', markerId: value.markerId } : null
+    case 'adjustMarker':
+      return isShortString(value.cardId, 32) && isShortString(value.markerId, 64) && isInt(value.delta, -MARKER_LIMITS.max, MARKER_LIMITS.max)
+        ? { type: 'adjustMarker', cardId: value.cardId, markerId: value.markerId, delta: value.delta as number }
+        : null
+    case 'setTag':
+      return isShortString(value.cardId, 32) && isShortString(value.markerId, 64) && typeof value.on === 'boolean'
+        ? { type: 'setTag', cardId: value.cardId, markerId: value.markerId, on: value.on }
+        : null
     case 'setName':
       return isSeat(value.seat) && typeof value.name === 'string'
         ? { type: 'setName', seat: value.seat, name: value.name.slice(0, 40) }

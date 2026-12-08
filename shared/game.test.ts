@@ -12,6 +12,8 @@ import {
   draftDone,
   findZone,
   hasTurns,
+  MARKER_COLORS,
+  MARKER_LIMITS,
   MAX_CHARACTERS,
   mergeCharacterEdit,
   upgradeGame,
@@ -1174,6 +1176,208 @@ describe('table rules', () => {
   })
 })
 
+describe('markers', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  const addType = (state: GameState, name: string, kind: 'counter' | 'tag' = 'counter', at = ctx()) =>
+    applyAction(state, { type: 'addMarkerType', name, kind }, at)
+  const typeId = (state: GameState, name: string) => state.markerTypes.find((t) => t.name === name)!.id
+  // Player 1 has Aldric on the board and Marla in their (secret) team; Shield and Stunned exist.
+  const setup = () => {
+    let state = off(sharedGame())
+    const [onBoard, inTeam] = state.zones.pool
+    state = applyAction(state, { type: 'move', cardId: onBoard, to: 'p1.vanguard' }, ctx())
+    state = applyAction(state, { type: 'move', cardId: inTeam, to: 'p1.team' }, ctx())
+    state = addType(addType(state, 'Shield'), 'Stunned', 'tag')
+    return { state, onBoard, inTeam, shield: typeId(state, 'Shield'), stunned: typeId(state, 'Stunned') }
+  }
+  // Turns don't matter here.
+  function off(state: GameState) {
+    return applyAction(state, { type: 'setRule', rule: 'turnOrder', on: false }, ctx())
+  }
+
+  it('starts with no marker types', () => {
+    const state = sharedGame()
+    expect(state.markerTypes).toEqual([])
+    expect(state.cards[firstPoolCard(state)]).not.toHaveProperty('markers')
+  })
+
+  it('adds marker types with their own ids and colours, and logs them', () => {
+    let state = addType(sharedGame(), '  Shield ')
+    state = addType(state, 'Stunned', 'tag', asP2)
+    expect(state.markerTypes.map(({ name, kind, color }) => ({ name, kind, color }))).toEqual([
+      { name: 'Shield', kind: 'counter', color: 0 },
+      { name: 'Stunned', kind: 'tag', color: 1 },
+    ])
+    expect(state.markerTypes[0].id).toMatch(/^mk-/)
+    expect(state.markerTypes[0].id).not.toBe(state.markerTypes[1].id)
+    expect(state.log.at(-2)?.text).toBe('added the marker Shield')
+    expect(state.log.at(-1)).toMatchObject({ seat: 'p2', text: 'added the marker Stunned' })
+  })
+
+  it('reuses a freed colour before repeating one', () => {
+    let state = sharedGame()
+    for (const name of ['A', 'B', 'C']) state = addType(state, name)
+    state = applyAction(state, { type: 'removeMarkerType', markerId: typeId(state, 'B') }, ctx())
+    state = addType(state, 'D')
+    expect(state.markerTypes.find((t) => t.name === 'D')!.color).toBe(1)
+    for (let i = 0; i < MARKER_COLORS; i++) state = addType(state, `E${i}`)
+    expect(state.markerTypes.every((t) => t.color >= 0 && t.color < MARKER_COLORS)).toBe(true)
+  })
+
+  it('rejects a bad, duplicate or one-too-many marker type', () => {
+    let state = addType(sharedGame(), 'Shield')
+    expect(addType(state, '   ')).toBe(state)
+    expect(addType(state, 'x'.repeat(MARKER_LIMITS.name + 1))).toBe(state)
+    expect(addType(state, 'shield')).toBe(state)
+    expect(applyAction(state, { type: 'addMarkerType', name: 'Poison', kind: 'dial' } as unknown as Action, ctx())).toBe(state)
+    for (let i = 1; i < MARKER_LIMITS.types; i++) state = addType(state, `M${i}`)
+    expect(state.markerTypes).toHaveLength(MARKER_LIMITS.types)
+    expect(addType(state, 'Poison')).toBe(state)
+  })
+
+  it('renames a marker type, unless the name is bad or taken', () => {
+    const { state, shield } = setup()
+    const next = applyAction(state, { type: 'renameMarkerType', markerId: shield, name: ' Guard ' }, asP2)
+    expect(next.markerTypes[0]).toMatchObject({ id: shield, name: 'Guard', kind: 'counter' })
+    expect(next.log.at(-1)?.text).toBe('renamed the marker Shield to Guard')
+    expect(applyAction(state, { type: 'renameMarkerType', markerId: shield, name: 'Shield' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'renameMarkerType', markerId: shield, name: 'STUNNED' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'renameMarkerType', markerId: shield, name: '' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'renameMarkerType', markerId: 'nobody', name: 'Guard' }, ctx())).toBe(state)
+  })
+
+  it('changes a counter, clamped at 0 and the max, and merges quick taps like HP', () => {
+    let { state, onBoard, shield } = setup()
+    state = applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 1 }, ctx({ now: 1000 }))
+    state = applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 1 }, ctx({ now: 2000 }))
+    expect(state.cards[onBoard].markers).toEqual({ [shield]: 2 })
+    expect(state.log.at(-1)?.text).toBe('Aldric Shield 0 → 2')
+    expect(state.log.at(-2)?.text).toBe('added the marker Stunned')
+    state = applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 99 }, ctx({ now: 3000 }))
+    expect(state.cards[onBoard].markers).toEqual({ [shield]: MARKER_LIMITS.max })
+    expect(applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 1 }, ctx())).toBe(state)
+    state = applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: -200 }, ctx({ now: 4000 }))
+    expect(state.cards[onBoard]).not.toHaveProperty('markers')
+    expect(state.log.at(-1)?.text).toBe('Aldric Shield 0 → 0')
+    expect(applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: -1 }, ctx())).toBe(state)
+  })
+
+  it('starts a new log line when the other player taps', () => {
+    let { state, onBoard, shield } = setup()
+    state = applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 2 }, ctx())
+    state = applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: -1 }, asP2)
+    expect(state.log.slice(-2).map((entry) => entry.text)).toEqual(['Aldric Shield 0 → 2', 'Aldric Shield 2 → 1'])
+  })
+
+  it('puts a tag on and takes it off', () => {
+    let { state, onBoard, stunned } = setup()
+    state = applyAction(state, { type: 'setTag', cardId: onBoard, markerId: stunned, on: true }, asP2)
+    expect(state.cards[onBoard].markers).toEqual({ [stunned]: 1 })
+    expect(state.log.at(-1)?.text).toBe('Aldric is Stunned')
+    expect(applyAction(state, { type: 'setTag', cardId: onBoard, markerId: stunned, on: true }, ctx())).toBe(state)
+    state = applyAction(state, { type: 'setTag', cardId: onBoard, markerId: stunned, on: false }, ctx())
+    expect(state.cards[onBoard]).not.toHaveProperty('markers')
+    expect(state.log.at(-1)?.text).toBe('Aldric is no longer Stunned')
+  })
+
+  it('refuses the wrong action for the kind, an unknown marker or card, or a bad value', () => {
+    const { state, onBoard, shield, stunned } = setup()
+    expect(applyAction(state, { type: 'setTag', cardId: onBoard, markerId: shield, on: true }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: stunned, delta: 1 }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: 'nobody', delta: 1 }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'adjustMarker', cardId: 'toString', markerId: shield, delta: 1 }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 1.5 }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'setTag', cardId: onBoard, markerId: stunned, on: 'yes' } as unknown as Action, ctx())).toBe(state)
+  })
+
+  it("lets either player mark any card they can see, whatever the own-side rule", () => {
+    const { state, onBoard, shield } = setup()
+    expect(state.rules.ownSideOnly).toBe(true)
+    expect(applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 1 }, asP2).cards[onBoard].markers).toEqual({ [shield]: 1 })
+    const pool = firstPoolCard(state)
+    expect(applyAction(state, { type: 'adjustMarker', cardId: pool, markerId: shield, delta: 1 }, asP2)).not.toBe(state)
+  })
+
+  it('never lets a player mark a card hidden from them', () => {
+    const { state, inTeam, shield, stunned } = setup()
+    expect(applyAction(state, { type: 'adjustMarker', cardId: inTeam, markerId: shield, delta: 1 }, asP2)).toBe(state)
+    expect(applyAction(state, { type: 'setTag', cardId: inTeam, markerId: stunned, on: true }, asP2)).toBe(state)
+    const decks = addType(createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0), 'Shield')
+    const top = decks.zones['p1.deck'][0]
+    expect(applyAction(decks, { type: 'adjustMarker', cardId: top, markerId: typeId(decks, 'Shield'), delta: 1 }, ctx())).toBe(decks)
+  })
+
+  it("does not name a hidden card or show its markers to the other player", () => {
+    let { state, inTeam, shield, stunned } = setup()
+    state = applyAction(state, { type: 'adjustMarker', cardId: inTeam, markerId: shield, delta: 2 }, ctx())
+    expect(viewFor(state, 'p1').log.at(-1)?.text).toBe('Marla Shield 0 → 2')
+    expect(viewFor(state, 'p2').log.at(-1)?.text).toBe("changed a hidden character's Shield")
+    expect(viewFor(state, 'p2').log.at(-1)).not.toHaveProperty('merge')
+    state = applyAction(state, { type: 'setTag', cardId: inTeam, markerId: stunned, on: true }, ctx())
+    expect(viewFor(state, 'p2').log.at(-1)?.text).toBe('a hidden character is Stunned')
+    state = applyAction(state, { type: 'setTag', cardId: inTeam, markerId: stunned, on: false }, ctx())
+    expect(viewFor(state, 'p2').log.at(-1)?.text).toBe('a hidden character is no longer Stunned')
+    expect(viewFor(state, 'p1').cards[inTeam].markers).toEqual({ [shield]: 2 })
+    expect(viewFor(state, 'p2').cards[inTeam]).toEqual({ id: inTeam, defId: '', hp: 0, energy: 0, hidden: true })
+  })
+
+  it('keeps markers when a card moves around the table, and clears them back in the pool or a deck', () => {
+    let { state, onBoard, inTeam, shield } = setup()
+    for (const cardId of [onBoard, inTeam]) state = applyAction(state, { type: 'adjustMarker', cardId, markerId: shield, delta: 1 }, ctx())
+    state = applyAction(state, { type: 'move', cardId: onBoard, to: 'p1.defeated' }, ctx())
+    expect(state.cards[onBoard].markers).toEqual({ [shield]: 1 })
+    state = applyAction(state, { type: 'move', cardId: onBoard, to: 'pool' }, ctx())
+    expect(state.cards[onBoard]).not.toHaveProperty('markers')
+    state = applyAction(state, { type: 'move', cardId: inTeam, to: 'p1.deck' }, ctx())
+    expect(state.cards[inTeam]).not.toHaveProperty('markers')
+  })
+
+  it('clears every card but keeps the marker types for a new game or card set', () => {
+    let { state, onBoard, shield } = setup()
+    state = applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 1 }, ctx())
+    const types = state.markerTypes
+    const fresh = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx())
+    expect(fresh.markerTypes).toEqual(types)
+    expect(Object.values(fresh.cards).some((card) => card.markers)).toBe(false)
+    const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    const loaded = applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx())
+    expect(loaded.markerTypes).toEqual(types)
+    expect(Object.values(loaded.cards).some((card) => card.markers)).toBe(false)
+  })
+
+  it('takes a removed marker type off every card', () => {
+    let { state, onBoard, inTeam, shield, stunned } = setup()
+    state = applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 3 }, ctx())
+    state = applyAction(state, { type: 'adjustMarker', cardId: inTeam, markerId: shield, delta: 1 }, ctx())
+    state = applyAction(state, { type: 'setTag', cardId: inTeam, markerId: stunned, on: true }, ctx())
+    state = applyAction(state, { type: 'removeMarkerType', markerId: shield }, asP2)
+    expect(state.markerTypes.map((t) => t.name)).toEqual(['Stunned'])
+    expect(state.cards[onBoard]).not.toHaveProperty('markers')
+    expect(state.cards[inTeam].markers).toEqual({ [stunned]: 1 })
+    expect(state.log.at(-1)?.text).toBe('removed the marker Shield')
+    expect(applyAction(state, { type: 'removeMarkerType', markerId: shield }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'adjustMarker', cardId: onBoard, markerId: shield, delta: 1 }, ctx())).toBe(state)
+  })
+
+  it('never reuses the id of a removed marker type', () => {
+    let state = addType(sharedGame(), 'Shield', 'counter', ctx({ random: () => 0.5 }))
+    const first = state.markerTypes[0].id
+    state = applyAction(state, { type: 'removeMarkerType', markerId: first }, ctx())
+    state = addType(state, 'Shield', 'counter', ctx({ random: () => 0.25 }))
+    expect(state.markerTypes[0].id).not.toBe(first)
+  })
+
+  it('fills in an empty marker list for a game saved before markers existed', () => {
+    const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
+    delete old.markerTypes
+    const state = upgradeGame(old as unknown as GameState)
+    expect(state.markerTypes).toEqual([])
+    expect(state.rules.turnOrder).toBe(true)
+    const current = addType(sharedGame(), 'Shield')
+    expect(upgradeGame(current)).toBe(current)
+  })
+})
+
 describe('ids that are not own keys', () => {
   it('ignores inherited names like toString and constructor', () => {
     const state = sharedGame()
@@ -1184,6 +1388,8 @@ describe('ids that are not own keys', () => {
       expect(applyAction(state, { type: 'adjustHp', cardId: id, delta: -1 }, ctx())).toBe(state)
       expect(applyAction(state, { type: 'adjustEnergy', cardId: id, delta: 1 }, ctx())).toBe(state)
       expect(applyAction(state, { type: 'move', cardId: id, to: 'p1.team' }, ctx())).toBe(state)
+      expect(applyAction(state, { type: 'adjustMarker', cardId: firstPoolCard(state), markerId: id, delta: 1 }, ctx())).toBe(state)
+      expect(applyAction(state, { type: 'removeMarkerType', markerId: id }, ctx())).toBe(state)
     }
   })
 })
