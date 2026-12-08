@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react'
+import { useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react'
 import { cardSetFileName, makeCardSet, parseCardSet, type CardSet } from '../../shared/cardSet.ts'
 import { CARD_SET_NAME_MAX, cleanSetName, type Action, type GameState } from '../../shared/game.ts'
 import { SAMPLE_CHARACTERS } from '../../shared/sampleCharacters.ts'
@@ -11,11 +11,16 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024
 
 type Notice = { kind: 'done' | 'error'; text: string }
 
-/** A set waiting for the player to confirm loading it, and where its Load button was. */
-interface Pending {
-  key: string
-  set: CardSet
-}
+/**
+ * The one second step open at a time. A saved set is found by name when it loads, so it is
+ * always what is stored now, even if it was replaced after its Load was tapped.
+ */
+type Confirm =
+  | { kind: 'replace' }
+  | { kind: 'delete'; name: string }
+  | { kind: 'load'; from: 'sample' }
+  | { kind: 'load'; from: 'file'; set: CardSet }
+  | { kind: 'load'; from: 'saved'; name: string }
 
 const characterCount = (count: number) => (count === 1 ? '1 character' : `${count} characters`)
 
@@ -30,11 +35,8 @@ interface Props {
 /** Save, load, export and import the game's characters as card sets. */
 export function CardSets({ state, dispatch, name, onNameChange }: Props) {
   const { sets, save, remove } = useSavedSets()
-  const [replacing, setReplacing] = useState(false)
-  const [pending, setPending] = useState<Pending | null>(null)
-  const [deleting, setDeleting] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
-  const fileInput = useRef<HTMLInputElement>(null)
   const defs = Object.values(state.defs)
   const trimmedName = cleanSetName(name)
   const existing = sets.find((set) => sameSetName(set.name, trimmedName))
@@ -43,11 +45,11 @@ export function CardSets({ state, dispatch, name, onNameChange }: Props) {
     event.preventDefault()
     if (!trimmedName || defs.length === 0) return
     // Saving over a set is a second tap, so a reused name never wipes a set by accident.
-    if (existing && !replacing) {
-      setReplacing(true)
+    if (existing && confirm?.kind !== 'replace') {
+      setConfirm({ kind: 'replace' })
       return
     }
-    setReplacing(false)
+    setConfirm(null)
     setNotice(
       save(makeCardSet(trimmedName, defs))
         ? { kind: 'done', text: `Saved "${trimmedName}" in this browser (${characterCount(defs.length)}).` }
@@ -56,6 +58,7 @@ export function CardSets({ state, dispatch, name, onNameChange }: Props) {
   }
 
   const exportFile = () => {
+    setConfirm(null)
     const set = makeCardSet(trimmedName, defs)
     const url = URL.createObjectURL(new Blob([JSON.stringify(set, null, 2)], { type: 'application/json' }))
     const link = document.createElement('a')
@@ -64,56 +67,73 @@ export function CardSets({ state, dispatch, name, onNameChange }: Props) {
     document.body.append(link)
     link.click()
     link.remove()
-    // Safari reads the file after the click returns, so free it a little later.
-    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    // Safari reads the file after the click returns, and iPad Safari asks before downloading, so free it much later.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
     setNotice({ kind: 'done', text: `Exported ${characterCount(defs.length)} as ${link.download}.` })
   }
 
   const importFile = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    // Clear the picker, so choosing the same file again still counts as a change.
-    event.target.value = ''
-    if (!file) return
-    setPending(null)
-    if (file.size > MAX_FILE_BYTES) {
-      setNotice({ kind: 'error', text: 'This file is too big to be a card set' })
-      return
-    }
-    let text: string
+    const input = event.target
+    setConfirm(null)
     try {
-      text = await file.text()
-    } catch {
-      setNotice({ kind: 'error', text: 'This file could not be read' })
-      return
+      const file = input.files?.[0]
+      if (!file) return
+      if (file.size > MAX_FILE_BYTES) {
+        setNotice({ kind: 'error', text: 'This file is too big to be a card set' })
+        return
+      }
+      let text: string
+      try {
+        text = await file.text()
+      } catch {
+        setNotice({ kind: 'error', text: 'This file could not be read' })
+        return
+      }
+      const result = parseCardSet(text)
+      if (!result.ok) {
+        setNotice({ kind: 'error', text: result.error })
+        return
+      }
+      // A set without a name takes the file's name, so the log can still say what was loaded.
+      const set = result.set.name ? result.set : { ...result.set, name: cleanSetName(file.name.replace(/\.json$/i, '')) }
+      setNotice(null)
+      setConfirm({ kind: 'load', from: 'file', set })
+    } finally {
+      // Cleared only after reading (iOS Safari can lose the file if it is cleared sooner), so
+      // choosing the same file again still counts as a change.
+      input.value = ''
     }
-    const result = parseCardSet(text)
-    if (!result.ok) {
-      setNotice({ kind: 'error', text: result.error })
-      return
-    }
-    // A set without a name takes the file's name, so the log can still say what was loaded.
-    const set = result.set.name ? result.set : { ...result.set, name: cleanSetName(file.name.replace(/\.json$/i, '')) }
-    setNotice(null)
-    setPending({ key: 'import', set })
   }
 
-  const askToLoad = (key: string, set: CardSet) => {
-    setDeleting(null)
+  const askToLoad = (next: Confirm) => {
     setNotice(null)
-    setPending({ key, set })
+    setConfirm(next)
   }
 
   const load = (set: CardSet) => {
     dispatch({ type: 'loadCharacters', name: set.name, characters: set.characters })
-    setPending(null)
+    setConfirm(null)
     // The loaded set's name, so saving or exporting it again keeps that name.
     onNameChange(set.name)
-    setReplacing(false)
-    setNotice({ kind: 'done', text: `Loaded "${set.name || 'card set'}". A new game has started.` })
+    setNotice({ kind: 'done', text: `Loaded ${set.name ? `"${set.name}"` : 'the card set'}. A new game has started.` })
   }
 
-  const confirm = (key: string) =>
-    pending?.key === key && <LoadConfirm set={pending.set} onLoad={() => load(pending.set)} onCancel={() => setPending(null)} />
+  /** The set an open load confirm would load, as it is now. */
+  const loading =
+    confirm?.kind !== 'load'
+      ? undefined
+      : confirm.from === 'sample'
+        ? SAMPLE_SET
+        : confirm.from === 'file'
+          ? confirm.set
+          : sets.find((set) => sameSetName(set.name, confirm.name))
+
+  /** The load confirm, under the Load button (or Import file) it belongs to. */
+  const loadConfirm = (from: 'sample' | 'file' | 'saved', name?: string) => {
+    if (!loading || confirm?.kind !== 'load' || confirm.from !== from) return null
+    if (confirm.from === 'saved' && confirm.name !== name) return null
+    return <LoadConfirm set={loading} onLoad={() => load(loading)} onCancel={() => setConfirm(null)} />
+  }
 
   return (
     <div className="card-sets">
@@ -129,7 +149,7 @@ export function CardSets({ state, dispatch, name, onNameChange }: Props) {
               placeholder="e.g. Pirates"
               onChange={(event) => {
                 onNameChange(event.target.value)
-                setReplacing(false)
+                setConfirm(null)
               }}
             />
           </label>
@@ -137,13 +157,13 @@ export function CardSets({ state, dispatch, name, onNameChange }: Props) {
             Save set
           </button>
         </form>
-        {replacing && existing && (
+        {confirm?.kind === 'replace' && existing && (
           <div className="set-confirm">
             <p>
               <strong>"{existing.name}" is already saved here.</strong> Replace it with this game's {characterCount(defs.length)}?
             </p>
             <div className="set-confirm-buttons">
-              <button type="button" className="btn btn-ghost" onClick={() => setReplacing(false)}>
+              <button type="button" className="btn btn-ghost" onClick={() => setConfirm(null)}>
                 Cancel
               </button>
               <button type="button" className="btn btn-danger" onClick={saveSet}>
@@ -157,12 +177,14 @@ export function CardSets({ state, dispatch, name, onNameChange }: Props) {
           <button type="button" className="btn" disabled={defs.length === 0} onClick={exportFile}>
             Export file
           </button>
-          <button type="button" className="btn" onClick={() => fileInput.current?.click()}>
+          {/* A label opens the picker natively, which iOS handles better than a script click on a hidden input.
+              No accept filter: some iPad file providers grey out .json files, and a wrong file gets a clear error anyway. */}
+          <label className="btn set-import">
             Import file
-          </button>
-          <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={importFile} />
+            <input type="file" className="visually-hidden" onChange={importFile} />
+          </label>
         </div>
-        {confirm('import')}
+        {loadConfirm('file')}
         {notice && (
           <p className={`sheet-note set-notice is-${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
             {notice.text}
@@ -178,10 +200,10 @@ export function CardSets({ state, dispatch, name, onNameChange }: Props) {
               <span className="set-row-name">{SAMPLE_SET.name}</span>
               <span className="set-row-count">Built in · {characterCount(SAMPLE_SET.characters.length)}</span>
             </div>
-            <button type="button" className="btn" onClick={() => askToLoad('sample', SAMPLE_SET)}>
+            <button type="button" className="btn" onClick={() => askToLoad({ kind: 'load', from: 'sample' })}>
               Load
             </button>
-            {confirm('sample')}
+            {loadConfirm('sample')}
           </li>
           {sets.map((set) => (
             <li key={set.name} className="set-row">
@@ -189,15 +211,15 @@ export function CardSets({ state, dispatch, name, onNameChange }: Props) {
                 <span className="set-row-name">{set.name}</span>
                 <span className="set-row-count">{characterCount(set.characters.length)}</span>
               </div>
-              <button type="button" className="btn" onClick={() => askToLoad(`saved:${set.name}`, set)}>
+              <button type="button" className="btn" onClick={() => askToLoad({ kind: 'load', from: 'saved', name: set.name })}>
                 Load
               </button>
-              {deleting === set.name ? (
+              {confirm?.kind === 'delete' && confirm.name === set.name ? (
                 <button
                   type="button"
                   className="btn btn-danger"
                   onClick={() => {
-                    setDeleting(null)
+                    setConfirm(null)
                     if (!remove(set.name)) setNotice({ kind: 'error', text: 'This browser would not delete it. Storage may be blocked.' })
                   }}
                 >
@@ -207,15 +229,12 @@ export function CardSets({ state, dispatch, name, onNameChange }: Props) {
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  onClick={() => {
-                    setPending(null)
-                    setDeleting(set.name)
-                  }}
+                  onClick={() => setConfirm({ kind: 'delete', name: set.name })}
                 >
                   Delete
                 </button>
               )}
-              {confirm(`saved:${set.name}`)}
+              {loadConfirm('saved', set.name)}
             </li>
           ))}
         </ul>

@@ -107,8 +107,8 @@ describe('parseClientMessage', () => {
   })
 
   it('takes the biggest card set a browser can send, and nothing much bigger', () => {
-    // Every field at its limit, all quote marks, so each letter takes two characters of JSON.
-    const text = (length: number) => '"'.repeat(length)
+    // Every field at its limit, all control characters, so each letter takes six characters of JSON (\u0001).
+    const text = (length: number) => '\u0001'.repeat(length)
     const ability = { name: text(CHARACTER_LIMITS.name), cost: CHARACTER_LIMITS.cost, text: text(CHARACTER_LIMITS.text) }
     const def = {
       name: text(CHARACTER_LIMITS.name),

@@ -53,9 +53,10 @@ export function newRoomId(): string {
 
 /**
  * Longest message a browser may send. The biggest is a full card set: 60 characters with every
- * field at its limit come to about 300,000 characters of JSON, even if every letter is an escaped quote.
+ * field at its limit come to about 140,000 letters, and JSON writes some letters (control
+ * characters) as six characters each, so about 840,000 characters at worst.
  */
-export const MAX_MESSAGE_LENGTH = 512 * 1024
+export const MAX_MESSAGE_LENGTH = 1024 * 1024
 
 /** Validates an untrusted message from a browser. Returns null for anything malformed. */
 export function parseClientMessage(raw: string): ClientMessage | null {
