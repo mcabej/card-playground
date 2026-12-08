@@ -125,8 +125,8 @@ function download(scenario: Scenario) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
-/** Practice mode's saved scenarios. `state` is the whole game (practice has no hidden cards to leave out). */
-export function useLocalScenarios(state: GameState, dispatch: (action: Action) => number | null): SavedScenarios {
+/** Practice mode's saved scenarios. Read the whole game at save time, after any waiting taps flush. */
+export function useLocalScenarios(readState: () => GameState, dispatch: (action: Action) => number | null): SavedScenarios {
   const [list, setList] = useState(readList)
   const { requests, ref, update } = useScenarioRequests()
 
@@ -164,7 +164,7 @@ export function useLocalScenarios(state: GameState, dispatch: (action: Action) =
       const current = readList()
       const checked = checkNewSaved(current, name)
       if (!checked.ok) return refused(checked.error)
-      const scenario = scenarioFromState(state, checked.name)
+      const scenario = scenarioFromState(readState(), checked.name)
       if (!scenario) return refused('This table could not be saved as a scenario.')
       const info: SavedScenarioInfo = { id: newSavedScenarioId(), name: checked.name, savedAt: Date.now() }
       const added = addSaved(current, info)
@@ -178,7 +178,7 @@ export function useLocalScenarios(state: GameState, dispatch: (action: Action) =
       setList(added.list)
       return done(SAVED_DONE.saved(info.name))
     },
-    [state, done, refused],
+    [readState, done, refused],
   )
 
   const load = useCallback(

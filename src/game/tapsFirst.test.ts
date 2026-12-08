@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
 import type { Scenario } from '../../shared/scenario.ts'
+import { addTap, flushTaps, NO_TAPS } from './pendingTaps.ts'
 import type { SavedScenarios } from './savedScenarios.ts'
-import type { AiChat } from './useLocalGame.ts'
+import { useLocalGame, type AiChat, type GameApi } from './useLocalGame.ts'
 import { aiAfterTaps, scenariosAfterTaps, type TapControl } from './usePendingTaps.ts'
 
 /** Records, in order, the taps being sent and each request. */
@@ -41,6 +44,44 @@ describe('S3: requests that bypass the board dispatch send waiting taps first', 
     expect(wrapped.load('id', 'A')).toBe(2)
     expect(wrapped.loadFile({} as Scenario)).toBe(7)
     expect(calls).toEqual(['taps', 'save', 'taps', 'load', 'taps', 'loadFile', 'noted 7'])
+  })
+
+  it('saves a tap flushed in the same call before the practice game renders again', () => {
+    const storage = new Map<string, string>()
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+    })
+    try {
+      const games: GameApi[] = []
+      function Practice() {
+        const game = useLocalGame('p1')
+        if (game.state.trackers.length === 0) game.dispatch({ type: 'addTracker', name: 'Round', scope: 'shared', start: 1 })
+        games.push(game)
+        return null
+      }
+      renderToStaticMarkup(createElement(Practice))
+      const game = games.at(-1)
+      const tracker = game?.state.trackers[0]
+      if (!game || !tracker) throw new Error('Practice game with a tracker did not render')
+      const { control } = setup()
+      const taps = addTap(NO_TAPS, game.state, { kind: 'tracker', trackerId: tracker.id, side: 'shared' }, 1, game.outcomeOf)
+      const scenarios = scenariosAfterTaps(game.scenarios, {
+        ...control,
+        beforeAction() {
+          flushTaps(taps, game.state, game.dispatch)
+        },
+      })
+
+      expect(scenarios.save('After the tap')).toBe(1)
+      expect(game.state.trackers[0].values.shared).toBe(1)
+      const saved = [...storage.values()].map((text) => JSON.parse(text)).find((value) => value.name === 'After the tap')
+      expect(saved).toMatchObject({ trackers: [{ name: 'Round', values: { shared: 2 } }] })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('leaves rename and delete alone: they don\'t touch the table', () => {

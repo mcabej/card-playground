@@ -111,7 +111,8 @@ export function useLocalGame(seat: Seat): GameApi {
     [commit],
   )
 
-  const scenarios = useLocalScenarios(history.present, dispatch)
+  const readState = useCallback(() => current.current.present, [])
+  const scenarios = useLocalScenarios(readState, dispatch)
 
   return { state: history.present, dispatch, outcomeOf, undo, canUndo: history.past.length > 0, ai: null, scenarios }
 }
