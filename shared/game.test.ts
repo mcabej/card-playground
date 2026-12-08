@@ -28,6 +28,8 @@ import {
   MAX_TURN,
   TRACKER_LIMITS,
   logToText,
+  reserveWord,
+  zoneName,
   mergeCharacterEdit,
   NOTE_MAX,
   upgradeGame,
@@ -2063,6 +2065,39 @@ describe('notes', () => {
     ])
   })
 
+  it('keeps notes past the log cap: the oldest move goes first, and ids keep going up', () => {
+    let state = note(sharedGame(), 'early note', asP2)
+    const cardId = firstPoolCard(state)
+    for (let i = 0; i < 150; i++) state = applyAction(state, { type: 'flipCoin' }, ctx())
+    state = note(state, 'middle note')
+    for (let i = 0; i < 150; i++) state = applyAction(state, { type: 'flipCoin' }, ctx())
+    expect(state.log).toHaveLength(200)
+    expect(state.log.filter((entry) => entry.note).map((entry) => entry.text)).toEqual(['early note', 'middle note'])
+    expect(state.log[0]).toMatchObject({ id: 1, text: 'early note' })
+    const ids = state.log.map((entry) => entry.id)
+    expect(ids).toEqual([...ids].sort((a, b) => a - b))
+    expect(ids.at(-1)).toBe(302)
+    // Quick taps still merge into the newest line once the log is full.
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -1 }, ctx({ now: 5000 }))
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -1 }, ctx({ now: 6000 }))
+    expect(state.log).toHaveLength(200)
+    expect(state.log.at(-1)).toMatchObject({ id: 303, text: 'Aldric HP 12 → 10' })
+    expect(viewFor(state, 'p1').log.filter((entry) => entry.note)).toHaveLength(2)
+  })
+
+  it('keeps a move made while the log is all notes, dropping the oldest note for it', () => {
+    let state = sharedGame()
+    for (let i = 0; i < 200; i++) state = note(state, `note ${i}`, asP2)
+    state = applyAction(state, { type: 'flipCoin' }, ctx())
+    expect(state.log).toHaveLength(200)
+    expect(state.log[0].text).toBe('note 1')
+    expect(state.log.at(-1)?.text).toBe('flipped a coin: heads')
+    // The next move pushes out that move, not a note.
+    state = applyAction(state, { type: 'flipCoin' }, ctx({ random: () => 0.9 }))
+    expect(state.log[0].text).toBe('note 1')
+    expect(state.log.filter((entry) => !entry.note).map((entry) => entry.text)).toEqual(['flipped a coin: tails'])
+  })
+
   it('keeps the log at its usual cap, so notes push out the oldest lines like any move', () => {
     let state = sharedGame()
     for (let i = 0; i < 250; i++) state = note(state, `note ${i}`, asP2)
@@ -2209,6 +2244,24 @@ describe('layout', () => {
       const keep = applyAction(named('drawKeep'), { type: 'renameZone', kind: 'pool', name: 'Market' }, ctx())
       expect(zoneLabel(keep, 'p2.deck')).toBe("Sam's Market")
       expect(zoneLabel(named('drawKeep'), 'p2.deck')).toBe("Sam's pool")
+    })
+
+    it("calls a draw & keep deck by the pool's name in every helper, and the reserve by its game's name", () => {
+      const keep = applyAction(named('drawKeep'), { type: 'renameZone', kind: 'pool', name: 'Market' }, ctx())
+      expect(zoneName(keep, 'p1.deck')).toBe('Market')
+      expect(zoneLabel(keep, 'p1.deck')).toBe("Josh's Market")
+      expect(reserveWord(keep)).toBe('Market')
+      expect(zoneName(named('drawKeep'), 'p1.deck')).toBe('Pool')
+      expect(zoneLabel(named('drawKeep'), 'p1.deck')).toBe("Josh's pool")
+      expect(reserveWord(named('drawKeep'))).toBe('pool')
+      // An own-deck game's deck is a deck, by the deck's name; the shared pool by the pool's.
+      const decks = applyAction(named('ownDecks'), { type: 'renameZone', kind: 'pool', name: 'Market' }, ctx())
+      expect(zoneName(decks, 'p1.deck')).toBe('Deck')
+      expect(zoneLabel(decks, 'p1.deck')).toBe("Josh's Deck")
+      expect(reserveWord(decks)).toBe('deck')
+      expect(reserveWord(applyAction(decks, { type: 'renameZone', kind: 'deck', name: 'Library' }, ctx()))).toBe('Library')
+      expect(zoneName(keep, 'pool')).toBe('Market')
+      expect(reserveWord(applyAction(named(), { type: 'renameZone', kind: 'pool', name: 'Market' }, ctx()))).toBe('Market')
     })
 
     it('refuses a bad, taken (in any case) or unchanged name, or an unknown kind, and allows a change of case', () => {

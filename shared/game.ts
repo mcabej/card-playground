@@ -222,9 +222,15 @@ export function zoneKind(zone: ZoneId): ZoneKind {
   return zone.includes('.') ? (zone.split('.')[1] as SeatZoneKind) : (zone as SharedZoneKind)
 }
 
-/** What the players call this zone ("Rearguard", or "Bench" once renamed). */
+/** Whose name a zone goes by. In "Draw & keep" each player's deck is their own hidden pool, so it goes by the pool's. */
+function nameKind(state: GameState, zone: ZoneId): ZoneKind {
+  const kind = zoneKind(zone)
+  return kind === 'deck' && state.mode === 'drawKeep' ? 'pool' : kind
+}
+
+/** What the players call this zone ("Rearguard", or "Bench" once renamed), in this draft mode. */
 export function zoneName(state: GameState, zone: ZoneId): string {
-  return state.zoneNames[zoneKind(zone)]
+  return state.zoneNames[nameKind(state, zone)]
 }
 
 /**
@@ -261,7 +267,7 @@ export interface ZoneInfo {
 
 function zoneInfo(state: GameState, zone: ZoneId): ZoneInfo {
   const kind = zoneKind(zone)
-  return { id: zone, kind, name: state.zoneNames[kind], secret: isPileKind(kind) && state.piles[kind].secret }
+  return { id: zone, kind, name: zoneName(state, zone), secret: isPileKind(kind) && state.piles[kind].secret }
 }
 
 /** A player's rows in use, front to back, and their extra piles in use, in order. */
@@ -385,8 +391,11 @@ export const usesPool = (mode: DraftMode) => mode === 'sharedPool'
 /** Where a player's undrafted cards live: the shared pool, or their own (hidden) pool or deck. */
 export const reserveZone = (mode: DraftMode, seat: Seat): ZoneId => (usesPool(mode) ? 'pool' : zoneId(seat, 'deck'))
 
-/** What players call that place: a pool, unless it is an "Own deck" game. */
+/** What players call that place: a pool, unless it is an "Own deck" game. The first name only: `reserveWord` follows a rename. */
 export const reserveName = (mode: DraftMode) => (mode === 'ownDecks' ? 'deck' : 'pool')
+
+/** The name of the place undrafted cards live in this game, for running text: "pool", "deck", or the name the players gave it. */
+export const reserveWord = (state: GameState) => zoneWord(state, reserveKind(state.mode))
 
 /** Limits the table keeps, each of which the players can switch off to try a different game. */
 export type TableRule = 'turnOrder' | 'boardLimit' | 'ownSideOnly'
@@ -1468,10 +1477,10 @@ function finishDraft(state: GameState, ctx: ActionContext, cardId: string, from:
 
 /** "the pool", or "their pool" / "their deck" for a player's own one (the log already names who did it). */
 function reserveLabel(state: GameState, zone: ZoneId): string {
-  return zone === 'pool' ? `the ${zoneWord(state, 'pool')}` : `their ${zoneWord(state, reserveKind(state.mode))}`
+  return zone === 'pool' ? `the ${zoneWord(state, 'pool')}` : `their ${reserveWord(state)}`
 }
 
-/** Which zone's name a player's own reserve goes by: their deck in an "Own deck" game, otherwise a pool. */
+/** Which zone's name a player's own reserve goes by: their deck in an "Own deck" game, otherwise a pool (as `nameKind`). */
 const reserveKind = (mode: DraftMode): ZoneKind => (mode === 'ownDecks' ? 'deck' : 'pool')
 
 /**
@@ -1646,8 +1655,8 @@ export function cardName(state: GameState, cardId: string): string {
 
 export function zoneLabel(state: GameState, zone: ZoneId): string {
   const owner = zoneOwner(zone)
-  // In "Draw & keep" each player's deck is their own hidden pool.
-  const name = zoneKind(zone) === 'deck' && state.mode === 'drawKeep' ? zoneWord(state, 'pool') : zoneName(state, zone)
+  // A player's own pool reads "Josh's pool", in lower case as the log has always written it, unless renamed.
+  const name = owner && nameKind(state, zone) === 'pool' ? zoneWord(state, 'pool') : zoneName(state, zone)
   return owner ? `${state.players[owner].name}'s ${name}` : name
 }
 
@@ -1764,7 +1773,13 @@ export function logToText(state: GameState, viewer: Seat, formatTime: (at: numbe
 function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText' | 'note'> = {}) {
   const id = (state.log.at(-1)?.id ?? 0) + 1
   state.log.push({ id, at: ctx.now, seat: ctx.seat, text, ...extra })
-  if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
+  // Notes are the playtest's record, so moves go first: the oldest line that is not a note, or the
+  // oldest note once every older line is one. Never the line just added, or a move made while the
+  // log is all notes would vanish at once. What stays keeps its order, so ids still only go up.
+  while (state.log.length > MAX_LOG) {
+    const move = state.log.findIndex((entry, i) => !entry.note && i < state.log.length - 1)
+    state.log.splice(move >= 0 ? move : 0, 1)
+  }
 }
 
 function removeFrom(list: string[], id: string) {
