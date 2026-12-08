@@ -1744,6 +1744,19 @@ describe('trackers', () => {
     ])
   })
 
+  it('S4: refuses a change meant for a game that a new game has replaced, and takes one for this game', () => {
+    let { state, life } = setup()
+    state = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, asP2)
+    expect(state.gameNumber).toBe(2)
+    const late = applyAction(state, { type: 'adjustTracker', trackerId: life, side: 'p1', delta: 1, gameNumber: 1 }, ctx())
+    expect(late).toBe(state)
+    state = applyAction(state, { type: 'adjustTracker', trackerId: life, side: 'p1', delta: 1, gameNumber: 2 }, ctx())
+    expect(state.trackers[0].values.p1).toBe(21)
+    // An older browser names no game: it changes whichever game this is.
+    state = adjust(state, life, 'p1', 1)
+    expect(state.trackers[0].values.p1).toBe(22)
+  })
+
   it("lets either player change any value, the other player's too, and merges quick taps like HP", () => {
     let { state, life, round } = setup()
     state = adjust(state, life, 'p2', -1, ctx({ now: 1000 }))

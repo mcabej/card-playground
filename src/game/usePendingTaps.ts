@@ -6,6 +6,7 @@ import {
   hasPendingTaps,
   NO_TAPS,
   noteOther,
+  noteUndo,
   settleTaps,
   shownValue,
   toggleTag,
@@ -13,7 +14,8 @@ import {
   type TapTarget,
   type Taps,
 } from './pendingTaps.ts'
-import type { GameApi } from './useLocalGame.ts'
+import type { SavedScenarios } from './savedScenarios.ts'
+import type { AiChat, GameApi } from './useLocalGame.ts'
 
 /** What the board's dispatch and Undo ask of the waiting taps. */
 export interface TapControl {
@@ -23,6 +25,45 @@ export interface TapControl {
   afterAction: (id: number | null) => void
   /** Undo, minding the taps (see undoTaps). */
   undo: () => void
+}
+
+/**
+ * The AI helper, sending waiting taps before each request. It reaches the room by its own path, so
+ * without this a request could land before taps made before it.
+ */
+export function aiAfterTaps(ai: AiChat | null, control: TapControl): AiChat | null {
+  if (!ai) return null
+  return {
+    ...ai,
+    ask: (id, text, passcode) => {
+      control.beforeAction()
+      return ai.ask(id, text, passcode)
+    },
+  }
+}
+
+/**
+ * Saved scenarios, sending waiting taps before a save (so the saved table has them) and before a
+ * load (so they don't land on the loaded table). A file load is a numbered move: Undo is about it next.
+ */
+export function scenariosAfterTaps(scenarios: SavedScenarios, control: TapControl): SavedScenarios {
+  return {
+    ...scenarios,
+    save: (name) => {
+      control.beforeAction()
+      return scenarios.save(name)
+    },
+    load: (id, name) => {
+      control.beforeAction()
+      return scenarios.load(id, name)
+    },
+    loadFile: (scenario) => {
+      control.beforeAction()
+      const id = scenarios.loadFile(scenario)
+      control.afterAction(id)
+      return id
+    },
+  }
 }
 
 /** Quick − and + on trackers and card markers, and tag switches, for the strip and the card sheet. */
@@ -80,20 +121,13 @@ export function usePendingTaps(state: GameState, game: Pick<GameApi, 'dispatch' 
     [stopTimers, commit],
   )
 
-  const timedFlush = useCallback(() => {
-    // Held while Undo waits for the room's answer, so the taps don't reach the room before that undo.
-    // The answer settles below, which starts the timer again.
-    if (taps.current.undoAfter !== null) return stopTimers()
-    flushWith(latest.current.game.dispatch)
-  }, [stopTimers, flushWith])
+  const timedFlush = useCallback(() => flushWith(latest.current.game.dispatch), [flushWith])
 
-  // A new state or answer: drop what the room has dealt with, send an undo that was waiting on it,
-  // and send taps still waiting (after a reconnect, or after Undo's wait).
+  // A new state or answer: drop what the room has dealt with, and send taps still waiting (after a reconnect).
   useEffect(() => {
     const settled = settleTaps(taps.current, outcomeOf, state)
-    commit(settled.taps)
-    if (settled.undo) latest.current.game.undo()
-    if (settled.taps.unsent.length > 0 && idleTimer.current === undefined) idleTimer.current = window.setTimeout(timedFlush, IDLE_MS)
+    commit(settled)
+    if (settled.unsent.length > 0 && idleTimer.current === undefined) idleTimer.current = window.setTimeout(timedFlush, IDLE_MS)
   }, [state, outcomeOf, commit, timedFlush])
 
   // Taps waiting when the player changes (practice's seat switch) or the board goes away are sent as
@@ -111,7 +145,8 @@ export function usePendingTaps(state: GameState, game: Pick<GameApi, 'dispatch' 
         const next = undoTaps(taps.current, game.outcomeOf)
         commit(next.taps)
         if (next.taps.unsent.length === 0) stopTimers()
-        if (next.undo) game.undo()
+        // Sent at once, naming the action when it is still on its way, so later moves never cancel it.
+        if (next.undo) commit(noteUndo(taps.current, game.undo(next.undo.of), next.undo))
       },
     }),
     [flushWith, commit, stopTimers],

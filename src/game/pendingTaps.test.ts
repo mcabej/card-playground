@@ -6,6 +6,7 @@ import {
   hasPendingTaps,
   NO_TAPS,
   noteOther,
+  noteUndo,
   settleTaps,
   shownValue,
   toggleTag,
@@ -22,10 +23,79 @@ const shield = { kind: 'marker', cardId: 'c1', markerId: 'shield' } as const
 const poison = { kind: 'marker', cardId: 'c1', markerId: 'poison' } as const
 const stun = { kind: 'marker', cardId: 'c1', markerId: 'stun' } as const
 
+/** What a tab sends: an action, or an undo, bare or naming one of its own actions. */
+type Sent = Action | { undo: true; of?: number }
+const isUndo = (sent: Sent): sent is { undo: true; of?: number } => 'undo' in sent
+
 /**
- * A room as this browser sees it: actions queue until `deliver` lets the room deal with the next one,
- * in order, the way the real room answers each numbered action. Undo takes back this browser's latest
- * change, as the real room's does.
+ * One browser tab's connection to the room: its own numbers and answers, and its own queue of
+ * messages on the way. Several tabs can sit on one seat, as they can in a real room.
+ */
+class Tab {
+  queue: { message: Sent; id: number }[] = []
+  outcomes = new Map<number, ActionOutcome>()
+  waiting: number[] = []
+  connected = true
+  lastId = 0
+  sent: Sent[] = []
+  /** Practice: the game deals with each message as it is sent. */
+  atOnce = false
+  room: FakeRoom
+  name: string
+  constructor(room: FakeRoom, name: string) {
+    this.room = room
+    this.name = name
+  }
+
+  private put(message: Sent): number | null {
+    if (!this.connected) return null
+    const id = ++this.lastId
+    this.queue.push({ message, id })
+    this.sent.push(message)
+    this.waiting.push(id)
+    if (this.atOnce) this.deliverAll()
+    return id
+  }
+
+  send = (action: Action) => this.put(action)
+  undo = (of?: number) => this.put(of === undefined ? { undo: true } : { undo: true, of })
+  outcomeOf = (id: number): ActionOutcome => (this.waiting.includes(id) ? 'waiting' : (this.outcomes.get(id) ?? 'unknown'))
+
+  /** The room deals with this tab's next message. */
+  deliver() {
+    const { message, id } = this.queue.shift()!
+    this.waiting = this.waiting.filter((waiting) => waiting !== id)
+    this.outcomes.set(id, this.room.deal(this, message, id) ? 'changed' : 'unchanged')
+  }
+
+  deliverAll() {
+    while (this.queue.length > 0) this.deliver()
+  }
+
+  /** The connection drops: unanswered messages are unknown, and the room never gets them. */
+  drop() {
+    this.connected = false
+    for (const id of this.waiting) this.outcomes.set(id, 'unknown')
+    this.waiting = []
+    this.queue = []
+  }
+}
+
+/** A change the room made, newest last in `changes`: what Undo takes back. */
+interface Change {
+  by: 'me' | 'other'
+  /** The tab and number of the action that made it, when this seat made it. */
+  tab?: string
+  seq?: number
+  label: string
+  undo: () => void
+}
+
+/**
+ * A room as this seat's tabs see it: each tab's messages queue until `deliver` lets the room deal with
+ * the next one, the way the real room answers each numbered action. Undo works like the real room's:
+ * a bare undo takes back the seat's latest change, whichever tab made it; an undo naming an action
+ * takes it back only when it is on top and was made by that tab with that number.
  */
 class FakeRoom {
   values: Record<string, number> = { life: 10, score: 0 }
@@ -36,29 +106,34 @@ class FakeRoom {
     { id: 'poison', name: 'Poison', kind: 'counter', color: 1 },
     { id: 'stun', name: 'Stunned', kind: 'tag', color: 2 },
   ]
-  /** Every change in order, newest last: what Undo takes back. */
-  changes: { by: 'me' | 'other'; label: string; undo: () => void }[] = []
-  queue: (Action | 'undo')[] = []
-  outcomes = new Map<number, ActionOutcome>()
-  waiting: number[] = []
-  connected = true
-  lastId = 0
-  sent: (Action | 'undo')[] = []
+  gameNumber = 1
+  changes: Change[] = []
+  /** The tab most tests drive. Its changes are labelled without a tab name. */
+  me = new Tab(this, 'A')
 
-  send = (action: Action): number | null => {
-    if (!this.connected) return null
-    this.queue.push(action)
-    this.sent.push(action)
-    this.waiting.push(++this.lastId)
-    return this.lastId
+  /** Another tab on this seat. */
+  tab(name: string) {
+    return new Tab(this, name)
   }
 
-  undo = () => {
-    this.queue.push('undo')
-    this.sent.push('undo')
+  // The main tab's connection, for short tests.
+  send = (action: Action) => this.me.send(action)
+  outcomeOf = (id: number) => this.me.outcomeOf(id)
+  get sent() {
+    return this.me.sent
   }
-
-  outcomeOf = (id: number): ActionOutcome => (this.waiting.includes(id) ? 'waiting' : (this.outcomes.get(id) ?? 'unknown'))
+  set connected(on: boolean) {
+    this.me.connected = on
+  }
+  deliver() {
+    this.me.deliver()
+  }
+  deliverAll() {
+    this.me.deliverAll()
+  }
+  drop() {
+    this.me.drop()
+  }
 
   state(): TapState {
     return {
@@ -66,6 +141,7 @@ class FakeRoom {
       cards: { c1: structuredClone(this.card) },
       zones: { [this.cardZone]: ['c1'] } as unknown as GameState['zones'],
       markerTypes: this.markerTypes,
+      gameNumber: this.gameNumber,
     }
   }
 
@@ -73,124 +149,139 @@ class FakeRoom {
     return this.card.markers?.[id] ?? 0
   }
 
+  labels() {
+    return this.changes.map((change) => change.label)
+  }
+
   /** A change by the other player, which reaches the room first. */
   other(id: string, delta: number, label = `other ${id}`) {
-    this.applyTracker(id, delta, 'other', label)
+    this.changeTracker(id, delta, { by: 'other', label })
   }
 
   otherMarker(markerId: string, value: number) {
-    this.setMarker(markerId, value, 'other', `other ${markerId}`)
+    this.setMarker(markerId, value, { by: 'other', label: `other ${markerId}` })
   }
 
-  private applyTracker(id: string, delta: number, by: 'me' | 'other', label: string): boolean {
+  /** The other player starts a new game: trackers keep their ids and go back to where they start. */
+  otherNewGame() {
+    const before = { values: { ...this.values }, gameNumber: this.gameNumber }
+    this.values = { life: 10, score: 0 }
+    this.gameNumber++
+    this.changes.push({ by: 'other', label: 'other new game', undo: () => Object.assign(this, before) })
+  }
+
+  private changeTracker(id: string, delta: number, made: Omit<Change, 'undo'>): boolean {
     if (!(id in this.values)) return false
     const before = this.values[id]
     const after = Math.min(TRACKER_LIMITS.max, Math.max(TRACKER_LIMITS.min, before + delta))
     if (after === before) return false
     this.values[id] = after
-    this.changes.push({ by, label, undo: () => (this.values[id] = before) })
+    this.changes.push({ ...made, undo: () => (this.values[id] = before) })
     return true
   }
 
-  private setMarker(markerId: string, after: number, by: 'me' | 'other', label: string): boolean {
+  private setMarker(markerId: string, after: number, made: Omit<Change, 'undo'>): boolean {
     if (this.card.hidden || !this.markerTypes.some((type) => type.id === markerId)) return false
     const before = this.marker(markerId)
     if (after === before) return false
     const put = (value: number) => (this.card.markers = { ...this.card.markers, [markerId]: value })
     put(after)
-    this.changes.push({ by, label, undo: () => put(before) })
+    this.changes.push({ ...made, undo: () => put(before) })
     return true
   }
 
-  /** The room deals with the next message from this browser. */
-  deliver() {
-    const message = this.queue.shift()!
-    if (message === 'undo') {
+  /** Deals with one message from a tab. True when it changed the table. */
+  deal(tab: Tab, message: Sent, seq: number): boolean {
+    if (isUndo(message)) {
       const last = this.changes.at(-1)
-      if (last?.by === 'me') {
-        last.undo()
-        this.changes.pop()
+      const takes = last?.by === 'me' && (message.of === undefined || (last.tab === tab.name && last.seq === message.of))
+      if (!last || !takes) return false
+      last.undo()
+      this.changes.pop()
+      return true
+    }
+    const who = tab === this.me ? '' : `${tab.name} `
+    const made = { by: 'me' as const, tab: tab.name, seq }
+    switch (message.type) {
+      case 'adjustTracker':
+        // Meant for a game that has since been replaced: the room refuses it, as the real one does.
+        if (message.gameNumber !== undefined && message.gameNumber !== this.gameNumber) return false
+        return this.changeTracker(message.trackerId, message.delta, { ...made, label: `${who}taps ${message.trackerId}` })
+      case 'adjustMarker': {
+        const after = Math.min(MARKER_LIMITS.max, Math.max(0, this.marker(message.markerId) + message.delta))
+        return this.setMarker(message.markerId, after, { ...made, label: `${who}taps ${message.markerId}` })
       }
-      return
+      case 'setTag':
+        return this.setMarker(message.markerId, message.on ? 1 : 0, { ...made, label: `${who}${message.markerId} ${message.on ? 'on' : 'off'}` })
+      case 'rollDice':
+      case 'move':
+        this.changes.push({ ...made, label: `${who}${message.type === 'move' ? 'move' : 'roll'}`, undo: () => {} })
+        return true
+      default:
+        return false
     }
-    const id = this.waiting.shift()!
-    let changed = false
-    if (message.type === 'adjustTracker') changed = this.applyTracker(message.trackerId, message.delta, 'me', `taps ${message.trackerId}`)
-    if (message.type === 'adjustMarker') {
-      const after = Math.min(MARKER_LIMITS.max, Math.max(0, this.marker(message.markerId) + message.delta))
-      changed = this.setMarker(message.markerId, after, 'me', `taps ${message.markerId}`)
-    }
-    if (message.type === 'setTag') changed = this.setMarker(message.markerId, message.on ? 1 : 0, 'me', `tag ${message.on ? 'on' : 'off'}`)
-    if (message.type === 'rollDice') {
-      this.changes.push({ by: 'me', label: 'roll', undo: () => {} })
-      changed = true
-    }
-    this.outcomes.set(id, changed ? 'changed' : 'unchanged')
-  }
-
-  deliverAll() {
-    while (this.queue.length > 0) this.deliver()
-  }
-
-  /** The connection drops: unanswered actions are unknown, and the room never got them. */
-  drop() {
-    this.connected = false
-    for (const id of this.waiting) this.outcomes.set(id, 'unknown')
-    this.waiting = []
-    this.queue = []
   }
 }
 
-/** One browser's board, driven the way usePendingTaps drives the module. */
+/** One tab's board, driven the way usePendingTaps drives the module. */
 class Browser {
   taps: Taps = NO_TAPS
   room: FakeRoom
-  constructor(room: FakeRoom) {
+  tab: Tab
+  constructor(room: FakeRoom, tab = room.me) {
     this.room = room
+    this.tab = tab
   }
   tap(target: TapTarget, step: number, times = 1) {
-    for (let i = 0; i < times; i++) this.taps = addTap(this.taps, this.room.state(), target, step, this.room.outcomeOf)
+    for (let i = 0; i < times; i++) this.taps = addTap(this.taps, this.room.state(), target, step, this.tab.outcomeOf)
   }
   toggle(target: typeof stun) {
-    this.taps = toggleTag(this.taps, this.room.state(), target, this.room.send, this.room.outcomeOf)
+    this.taps = toggleTag(this.taps, this.room.state(), target, this.tab.send, this.tab.outcomeOf)
   }
   shown(target: TapTarget) {
-    return shownValue(this.taps, this.room.state(), target, this.room.outcomeOf)
+    return shownValue(this.taps, this.room.state(), target, this.tab.outcomeOf)
+  }
+  pending() {
+    return hasPendingTaps(this.taps, this.tab.outcomeOf)
   }
   flush() {
-    this.taps = flushTaps(this.taps, this.room.state(), this.room.send)
+    this.taps = flushTaps(this.taps, this.room.state(), this.tab.send)
   }
   /** Another action through the board's dispatch: waiting taps first. */
   dispatch(action: Action) {
     this.flush()
-    this.taps = noteOther(this.taps, this.room.send(action))
+    this.taps = noteOther(this.taps, this.tab.send(action))
   }
   settle() {
-    const settled = settleTaps(this.taps, this.room.outcomeOf, this.room.state())
-    this.taps = settled.taps
-    if (settled.undo) this.room.undo()
+    this.taps = settleTaps(this.taps, this.tab.outcomeOf, this.room.state())
   }
   undo() {
-    const next = undoTaps(this.taps, this.room.outcomeOf)
+    const next = undoTaps(this.taps, this.tab.outcomeOf)
     this.taps = next.taps
-    if (next.undo) this.room.undo()
+    if (next.undo) this.taps = noteUndo(this.taps, this.tab.undo(next.undo.of), next.undo)
   }
+  /** The undos this tab sent: undefined for a bare one, else the number of the action it named. */
   undos() {
-    return this.room.sent.filter((action) => action === 'undo').length
+    return this.tab.sent.filter(isUndo).map((sent) => sent.of)
+  }
+  /** What this tab sent, in order: an action's type, `undo`, or `undo <n>` for one naming action n. */
+  kinds() {
+    return this.tab.sent.map((sent) => (isUndo(sent) ? (sent.of === undefined ? 'undo' : `undo ${sent.of}`) : sent.type))
   }
 }
 
 const roll: Action = { type: 'rollDice', count: 1, sides: 6 }
+const move: Action = { type: 'move', cardId: 'c9', to: 'p1.team' }
 const batch = (target: TapTarget, delta: number) => expect.objectContaining({ target, delta })
 
 describe('tracker taps', () => {
-  it('batches quick taps into one action', () => {
+  it('batches quick taps into one action, for this game', () => {
     const room = new FakeRoom()
     const strip = new Browser(room)
     strip.tap(life, 1, 5)
     expect(strip.shown(life)).toBe(15)
     strip.flush()
-    expect(room.sent).toEqual([{ type: 'adjustTracker', trackerId: 'life', side: 'shared', delta: 5 }])
+    expect(room.sent).toEqual([{ type: 'adjustTracker', trackerId: 'life', side: 'shared', delta: 5, gameNumber: 1 }])
     room.deliverAll()
     strip.settle()
     expect(room.values.life).toBe(15)
@@ -239,7 +330,7 @@ describe('tracker taps', () => {
     expect(room.outcomeOf(1)).toBe('unchanged')
     strip.settle()
     expect(strip.shown(life)).toBe(TRACKER_LIMITS.max)
-    expect(hasPendingTaps(strip.taps, room.outcomeOf)).toBe(false)
+    expect(strip.pending()).toBe(false)
   })
 
   it('measures new taps from where the sent ones will land, so a − at the limit counts', () => {
@@ -294,7 +385,7 @@ describe('tracker taps', () => {
     room.drop()
     strip.settle()
     expect(strip.shown(life)).toBe(10)
-    expect(hasPendingTaps(strip.taps, room.outcomeOf)).toBe(false)
+    expect(strip.pending()).toBe(false)
   })
 
   it('drops taps on a tracker that has gone', () => {
@@ -311,7 +402,59 @@ describe('tracker taps', () => {
     const strip = new Browser(room)
     strip.tap(life, 1)
     strip.dispatch(roll)
-    expect(room.sent.map((action) => (action === 'undo' ? action : action.type))).toEqual(['adjustTracker', 'rollDice'])
+    expect(strip.kinds()).toEqual(['adjustTracker', 'rollDice'])
+  })
+})
+
+describe('taps and a new game', () => {
+  it('S4: taps waiting while disconnected are dropped when the other player starts a new game meanwhile', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    room.connected = false
+    strip.tap(life, 1)
+    strip.flush()
+    expect(strip.shown(life)).toBe(11)
+    room.other('life', -3)
+    room.otherNewGame()
+    // Reconnected: the new game's tracker keeps its id, but the taps were for the old game.
+    room.connected = true
+    strip.settle()
+    expect(strip.shown(life)).toBe(10)
+    strip.flush()
+    expect(room.sent).toEqual([])
+    expect(strip.taps.unsent).toEqual([])
+    expect(strip.pending()).toBe(false)
+  })
+
+  it('S4: a batch already on the wire when the new game lands is refused by the room, and not shown on the new game', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    strip.tap(life, 1)
+    strip.flush()
+    room.otherNewGame()
+    room.values.life = 7
+    // The new game has arrived here before the answer: the batch can't land on it.
+    expect(strip.shown(life)).toBe(7)
+    room.deliver()
+    expect(room.outcomeOf(1)).toBe('unchanged')
+    strip.settle()
+    expect(room.values.life).toBe(7)
+    expect(strip.shown(life)).toBe(7)
+  })
+
+  it('S4: taps made after the new game go out for it', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    room.connected = false
+    strip.tap(life, 1)
+    room.otherNewGame()
+    room.connected = true
+    strip.tap(life, -1)
+    expect(strip.shown(life)).toBe(9)
+    strip.flush()
+    expect(room.sent).toEqual([{ type: 'adjustTracker', trackerId: 'life', side: 'shared', delta: -1, gameNumber: 2 }])
+    room.deliverAll()
+    expect(room.values.life).toBe(9)
   })
 })
 
@@ -325,11 +468,11 @@ describe('Undo with tracker taps', () => {
     // The other player already got the counter to its limit, so these taps would change nothing at the room.
     strip.tap(life, -1, 2)
     strip.undo()
-    expect(strip.undos()).toBe(0)
+    expect(strip.undos()).toEqual([])
     expect(strip.taps.unsent).toEqual([])
     expect(strip.shown(life)).toBe(TRACKER_LIMITS.max)
     // The roll is still there.
-    expect(room.changes.map((change) => change.label)).toEqual(['roll'])
+    expect(room.labels()).toEqual(['roll'])
   })
 
   it('fault 1: tap, then another move, then Undo takes back the other move, not the taps', () => {
@@ -339,7 +482,7 @@ describe('Undo with tracker taps', () => {
     strip.dispatch(roll)
     strip.undo()
     room.deliverAll()
-    expect(room.changes.map((change) => change.label)).toEqual(['taps life'])
+    expect(room.labels()).toEqual(['taps life'])
     expect(room.values.life).toBe(11)
   })
 
@@ -354,7 +497,7 @@ describe('Undo with tracker taps', () => {
     strip.flush()
     room.deliverAll()
     expect(room.values).toEqual({ life: 12, score: 0 })
-    expect(strip.undos()).toBe(0)
+    expect(strip.undos()).toEqual([])
   })
 
   it('fault 2: the most recently tapped is the one taken back, even when it was tapped first before', () => {
@@ -367,25 +510,31 @@ describe('Undo with tracker taps', () => {
     expect(strip.taps.unsent).toEqual([batch(score, 1)])
   })
 
-  it('a sent batch not answered yet: Undo waits, then undoes it once the room says it changed the table', () => {
+  it('a sent batch not answered yet: Undo names it at once, and shows the value it will leave at each step', () => {
     const room = new FakeRoom()
     const strip = new Browser(room)
-    strip.tap(life, 1)
+    strip.tap(life, 1, 3)
     strip.flush()
+    expect(strip.shown(life)).toBe(13)
     strip.undo()
-    expect(strip.undos()).toBe(0)
-    expect(hasPendingTaps(strip.taps, room.outcomeOf)).toBe(true)
-    // A second press while waiting is the same press.
-    strip.undo()
+    expect(strip.kinds()).toEqual(['adjustTracker', 'undo 1'])
+    // The batch and its undo are both on the way: they cancel out.
+    expect(strip.shown(life)).toBe(10)
+    expect(strip.pending()).toBe(true)
     room.deliver()
     strip.settle()
-    expect(strip.undos()).toBe(1)
-    room.deliverAll()
+    // The batch has landed and its undo hasn't yet.
+    expect(room.values.life).toBe(13)
+    expect(strip.shown(life)).toBe(10)
+    expect(strip.pending()).toBe(true)
+    room.deliver()
+    strip.settle()
     expect(room.values.life).toBe(10)
-    expect(hasPendingTaps(strip.taps, room.outcomeOf)).toBe(false)
+    expect(strip.shown(life)).toBe(10)
+    expect(strip.pending()).toBe(false)
   })
 
-  it('a sent batch not answered yet: Undo does nothing when the room says it changed nothing', () => {
+  it('a named Undo of a batch that changed nothing is refused, and the roll before it stays', () => {
     const room = new FakeRoom()
     room.values.life = TRACKER_LIMITS.max - 1
     const strip = new Browser(room)
@@ -394,16 +543,21 @@ describe('Undo with tracker taps', () => {
     strip.tap(life, 1)
     strip.flush()
     strip.undo()
+    expect(strip.undos()).toEqual([2])
     // The other player got there first, so the batch changes nothing.
     room.other('life', 1)
-    room.deliver()
     strip.settle()
-    expect(strip.undos()).toBe(0)
+    expect(strip.shown(life)).toBe(TRACKER_LIMITS.max)
+    room.deliverAll()
+    expect(room.outcomeOf(3)).toBe('unchanged')
+    strip.settle()
     // The roll was not taken back by surprise.
-    expect(room.changes.map((change) => change.label)).toEqual(['roll', 'other life'])
+    expect(room.labels()).toEqual(['roll', 'other life'])
+    expect(strip.shown(life)).toBe(TRACKER_LIMITS.max)
+    expect(strip.pending()).toBe(false)
   })
 
-  it('a waiting Undo does nothing when the connection drops before the answer', () => {
+  it('a named Undo whose connection drops before the answer: the room value is the truth', () => {
     const room = new FakeRoom()
     const strip = new Browser(room)
     strip.tap(life, 1)
@@ -411,52 +565,149 @@ describe('Undo with tracker taps', () => {
     strip.undo()
     room.drop()
     strip.settle()
-    expect(strip.undos()).toBe(0)
-    expect(strip.taps.undoAfter).toBeNull()
+    expect(strip.shown(life)).toBe(10)
+    expect(strip.pending()).toBe(false)
   })
 
-  it('a waiting Undo is dropped when the player sends another move meanwhile', () => {
+  it('S2: tap, Undo, roll: all three reach the room in that order, and the Undo still happens', () => {
     const room = new FakeRoom()
     const strip = new Browser(room)
     strip.tap(life, 1)
     strip.flush()
     strip.undo()
     strip.dispatch(roll)
-    expect(strip.taps.undoAfter).toBeNull()
+    expect(strip.kinds()).toEqual(['adjustTracker', 'undo 1', 'rollDice'])
+    expect(strip.shown(life)).toBe(10)
+    room.deliverAll()
+    strip.settle()
+    expect(room.labels()).toEqual(['roll'])
+    expect(room.values.life).toBe(10)
+    expect(strip.shown(life)).toBe(10)
   })
 
-  it('otherwise Undo is the ordinary undo', () => {
+  it('S2: taps after a named Undo go out after it, and are not cancelled by it', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    strip.tap(life, 1)
+    strip.flush()
+    strip.undo()
+    strip.tap(life, 1, 2)
+    expect(strip.shown(life)).toBe(12)
+    strip.flush()
+    expect(strip.kinds()).toEqual(['adjustTracker', 'undo 1', 'adjustTracker'])
+    room.deliverAll()
+    strip.settle()
+    expect(room.values.life).toBe(12)
+    expect(strip.shown(life)).toBe(12)
+  })
+
+  it('a sent batch older than another unanswered move: Undo names that move', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    strip.tap(life, 1)
+    strip.flush()
+    strip.dispatch(roll)
+    strip.undo()
+    expect(strip.kinds()).toEqual(['adjustTracker', 'rollDice', 'undo 2'])
+    expect(strip.shown(life)).toBe(11)
+    room.deliverAll()
+    expect(room.labels()).toEqual(['taps life'])
+  })
+
+  it('a second Undo press sends a bare undo, for the move before', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    strip.dispatch(roll)
+    room.deliverAll()
+    strip.tap(life, 1)
+    strip.flush()
+    strip.undo()
+    strip.undo()
+    expect(strip.undos()).toEqual([2, undefined])
+    room.deliverAll()
+    expect(room.labels()).toEqual([])
+    expect(room.values.life).toBe(10)
+  })
+
+  it('otherwise Undo is the ordinary, bare undo', () => {
     const room = new FakeRoom()
     const strip = new Browser(room)
     strip.undo()
-    expect(room.sent).toEqual(['undo'])
+    expect(room.sent).toEqual([{ undo: true }])
     strip.tap(life, 1)
     strip.flush()
     room.deliverAll()
     strip.settle()
     strip.undo()
+    expect(strip.undos()).toEqual([undefined, undefined])
     room.deliverAll()
     expect(room.values.life).toBe(10)
-  })
-
-  it('a sent batch older than another unanswered move: Undo is the ordinary undo, for that move', () => {
-    const room = new FakeRoom()
-    const strip = new Browser(room)
-    strip.tap(life, 1)
-    strip.flush()
-    strip.dispatch(roll)
-    strip.undo()
-    expect(room.sent.at(-1)).toBe('undo')
   })
 
   it('keeps Undo enabled while taps wait', () => {
     const room = new FakeRoom()
     const strip = new Browser(room)
-    expect(hasPendingTaps(strip.taps, room.outcomeOf)).toBe(false)
+    expect(strip.pending()).toBe(false)
     strip.tap(life, 1)
-    expect(hasPendingTaps(strip.taps, room.outcomeOf)).toBe(true)
+    expect(strip.pending()).toBe(true)
     strip.flush()
-    expect(hasPendingTaps(strip.taps, room.outcomeOf)).toBe(true)
+    expect(strip.pending()).toBe(true)
+  })
+})
+
+describe('two tabs on one seat', () => {
+  it('S1: a named Undo never takes back the other tab\'s move that reached the room first', () => {
+    const room = new FakeRoom()
+    const a = new Browser(room)
+    const b = new Browser(room, room.tab('B'))
+    a.tap(life, 1)
+    a.flush()
+    a.undo()
+    expect(a.shown(life)).toBe(10)
+    // Tab B on the same seat moves a card; it reaches the room between A's batch and A's Undo. The
+    // move is B's first action, number 1, the same number A's Undo names: the tab tells them apart.
+    room.me.deliver()
+    b.dispatch(move)
+    b.tab.deliverAll()
+    a.settle()
+    // A's batch landed and A's Undo is still on the way: A shows the value it expects.
+    expect(a.shown(life)).toBe(10)
+    room.me.deliver()
+    a.settle()
+    // The room refused the Undo: the batch is no longer on top. B's move stays, and A shows the truth.
+    expect(room.me.outcomeOf(2)).toBe('unchanged')
+    expect(room.labels()).toEqual(['taps life', 'B move'])
+    expect(room.values.life).toBe(11)
+    expect(a.shown(life)).toBe(11)
+    expect(a.pending()).toBe(false)
+  })
+
+  it('S1: a bare undo from the other tab can still take back this tab\'s move, as before', () => {
+    const room = new FakeRoom()
+    const a = new Browser(room)
+    const b = new Browser(room, room.tab('B'))
+    a.dispatch(roll)
+    room.me.deliverAll()
+    b.undo()
+    expect(b.undos()).toEqual([undefined])
+    b.tab.deliverAll()
+    expect(room.labels()).toEqual([])
+  })
+
+  it('S1: a named Undo that arrives before the other tab\'s move takes back its batch, and the move stays', () => {
+    const room = new FakeRoom()
+    const a = new Browser(room)
+    const b = new Browser(room, room.tab('B'))
+    a.tap(life, 1)
+    a.flush()
+    a.undo()
+    b.dispatch(move)
+    room.me.deliverAll()
+    b.tab.deliverAll()
+    a.settle()
+    expect(room.labels()).toEqual(['B move'])
+    expect(room.values.life).toBe(10)
+    expect(a.shown(life)).toBe(10)
   })
 })
 
@@ -499,7 +750,7 @@ describe('marker taps', () => {
     // The other seat happens to set it to 2, the value this sheet is heading for.
     room.otherMarker('shield', 2)
     sheet.settle()
-    expect(hasPendingTaps(sheet.taps, room.outcomeOf)).toBe(true)
+    expect(sheet.pending()).toBe(true)
     expect(sheet.shown(shield)).toBe(4)
     room.deliver()
     sheet.settle()
@@ -533,7 +784,7 @@ describe('marker taps', () => {
     sheet.toggle(stun)
     sheet.toggle(stun)
     expect(sheet.shown(stun)).toBe(1)
-    expect(room.sent.map((action) => (action === 'undo' ? action : action.type))).toEqual(['adjustMarker', 'setTag', 'setTag', 'setTag'])
+    expect(sheet.kinds()).toEqual(['adjustMarker', 'setTag', 'setTag', 'setTag'])
     room.deliverAll()
     sheet.settle()
     expect(room.marker('stun')).toBe(1)
@@ -546,7 +797,7 @@ describe('marker taps', () => {
     const sheet = new Browser(room)
     sheet.toggle(stun)
     expect(sheet.shown(stun)).toBe(0)
-    expect(hasPendingTaps(sheet.taps, room.outcomeOf)).toBe(false)
+    expect(sheet.pending()).toBe(false)
   })
 
   it('marker fault 3: Undo with marker taps not sent takes them back, not the action before them', () => {
@@ -556,13 +807,13 @@ describe('marker taps', () => {
     room.deliverAll()
     sheet.tap(shield, 1, 2)
     sheet.undo()
-    expect(sheet.undos()).toBe(0)
+    expect(sheet.undos()).toEqual([])
     expect(sheet.shown(shield)).toBe(0)
     room.deliverAll()
-    expect(room.changes.map((change) => change.label)).toEqual(['roll'])
+    expect(room.labels()).toEqual(['roll'])
   })
 
-  it('marker fault 3: Undo after a tag switch the room has not answered waits for it', () => {
+  it('marker fault 3: Undo after a tag switch the room has not answered names it, and is refused if the switch changed nothing', () => {
     const room = new FakeRoom()
     room.card.markers = { stun: 1 }
     const sheet = new Browser(room)
@@ -575,10 +826,28 @@ describe('marker taps', () => {
     sheet.toggle(stun)
     room.card.markers = stale
     sheet.undo()
+    expect(sheet.undos()).toEqual([2])
+    room.deliverAll()
+    sheet.settle()
+    expect(room.labels()).toEqual(['roll', 'other stun'])
+    expect(sheet.shown(stun)).toBe(0)
+  })
+
+  it('a named Undo of a tag switch shows the setting before it at each step', () => {
+    const room = new FakeRoom()
+    const sheet = new Browser(room)
+    sheet.toggle(stun)
+    sheet.undo()
+    expect(sheet.shown(stun)).toBe(0)
     room.deliver()
     sheet.settle()
-    expect(sheet.undos()).toBe(0)
-    expect(room.changes.map((change) => change.label)).toEqual(['roll', 'other stun'])
+    expect(room.marker('stun')).toBe(1)
+    expect(sheet.shown(stun)).toBe(0)
+    room.deliver()
+    sheet.settle()
+    expect(room.marker('stun')).toBe(0)
+    expect(sheet.shown(stun)).toBe(0)
+    expect(sheet.pending()).toBe(false)
   })
 
   it('taps on two cards\' markers and a tracker: Undo takes back only the latest', () => {
@@ -657,23 +926,18 @@ describe('marker taps', () => {
 })
 
 describe('taps in practice', () => {
-  it('works with a game that answers every action at once', () => {
+  it('works with a game that answers every action at once, a named Undo included', () => {
     // Practice: applied as it is sent, so nothing is ever waiting.
     const room = new FakeRoom()
-    const send = room.send
-    room.send = (action) => {
-      const id = send(action)
-      room.deliverAll()
-      return id
-    }
+    room.me.atOnce = true
     const strip = new Browser(room)
     strip.tap(life, 1, 2)
     strip.flush()
     expect(strip.shown(life)).toBe(12)
     strip.settle()
-    expect(hasPendingTaps(strip.taps, room.outcomeOf)).toBe(false)
+    expect(strip.pending()).toBe(false)
     strip.undo()
-    room.deliverAll()
+    expect(strip.undos()).toEqual([undefined])
     expect(room.values.life).toBe(10)
   })
 })

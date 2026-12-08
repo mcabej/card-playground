@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Action, GameState, Seat } from '../../shared/game.ts'
-import { parseAiResult, type ClientMessage, type ServerMessage } from '../../shared/protocol.ts'
+import { newTabId, parseAiResult, type ClientMessage, type ServerMessage } from '../../shared/protocol.ts'
 import type { SavedScenarioInfo } from '../../shared/savedScenarios.ts'
 import type { Scenario } from '../../shared/scenario.ts'
 import { useScenarioRequests, type SavedScenarios } from './savedScenarios.ts'
@@ -50,6 +50,9 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
     [updateRequests],
   )
   const socket = useRef<WebSocket | null>(null)
+  // This page, as the room tells it apart from another tab on the same seat: its undo can name its
+  // own action. Made once, so it holds across reconnects.
+  const [tab] = useState(newTabId)
   // Actions are numbered for the room's answers. Never reset, so a number is never reused, even
   // across connections (the room only needs them to go up on each one).
   const lastSeq = useRef(0)
@@ -80,7 +83,7 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
       socket.current = ws
       ws.onopen = () => {
         attempt = 0
-        ws.send(JSON.stringify({ type: 'hello', token, name } satisfies ClientMessage))
+        ws.send(JSON.stringify({ type: 'hello', token, name, tab } satisfies ClientMessage))
       }
       ws.onmessage = (event) => {
         // A socket this hook has already replaced speaks for nothing now.
@@ -135,7 +138,7 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
       clearTimeout(requestTimer.current)
       socket.current?.close()
     }
-  }, [roomId, token, name, requestsRef, settleRequests, settle])
+  }, [roomId, token, name, tab, requestsRef, settleRequests, settle])
 
   /** False when the socket is not open, so the message was not sent. */
   const send = useCallback((message: ClientMessage) => {
@@ -143,21 +146,26 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
     socket.current.send(JSON.stringify(message))
     return true
   }, [])
-  const dispatch = useCallback(
-    (action: Action) => {
+  /** Sends a message numbered `seq` for the room's answer. Returns the number, or null when it was not sent. */
+  const sendNumbered = useCallback(
+    (message: (seq: number) => ClientMessage) => {
       const seq = lastSeq.current + 1
-      if (!send({ type: 'action', action, seq })) return null
+      if (!send(message(seq))) return null
       lastSeq.current = seq
       waiting.current.push(seq)
       return seq
     },
     [send],
   )
+  const dispatch = useCallback((action: Action) => sendNumbered((seq) => ({ type: 'action', action, seq })), [sendNumbered])
   const outcomeOf = useCallback(
     (seq: number): ActionOutcome => (waiting.current.includes(seq) ? 'waiting' : (outcomes.get(seq) ?? 'unknown')),
     [outcomes],
   )
-  const undo = useCallback(() => send({ type: 'undo' }), [send])
+  const undo = useCallback(
+    (of?: number) => sendNumbered((seq) => (of === undefined ? { type: 'undo', seq } : { type: 'undo', seq, of })),
+    [sendNumbered],
+  )
   const ask = useCallback((id: string, text: string, passcode: string) => send({ type: 'askAi', id, text, passcode }), [send])
 
   /** A refusal before sending (no connection). Only when nothing waits, so a waiting request's result stays null. */

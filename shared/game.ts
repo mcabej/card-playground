@@ -664,7 +664,11 @@ export type Action =
   | { type: 'renameTracker'; trackerId: string; name: string }
   | { type: 'removeTracker'; trackerId: string }
   /** Change one value of a tracker: either player may change any, including the other player's. */
-  | { type: 'adjustTracker'; trackerId: string; side: TrackerSide; delta: number }
+  /**
+   * With `gameNumber`, refused unless that is still this game: tracker ids live on into a new game,
+   * so taps sent just before the other player started one would otherwise change the new game's value.
+   */
+  | { type: 'adjustTracker'; trackerId: string; side: TrackerSide; delta: number; gameNumber?: number }
   /** Turn the turn marker on at turn 1 (or start it over), for `first` or a player picked at random. */
   | { type: 'startTurns'; first: Seat | 'random' }
   /**
@@ -1179,6 +1183,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     case 'adjustTracker': {
       const tracker = state.trackers.find((t) => t.id === action.trackerId)
       if (!tracker || !trackerSides(tracker.scope).includes(action.side) || !Number.isInteger(action.delta)) return false
+      if (!isThisGame(state, action.gameNumber)) return false
       const before = tracker.values[action.side] ?? tracker.start
       const after = Math.min(TRACKER_LIMITS.max, Math.max(TRACKER_LIMITS.min, before + action.delta))
       if (after === before) return false

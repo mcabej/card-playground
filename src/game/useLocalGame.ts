@@ -12,7 +12,11 @@ export interface GameApi {
   dispatch: (action: Action) => number | null
   /** What became of the action `dispatch` numbered `id`. */
   outcomeOf: (id: number) => ActionOutcome
-  undo: () => void
+  /**
+   * Takes back this seat's latest move, numbered like an action. With `of`, only if that move is the
+   * action `dispatch` numbered `of` from this page: otherwise it changes nothing.
+   */
+  undo: (of?: number) => number | null
   canUndo: boolean
   /** The AI helper chat. Null where there is no room to run it (a practice game). */
   ai: AiChat | null
@@ -60,7 +64,8 @@ const MAX_UNDO = 50
 
 interface History {
   present: GameState
-  past: GameState[]
+  /** The game before each move, and the number of the action that made it. */
+  past: { state: GameState; id: number }[]
 }
 
 /** A game that lives only in this browser tab. Replaced by a shared room in the live-sync step. */
@@ -85,7 +90,7 @@ export function useLocalGame(seat: Seat): GameApi {
       const next = applyAction(history.present, action, { seat, random: Math.random, now: Date.now() })
       const id = ++lastId.current
       noteOutcome(outcomes.current, id, next === history.present ? 'unchanged' : 'changed')
-      if (next !== history.present) commit({ present: next, past: [...history.past.slice(-(MAX_UNDO - 1)), history.present] })
+      if (next !== history.present) commit({ present: next, past: [...history.past.slice(-(MAX_UNDO - 1)), { state: history.present, id }] })
       return id
     },
     [seat, commit],
@@ -93,11 +98,18 @@ export function useLocalGame(seat: Seat): GameApi {
 
   const outcomeOf = useCallback((id: number) => outcomes.current.get(id) ?? 'unknown', [])
 
-  const undo = useCallback(() => {
-    const history = current.current
-    if (history.past.length === 0) return
-    commit({ present: restoreSnapshot(history.present, history.past[history.past.length - 1]), past: history.past.slice(0, -1) })
-  }, [commit])
+  const undo = useCallback(
+    (of?: number) => {
+      const history = current.current
+      const last = history.past.at(-1)
+      const id = ++lastId.current
+      const takes = last !== undefined && (of === undefined || last.id === of)
+      noteOutcome(outcomes.current, id, takes ? 'changed' : 'unchanged')
+      if (takes) commit({ present: restoreSnapshot(history.present, last.state), past: history.past.slice(0, -1) })
+      return id
+    },
+    [commit],
+  )
 
   const scenarios = useLocalScenarios(history.present, dispatch)
 

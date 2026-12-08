@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { isActionSeq, isAiRequestId, isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newAiRequestId, newRoomId, parseClientMessage } from './protocol.ts'
 import { aiEntryText, MAX_AI_RESULT_MESSAGE, parseAiResult } from './protocol.ts'
+import { isTabId, newTabId, seqOfUnreadable } from './protocol.ts'
 import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, NOTE_MAX, TRACKER_LIMITS } from './game.ts'
 
 import { createGame } from './game.ts'
@@ -237,6 +238,12 @@ describe('parseClientMessage', () => {
     expect(action({ type: 'adjustTracker', trackerId: 'tr-1', side: 'p3', delta: 1 })).toBeNull()
     expect(action({ type: 'adjustTracker', trackerId: 'tr-1', side: 'p1', delta: 0.5 })).toBeNull()
     expect(action({ type: 'adjustTracker', trackerId: 7, side: 'p1', delta: 1 })).toBeNull()
+    // S4: the game it is meant for, kept; a bad one refused rather than dropped.
+    expect(action({ type: 'adjustTracker', trackerId: 'tr-1', side: 'p1', delta: 1, gameNumber: 3 })).toEqual({
+      type: 'action',
+      action: { type: 'adjustTracker', trackerId: 'tr-1', side: 'p1', delta: 1, gameNumber: 3 },
+    })
+    for (const gameNumber of [0, 1.5, '3', null]) expect(action({ type: 'adjustTracker', trackerId: 'tr-1', side: 'p1', delta: 1, gameNumber })).toBeNull()
   })
 
   it('accepts turn marker actions and rejects loose ones', () => {
@@ -636,5 +643,50 @@ describe('action numbers', () => {
     expect(isActionSeq(0)).toBe(false)
     expect(isActionSeq(2.5)).toBe(false)
     expect(isActionSeq('3')).toBe(false)
+  })
+})
+
+describe('tabs and named undos', () => {
+  it('keeps a tab id on hello, and still takes a hello without one from an older browser', () => {
+    const tab = newTabId()
+    expect(isTabId(tab)).toBe(true)
+    expect(parse({ type: 'hello', token: 'abc', name: 'Josh', tab })).toEqual({ type: 'hello', token: 'abc', name: 'Josh', tab })
+    expect(parse({ type: 'hello', token: 'abc', name: 'Josh' })).toEqual({ type: 'hello', token: 'abc', name: 'Josh' })
+  })
+
+  it('refuses a hello with a malformed tab id', () => {
+    for (const tab of ['short', 'a'.repeat(65), 'has space!', 7, null]) expect(parse({ type: 'hello', token: 'abc', name: 'Josh', tab })).toBeNull()
+  })
+
+  it('makes tab ids that differ', () => {
+    expect(new Set(Array.from({ length: 20 }, newTabId)).size).toBe(20)
+  })
+
+  it("keeps an undo's own number and the number of the action it names", () => {
+    expect(parse({ type: 'undo', seq: 4, of: 3 })).toEqual({ type: 'undo', seq: 4, of: 3 })
+    expect(parse({ type: 'undo', seq: 4 })).toEqual({ type: 'undo', seq: 4 })
+    expect(parse({ type: 'undo' })).toEqual({ type: 'undo' })
+  })
+
+  it('refuses an undo with a malformed number', () => {
+    for (const bad of [0, -1, 1.5, '2', null]) {
+      expect(parse({ type: 'undo', seq: bad })).toBeNull()
+      expect(parse({ type: 'undo', seq: 9, of: bad })).toBeNull()
+    }
+  })
+})
+
+describe('seqOfUnreadable', () => {
+  it('finds the number on a message the room cannot read, so it can still be answered', () => {
+    expect(seqOfUnreadable(JSON.stringify({ type: 'action', action: { type: 'fromTheFuture' }, seq: 7 }))).toBe(7)
+    expect(seqOfUnreadable(JSON.stringify({ type: 'somethingNew', seq: 3 }))).toBe(3)
+    expect(seqOfUnreadable(JSON.stringify({ type: 'undo', seq: 2, of: 'x' }))).toBe(2)
+  })
+
+  it('finds nothing in junk or a number that is not a safe positive integer', () => {
+    const junk = ['not json', '[]', 'null', '7', JSON.stringify({ seq: '7' }), JSON.stringify({ type: 'action', seq: 0 }), JSON.stringify({ type: 'action', seq: 2.5 }), '{"type":"action","seq":1e400}']
+    for (const raw of junk) expect(seqOfUnreadable(raw)).toBeNull()
+    // Too long to read at all.
+    expect(seqOfUnreadable(JSON.stringify({ type: 'action', seq: 1, pad: ' '.repeat(MAX_MESSAGE_LENGTH) }))).toBeNull()
   })
 })

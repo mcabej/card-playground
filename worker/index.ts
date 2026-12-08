@@ -12,7 +12,7 @@ import {
 } from '../shared/game.ts'
 import { runAiRequest } from '../shared/aiHelper.ts'
 import { HISTORY_PREFIX, keyLegacyHistory, liftNextId, pushHistory, restoreSnapshot, type StoredEntry } from '../shared/history.ts'
-import { isRoomId, parseClientMessage, type ActionAck, type AiEntry, type AiReason, type ServerMessage } from '../shared/protocol.ts'
+import { isRoomId, parseClientMessage, seqOfUnreadable, type ActionAck, type AiEntry, type AiReason, type ServerMessage } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
 import {
   addSaved,
@@ -29,7 +29,7 @@ import {
   type SavedScenarioInfo,
 } from '../shared/savedScenarios.ts'
 import { parseScenario, scenarioFromState } from '../shared/scenario.ts'
-import { ackAfter, takesSeq } from './acks.ts'
+import { ackAfter, takesSeq, undoTakes, type UndoStepBy } from './acks.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
 import { checkRequest, holdInFlight, lastLogOf, SEND_AGAIN, socketsOnSeat, whoHears, type Checking } from './aiRequests.ts'
 import { addEntry, loadTranscript, withReply } from './transcript.ts'
@@ -58,11 +58,17 @@ interface SocketInfo {
   seat: Seat | null
   /** The answer to this connection's latest numbered action. Missing on a socket from before numbers. */
   ack?: ActionAck | null
+  /** The page's tab id from hello. Missing for an older browser. */
+  tab?: string
 }
 
-interface HistoryEntry {
+/**
+ * An undo step: the game before a move, and who made it. A move a tab sent numbered also keeps the
+ * tab and number, so an undo naming it can check it is still the latest (see undoTakes). Steps stored
+ * before tabs existed have neither.
+ */
+interface HistoryEntry extends UndoStepBy {
   state: GameState
-  by: Seat
 }
 
 /** A room nobody has connected to or played in for this long is deleted. */
@@ -194,8 +200,15 @@ export class GameRoom extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     const message = typeof raw === 'string' ? parseClientMessage(raw) : null
-    if (!message) return
     const info = ws.deserializeAttachment() as SocketInfo
+    if (!message) {
+      // A numbered message the room can't read (from a newer browser, say) is answered as changing
+      // nothing, so the browser isn't left waiting on it until the connection drops.
+      const seq = typeof raw === 'string' ? seqOfUnreadable(raw) : null
+      if (seq === null || !info.seat || !takesSeq(info.ack, seq)) return
+      this.answer(ws, seq, false)
+      return this.sendState(ws)
+    }
 
     if (message.type === 'hello') {
       const seat = await this.claimSeat(message.token)
@@ -205,7 +218,7 @@ export class GameRoom extends DurableObject<Env> {
         return
       }
       // Keeps the answer to the numbered actions, in case a browser says hello twice on one connection.
-      ws.serializeAttachment({ ...info, token: message.token, seat } satisfies SocketInfo)
+      ws.serializeAttachment({ ...info, token: message.token, seat, tab: message.tab } satisfies SocketInfo)
       const named = applyAction(this.game, { type: 'setName', seat, name: message.name }, this.context(seat))
       const saved = named !== this.game && this.save(() => this.ctx.storage.kv.put('game', named))
       if (saved) this.game = named
@@ -226,17 +239,27 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     if (message.type === 'undo') {
+      const { seq } = message
+      // A replayed number: refused, and the state resent so this browser is back in step.
+      if (!takesSeq(info.ack, seq)) return this.sendState(ws)
+      // Refused, numbered or not, the state goes back so a numbered undo is answered.
+      const refuse = () => {
+        if (seq === undefined) return
+        this.answer(ws, seq, false)
+        this.sendState(ws)
+      }
       const last = this.history.at(-1)
-      if (!last || last.value.by !== seat) return
+      if (!last || !undoTakes(last.value, seat, info.tab, message.of)) return refuse()
       const restored = restoreSnapshot(this.game, last.value.state)
       // Storage first: if a write fails, the room keeps the game it has.
       const saved = this.save(() => {
         this.ctx.storage.kv.put('game', restored)
         this.ctx.storage.kv.delete(last.key)
       })
-      if (!saved) return
+      if (!saved) return refuse()
       this.history.pop()
       this.game = restored
+      if (seq !== undefined) this.answer(ws, seq, true)
       this.broadcast()
       await this.keepAliveAfterSave()
       return
@@ -273,9 +296,7 @@ export class GameRoom extends DurableObject<Env> {
    */
   private async play(ws: WebSocket, seat: Seat, action: Action, seq?: number): Promise<boolean> {
     const answer = (changed: boolean) => {
-      // On the socket, so it holds while the room sleeps between moves.
-      const info = ws.deserializeAttachment() as SocketInfo
-      if (seq !== undefined) ws.serializeAttachment({ ...info, ack: ackAfter(info.ack, seq, changed) } satisfies SocketInfo)
+      if (seq !== undefined) this.answer(ws, seq, changed)
     }
     const next = applyAction(this.game, action, this.context(seat))
     if (next === this.game) {
@@ -284,7 +305,10 @@ export class GameRoom extends DurableObject<Env> {
       this.sendState(ws)
       return false
     }
-    const { history, dropped } = pushHistory(this.history, { state: this.game, by: seat })
+    // A numbered move from a tab keeps which, so only that tab's undo naming it can take it back by name.
+    const { tab } = ws.deserializeAttachment() as SocketInfo
+    const step: HistoryEntry = tab !== undefined && seq !== undefined ? { state: this.game, by: seat, tab, seq } : { state: this.game, by: seat }
+    const { history, dropped } = pushHistory(this.history, step)
     const added = history.at(-1)!
     // Only what changed: the game, the new entry and the one that fell off the end.
     const saved = this.save(() => {
@@ -598,6 +622,12 @@ export class GameRoom extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       if (ws !== closing) this.sendState(ws, closing)
     }
+  }
+
+  /** Notes the answer to this connection's message numbered `seq`. On the socket, so it holds while the room sleeps. */
+  private answer(ws: WebSocket, seq: number, changed: boolean) {
+    const info = ws.deserializeAttachment() as SocketInfo
+    ws.serializeAttachment({ ...info, ack: ackAfter(info.ack, seq, changed) } satisfies SocketInfo)
   }
 
   private sendState(ws: WebSocket, closing?: WebSocket) {

@@ -41,14 +41,23 @@ import { parseScenario } from './scenario.ts'
 import { isSavedScenarioId, MAX_SENT_SCENARIO_NAME, type SavedScenarioInfo } from './savedScenarios.ts'
 
 export type ClientMessage =
-  /** Sent on every (re)connect. `token` identifies this browser, so it gets its seat back. */
-  | { type: 'hello'; token: string; name: string }
+  /**
+   * Sent on every (re)connect. `token` identifies this browser, so it gets its seat back. `tab` is
+   * made once per open page, so two tabs on one seat can be told apart (see `undo`). Optional: a
+   * browser from before it existed sends none.
+   */
+  | { type: 'hello'; token: string; name: string; tab?: string }
   /**
    * `seq` numbers this browser's actions on one connection, each above the last, so the room's state
    * messages can say which it has dealt with. Optional: a browser from before it existed sends none.
    */
   | { type: 'action'; action: Action; seq?: number }
-  | { type: 'undo' }
+  /**
+   * Takes back this seat's latest move. With `of`, only if that move is this tab's action numbered
+   * `of`: otherwise it is refused, so an undo sent while that action was on its way can't take back a
+   * move another tab on this seat made meanwhile. `seq` numbers it like an action, so it is answered.
+   */
+  | { type: 'undo'; seq?: number; of?: number }
   /**
    * Asks the AI helper to change the game. Only the player who sends it sees the passcode. `id` is
    * made by the browser, so it can tell its own request's question, reply and result from any other.
@@ -233,6 +242,34 @@ export function isActionSeq(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 1
 }
 
+const TAB_ID = /^[A-Za-z0-9_-]{8,64}$/
+
+/** Whether a value can be a tab id (see `hello`). */
+export function isTabId(value: unknown): value is string {
+  return typeof value === 'string' && TAB_ID.test(value)
+}
+
+/** A new random tab id, made once when a page opens. */
+export function newTabId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * The `seq` of a message `parseClientMessage` refused, or null when it has no usable one. The room
+ * still answers such a message as "changed nothing", so the browser that sent it (a newer one, say)
+ * isn't left waiting for an answer until the connection drops.
+ */
+export function seqOfUnreadable(raw: string): number | null {
+  if (raw.length > MAX_MESSAGE_LENGTH) return null
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  return isObject(value) && isActionSeq(value.seq) ? value.seq : null
+}
+
 const ROOM_ID = /^[a-z0-9]{4,12}$/
 
 export function isRoomId(value: string): boolean {
@@ -265,12 +302,17 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   }
   if (!isObject(value)) return null
   switch (value.type) {
-    case 'hello':
-      return isShortString(value.token, 64) && typeof value.name === 'string'
-        ? { type: 'hello', token: value.token, name: value.name.slice(0, 40) }
-        : null
-    case 'undo':
-      return { type: 'undo' }
+    case 'hello': {
+      if (!isShortString(value.token, 64) || typeof value.name !== 'string') return null
+      const hello = { type: 'hello' as const, token: value.token, name: value.name.slice(0, 40) }
+      if (value.tab === undefined) return hello
+      return isTabId(value.tab) ? { ...hello, tab: value.tab } : null
+    }
+    case 'undo': {
+      // A bad number is refused rather than dropped: dropped, a named undo would become a bare one.
+      if ((value.seq !== undefined && !isActionSeq(value.seq)) || (value.of !== undefined && !isActionSeq(value.of))) return null
+      return { type: 'undo', ...(value.seq !== undefined ? { seq: value.seq as number } : {}), ...(value.of !== undefined ? { of: value.of as number } : {}) }
+    }
     case 'action': {
       const action = parseAction(value.action)
       if (!action) return null
@@ -411,9 +453,11 @@ function parseAction(value: unknown): Action | null {
       const side = (['p1', 'p2', 'shared'] as const).find((s) => s === value.side)
       // Enough to go from one end of the range to the other in one step.
       const most = TRACKER_LIMITS.max - TRACKER_LIMITS.min
-      return isShortString(value.trackerId, 64) && side && isInt(value.delta, -most, most)
-        ? { type: 'adjustTracker', trackerId: value.trackerId, side, delta: value.delta as number }
-        : null
+      if (!isShortString(value.trackerId, 64) || !side || !isInt(value.delta, -most, most)) return null
+      const adjust = { type: 'adjustTracker' as const, trackerId: value.trackerId, side, delta: value.delta as number }
+      if (value.gameNumber === undefined) return adjust
+      // Refused rather than dropped, as for recordResult: dropped, it would change any game.
+      return isInt(value.gameNumber, 1, Number.MAX_SAFE_INTEGER) ? { ...adjust, gameNumber: value.gameNumber as number } : null
     }
     case 'startTurns':
       return isSeat(value.first) || value.first === 'random' ? { type: 'startTurns', first: value.first } : null

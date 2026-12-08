@@ -30,7 +30,7 @@ import {
 import { parseDropId } from '../game/dropIds.ts'
 import { navigate } from '../game/router.ts'
 import { SeatContext } from '../game/seatContext.ts'
-import { usePendingTaps } from '../game/usePendingTaps.ts'
+import { aiAfterTaps, scenariosAfterTaps, usePendingTaps } from '../game/usePendingTaps.ts'
 import type { GameApi } from '../game/useLocalGame.ts'
 import { AiPanel } from './AiPanel.tsx'
 import { BattleScreen } from './BattleScreen.tsx'
@@ -88,6 +88,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
     [sendAction, tapControl],
   )
   const game = useMemo(() => ({ ...fullGame, state, dispatch }), [fullGame, state, dispatch])
+  // The helper and the scenario requests reach the room by their own paths: waiting taps go first there too.
+  const { ai: fullAi, scenarios: fullScenarios } = fullGame
+  const ai = useMemo(() => aiAfterTaps(fullAi, tapControl), [fullAi, tapControl])
+  const scenarios = useMemo(() => scenariosAfterTaps(fullScenarios, tapControl), [fullScenarios, tapControl])
   // Held here, above the screen switch, so a note being typed or sent survives it.
   const notes = useLogNotes(seat, dispatch, fullGame.outcomeOf)
   const { canUndo } = fullGame
@@ -291,7 +295,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
               onSelect={select}
             />
           )}
-          <AiPanel ai={fullGame.ai} state={state} seat={seat} canUndo={canUndo} open={aiOpen} onClose={closeAi} />
+          <AiPanel ai={ai} state={state} seat={seat} canUndo={canUndo} open={aiOpen} onClose={closeAi} />
           <RandomBanner state={state} seat={seat} connected={fullGame.ai?.connected ?? true} />
         </div>
 
@@ -324,7 +328,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         {settingsOpen && <SettingsSheet state={state} dispatch={dispatch} onClose={closeSettings} />}
         {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
         {markersOpen && <MarkersSheet state={state} dispatch={dispatch} onClose={closeMarkers} />}
-        {scenariosOpen && <ScenariosSheet scenarios={fullGame.scenarios} outcomeOf={fullGame.outcomeOf} state={state} seat={seat} onClose={closeScenarios} />}
+        {scenariosOpen && <ScenariosSheet scenarios={scenarios} outcomeOf={fullGame.outcomeOf} state={state} seat={seat} onClose={closeScenarios} />}
         {resultsOpen && (
           <ResultsSheet
             state={state}
