@@ -281,11 +281,26 @@ export function isRowZone(zone: ZoneId): boolean {
 
 const isPileKind = (kind: ZoneKind): kind is PileKind => (PILE_KINDS as readonly ZoneKind[]).includes(kind)
 
-/** Whether this zone is on the table now: a row within the row count, a pile switched on, or any other zone. */
-export function zoneInUse(state: Pick<GameState, 'rowCount' | 'piles'>, zone: ZoneId): boolean {
+/**
+ * Whether this zone is on the table now: a row within the row count, a pile switched on, a draft zone
+ * its draft mode has (`modeHasZone`), or any other zone. Cards go only where a screen shows them.
+ */
+export function zoneInUse(state: Pick<GameState, 'mode' | 'rowCount' | 'piles'>, zone: ZoneId): boolean {
   const kind = zoneKind(zone)
   if (isRowZone(zone)) return ROW_KINDS.indexOf(kind as RowKind) < state.rowCount
-  return isPileKind(kind) ? state.piles[kind].on : true
+  if (isPileKind(kind)) return state.piles[kind].on
+  return modeHasZone(state.mode, kind)
+}
+
+/**
+ * The draft zones each mode deals into and shows: the shared pool only in "Take turns", decks only
+ * in the other two, and choices only in "Draw & keep". Every other zone is in every mode.
+ */
+function modeHasZone(mode: DraftMode, kind: ZoneKind): boolean {
+  if (kind === 'pool') return usesPool(mode)
+  if (kind === 'deck') return !usesPool(mode)
+  if (kind === 'offer') return mode === 'drawKeep'
+  return true
 }
 
 /** One zone for the UI to draw: its id, kind, name, and whether only its owner sees its cards. */
@@ -321,7 +336,7 @@ function rowsInUse(state: GameState, seat: Seat): ZoneId[] {
 
 /** A zone name, trimmed. Null when it is not text, empty or too long. */
 export function cleanZoneName(value: unknown): string | null {
-  return cleanText(value, LAYOUT_LIMITS.name) || null
+  return cleanName(value, LAYOUT_LIMITS.name) || null
 }
 
 /** Whether another zone already has this name (in any case), which would make the log ambiguous. */
@@ -1117,11 +1132,11 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         sides: { p1: resultSide(state, 'p1'), p2: resultSide(state, 'p2') },
       }
       // One result per game: recording again corrects it, and changes nothing if nothing changed.
-      const again = state.resultRecorded
+      // A stored game could say a result is recorded with none left: then this is a first record.
+      const last = state.resultRecorded ? state.results.at(-1) : undefined
+      const again = last !== undefined
       if (again) {
-        const { at: _at, ...last } = state.results.at(-1)!
-        const { at: _now, ...now } = result
-        if (JSON.stringify(last) === JSON.stringify(now)) return false
+        if (sameResult(last, result)) return false
         state.results.pop()
       }
       state.results.push(result)
@@ -1173,6 +1188,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       // One set of choices at a time: keep one before drawing again.
       // Dealing from the shared pool takes cards out of it, so like any pick it waits for your turn.
       if (action.seat !== ctx.seat || !canPick(state, ctx.seat)) return false
+      // Only "Draw & keep" shows choices: anywhere else the dealt cards would be out of reach.
+      if (!zoneInUse(state, zoneId(action.seat, 'offer'))) return false
       if (choices.length > 0 || pool.length === 0 || action.count < 1) return false
       const count = Math.min(action.count, pool.length)
       for (let i = 0; i < count; i++) {
@@ -1287,7 +1304,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     case 'setName': {
       // You can only name yourself.
       if (action.seat !== ctx.seat) return false
-      const name = action.name.trim().slice(0, 20)
+      const name = typeof action.name === 'string' ? oneLine(action.name).trim().slice(0, 20).trim() : ''
       if (!name || state.players[action.seat].name === name) return false
       state.players[action.seat].name = name
       return true
@@ -1478,7 +1495,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
  * Every id is new. The file's ids are only how its cards point at their character and markers, and
  * could clash with this game's or be crafted. New ids also never match one this game had, so a stale
  * edit or move from the other browser can't reach a loaded part: card ids carry on from `nextId`, and
- * go in table order, so a face-down card's id says nothing about its character.
+ * go in table order after face-down piles are shuffled, so a face-down card's id says nothing about its character.
  */
 function loadScenario(state: GameState, scenario: Scenario, ctx: ActionContext): boolean {
   const takenDefs: Record<string, unknown> = { ...state.defs }
@@ -1514,8 +1531,15 @@ function loadScenario(state: GameState, scenario: Scenario, ctx: ActionContext):
   const cards: Record<string, CardInstance> = {}
   const zones = Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>
   let nextId = state.nextId
+  const layout = { ...state, piles: scenario.piles }
   for (const zone of ALL_ZONES) {
-    for (const { character, hp, energy, markers, slot } of scenario.zones[zone] ?? []) {
+    const list = [...(scenario.zones[zone] ?? [])]
+    // A pile face down to both players (a deck) is shuffled. A scenario can be saved, played on and
+    // loaded again, and whoever saw the draws in between would otherwise know what comes next.
+    // Zones a player can see keep their order: that is the position the scenario is for.
+    if (SEATS.every((seat) => isSecretFrom(layout, zone, seat))) shuffle(list, ctx.random)
+    // Ids are handed out after the shuffle, so they say nothing about a face-down card.
+    for (const { character, hp, energy, markers, slot } of list) {
       const defId = defIds.get(character)
       // Only a scenario that skipped parseScenario can point at something it doesn't have.
       if (defId === undefined) return false
@@ -1573,26 +1597,27 @@ export function cleanCharacterEdit(value: unknown): CharacterEdit | null {
   if (typeof value !== 'object' || value === null) return null
   const { name, role, hp, trait, abilities } = value as Record<string, unknown>
   const limits = CHARACTER_LIMITS
-  const cleanName = cleanText(name, limits.name)
-  const cleanRole = cleanText(role, limits.role)
+  // The name and role are one-line labels; the trait and ability texts may run over several lines.
+  const tidyName = cleanName(name, limits.name)
+  const cleanRole = cleanName(role, limits.role)
   const cleanTrait = cleanText(trait, limits.text)
-  if (!cleanName || !cleanRole || cleanTrait === null) return null
+  if (!tidyName || !cleanRole || cleanTrait === null) return null
   if (!isIntBetween(hp, 1, limits.hp)) return null
   if (!Array.isArray(abilities) || abilities.length > limits.abilities) return null
   const cleanAbilities: Ability[] = []
   for (const ability of abilities) {
     if (typeof ability !== 'object' || ability === null) return null
-    const abilityName = cleanText(ability.name, limits.name)
+    const abilityName = cleanName(ability.name, limits.name)
     const text = cleanText(ability.text, limits.text)
     if (!abilityName || text === null || !isIntBetween(ability.cost, 0, limits.cost)) return null
     cleanAbilities.push({ name: abilityName, cost: ability.cost, text })
   }
-  return { name: cleanName, role: cleanRole, hp, trait: cleanTrait, abilities: cleanAbilities }
+  return { name: tidyName, role: cleanRole, hp, trait: cleanTrait, abilities: cleanAbilities }
 }
 
 /** A marker's name, trimmed. Null when it is not text, empty or too long. */
 export function cleanMarkerName(value: unknown): string | null {
-  return cleanText(value, MARKER_LIMITS.name) || null
+  return cleanName(value, MARKER_LIMITS.name) || null
 }
 
 /** Whether another marker type already has this name (in any case), which would make the log ambiguous. */
@@ -1602,7 +1627,7 @@ function markerNameTaken(state: GameState, name: string, exceptId?: string): boo
 
 /** A tracker's name, trimmed. Null when it is not text, empty or too long. */
 export function cleanTrackerName(value: unknown): string | null {
-  return cleanText(value, TRACKER_LIMITS.name) || null
+  return cleanName(value, TRACKER_LIMITS.name) || null
 }
 
 /** Whether another tracker already has this name (in any case), which would make the log ambiguous. */
@@ -1662,6 +1687,23 @@ function giveTurnEnergy(state: GameState): string {
 function resultSide(state: GameState, seat: Seat): ResultSide {
   const names = (zones: ZoneId[]) => zones.flatMap((zone) => state.zones[zone]).map((id) => cardName(state, id))
   return { board: names(rowsInUse(state, seat)), defeated: names([zoneId(seat, 'defeated')]) }
+}
+
+/**
+ * Whether two results say the same, whenever they were recorded. Each side's names are compared as
+ * sorted lists (copies kept), so moving a card between rows or slots is not a different result.
+ */
+function sameResult(a: GameResult, b: GameResult): boolean {
+  const key = ({ mode, winner, names, turn, sides }: GameResult) =>
+    JSON.stringify([
+      mode,
+      winner,
+      names.p1,
+      names.p2,
+      turn,
+      SEATS.map((seat) => [[...sides[seat].board].sort(), [...sides[seat].defeated].sort()]),
+    ])
+  return key(a) === key(b)
 }
 
 /** "Josh won" (by the name at the time), or "a draw". */
@@ -1736,7 +1778,7 @@ function turnLabel(state: GameState): string {
 
 /** A card set's name, trimmed and cut to fit. Any text goes, including none. */
 export function cleanSetName(value: unknown): string {
-  return typeof value === 'string' ? value.trim().slice(0, CARD_SET_NAME_MAX).trim() : ''
+  return typeof value === 'string' ? oneLine(value).trim().slice(0, CARD_SET_NAME_MAX).trim() : ''
 }
 
 /**
@@ -1746,6 +1788,20 @@ export function cleanSetName(value: unknown): string {
 export function cleanNote(value: unknown): string | null {
   if (typeof value !== 'string') return null
   return cleanText(value.replace(/\s+/g, ' '), NOTE_MAX) || null
+}
+
+/**
+ * A name or other short label on one printable line, as the log, the exported log and the AI
+ * helper's summary print it: a run of spaces with a line break or tab in it becomes one space, and
+ * other control characters go. Names stored before this stay as they are until they are next set.
+ */
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, (run) => (/^ +$/.test(run) ? run : ' ')).replace(/\p{Cc}/gu, '')
+}
+
+/** A name on one line (`oneLine`), trimmed. Null when it is not text or is longer than `max`. */
+function cleanName(value: unknown, max: number): string | null {
+  return typeof value === 'string' ? cleanText(oneLine(value), max) : null
 }
 
 /** The trimmed text, or null when it is not text or is longer than `max`. */

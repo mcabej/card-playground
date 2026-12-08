@@ -382,7 +382,7 @@ interface ZoneContext {
 function readZones(value: unknown, context: ZoneContext): Partial<Record<ZoneId, ScenarioCard[]>> | string {
   if (!isRecord(value)) return 'This scenario has no cards list'
   const { mode, settings, piles, characters, markerTypes } = context
-  const layout = { rowCount: settings.rowCount, piles }
+  const layout = { mode, rowCount: settings.rowCount, piles }
   for (const key of Object.keys(value)) {
     const zone = ALL_ZONES.find((z) => z === key)
     if (!zone) return `This scenario has cards in "${key.slice(0, 40)}", which is not a place on the table`

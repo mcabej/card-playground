@@ -1002,15 +1002,17 @@ describe('table rules', () => {
   const off = (state: GameState, rule: 'turnOrder' | 'boardLimit' | 'ownSideOnly') =>
     applyAction(state, { type: 'setRule', rule, on: false }, ctx())
 
-  it('starts with every rule on, and keeps them through a new game or card set', () => {
+  it('starts with every limit on and defeat at 0 HP off, and keeps all of them through a new game or card set', () => {
     let state = sharedGame()
     expect(state.rules).toEqual({ turnOrder: true, boardLimit: true, ownSideOnly: true, defeatAtZero: false })
+    // Every rule away from its default, so a reset to the defaults would show.
     state = off(off(state, 'boardLimit'), 'ownSideOnly')
+    state = applyAction(state, { type: 'setRule', rule: 'defeatAtZero', on: true }, ctx())
     state = applyAction(state, { type: 'newGame', mode: 'ownDecks' }, ctx())
-    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false, defeatAtZero: false })
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false, defeatAtZero: true })
     const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
     state = applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx())
-    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false, defeatAtZero: false })
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false, defeatAtZero: true })
   })
 
   it('logs a switch in plain words and ignores a switch that changes nothing or an unknown rule', () => {
@@ -1196,12 +1198,17 @@ describe('table rules', () => {
     })
 
     it("keeps a card put into the other player's deck secret from them", () => {
-      const { state, inTeam } = setup()
-      const next = applyAction(state, { type: 'move', cardId: inTeam, to: 'p2.deck' }, ctx())
-      expect(findZone(next, inTeam)).toBe('p2.deck')
-      expect(viewFor(next, 'p1').log.at(-1)?.text).toBe("moved Marla to Player 2's Deck")
+      let state = off(createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0), 'ownSideOnly')
+      state = applyAction(state, { type: 'draw', seat: 'p1', count: 1 }, ctx())
+      const [drawn] = state.zones['p1.team']
+      const next = applyAction(state, { type: 'move', cardId: drawn, to: 'p2.deck' }, ctx())
+      expect(findZone(next, drawn)).toBe('p2.deck')
+      expect(viewFor(next, 'p1').log.at(-1)?.text).toBe(`moved ${cardName(state, drawn)} to Player 2's Deck`)
       expect(viewFor(next, 'p2').log.at(-1)?.text).toBe("moved a character to Player 2's Deck")
-      expect(viewFor(next, 'p2').cards[inTeam].hidden).toBe(true)
+      expect(viewFor(next, 'p2').cards[drawn].hidden).toBe(true)
+      // A "Take turns" game has no decks to put a card in.
+      const { state: shared, inTeam } = setup()
+      expect(applyAction(shared, { type: 'move', cardId: inTeam, to: 'p2.deck' }, ctx())).toBe(shared)
     })
 
     it("names a secret card to the other player only once it is in their sight", () => {
@@ -1409,8 +1416,13 @@ describe('markers', () => {
     expect(state.cards[onBoard].markers).toEqual({ [shield]: 1 })
     state = applyAction(state, { type: 'move', cardId: onBoard, to: 'pool' }, ctx())
     expect(state.cards[onBoard]).not.toHaveProperty('markers')
-    state = applyAction(state, { type: 'move', cardId: inTeam, to: 'p1.deck' }, ctx())
-    expect(state.cards[inTeam]).not.toHaveProperty('markers')
+    // A deck too, in a game that has decks.
+    let decks = addType(off(createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)), 'Shield')
+    decks = applyAction(decks, { type: 'draw', seat: 'p1', count: 1 }, ctx())
+    const [drawn] = decks.zones['p1.team']
+    decks = applyAction(decks, { type: 'adjustMarker', cardId: drawn, markerId: typeId(decks, 'Shield'), delta: 1 }, ctx())
+    decks = applyAction(decks, { type: 'move', cardId: drawn, to: 'p1.deck' }, ctx())
+    expect(decks.cards[drawn]).not.toHaveProperty('markers')
   })
 
   it('clears every card but keeps the marker types for a new game or card set', () => {
@@ -2034,6 +2046,50 @@ describe('settings', () => {
   })
 })
 
+describe('names on one line', () => {
+  const run = (state: GameState, ...actions: Action[]) => actions.reduce((current, action) => applyAction(current, action, ctx()), state)
+  // A line break, a tab, a carriage return, a line separator and a control character that prints nothing.
+  const messy = ' Big\r\n\tBoss\u2028Two\u0007 '
+
+  it('puts every name and role on one printable line, in every action that sets one', () => {
+    const def: CharacterEdit = { name: messy, role: 'Mage\nLord', hp: 5, trait: 'Line one.\nLine two.', abilities: [{ name: 'Zap\n', cost: 1, text: 'Hit.\nHard.' }] }
+    let state = run(
+      sharedGame(),
+      { type: 'setName', seat: 'p1', name: 'Jo\nsh' },
+      { type: 'renameZone', kind: 'team', name: 'My\nSquad' },
+      { type: 'setPile', pile: 'pile1', on: true, name: 'Ha\u0000nd' },
+      { type: 'addMarkerType', name: 'Shi\neld', kind: 'counter' },
+      { type: 'addTracker', name: 'Li\r\nfe', scope: 'shared', start: 1 },
+      { type: 'addCharacter', def, to: 'reserve' },
+    )
+    expect(state.players.p1.name).toBe('Jo sh')
+    expect(state.zoneNames.team).toBe('My Squad')
+    expect(state.zoneNames.pile1).toBe('Hand')
+    expect(state.markerTypes[0].name).toBe('Shi eld')
+    expect(state.trackers[0].name).toBe('Li fe')
+    const added = Object.values(state.defs).at(-1)!
+    // The trait and ability texts keep their lines: they are paragraphs, not labels.
+    expect(added).toMatchObject({ name: 'Big Boss Two', role: 'Mage Lord', trait: 'Line one.\nLine two.', abilities: [{ name: 'Zap', text: 'Hit.\nHard.' }] })
+    // Spaces a player typed stay as they are.
+    expect(run(state, { type: 'renameZone', kind: 'pool', name: 'The  Market' }).zoneNames.pool).toBe('The  Market')
+    state = run(state, { type: 'loadCharacters', name: 'Pi\nrates', characters: [def] })
+    expect(state.log.at(-1)?.text).toBe('loaded the card set "Pi rates" (1 character)')
+    expect(logToText(state, 'p1', () => 'T').split('\n')).toHaveLength(state.log.length)
+  })
+
+  it('reads a name stored with a line break as it is, and tidies it the next time it is set', () => {
+    const old = sharedGame()
+    old.zoneNames.team = 'Old\nTeam'
+    old.players.p2.name = 'S\nam'
+    expect(viewFor(old, 'p1').zoneNames.team).toBe('Old\nTeam')
+    // The exported log still has one line per entry.
+    const moved = applyAction(old, { type: 'move', cardId: firstPoolCard(old), to: 'p1.team' }, ctx())
+    expect(logToText(moved, 'p1', () => 'T')).toBe('T  Player 1 drafted Aldric')
+    expect(applyAction(old, { type: 'renameZone', kind: 'team', name: 'Old\nTeam' }, ctx()).zoneNames.team).toBe('Old Team')
+    expect(applyAction(old, { type: 'setName', seat: 'p2', name: 'S\nam' }, ctx({ seat: 'p2' })).players.p2.name).toBe('S am')
+  })
+})
+
 describe('notes', () => {
   const asP2 = ctx({ seat: 'p2' })
   const note = (state: GameState, text: unknown, at = ctx()) => applyAction(state, { type: 'addNote', text } as Action, at)
@@ -2384,6 +2440,34 @@ describe('game results', () => {
     expect(state.results).toHaveLength(MAX_RESULTS)
     expect(state.results.at(-1)?.winner).toBe('p2')
     expect(state.results[0].at).toBe(5)
+  })
+
+  it('counts the same characters in other rows or slots as the same result', () => {
+    // Aldric and a second card (Seraphine) on Josh's board, recorded, then both moved between rows.
+    let state = setup()
+    const seraphine = state.zones.pool.find((id) => state.cards[id].defId === 'seraphine')!
+    state = applyAction(state, { type: 'move', cardId: seraphine, to: 'p1.support', slot: 2 }, ctx())
+    state = record(state, 'p1', ctx({ now: 5000 }))
+    const [aldric] = state.zones['p1.vanguard']
+    const moved = run(
+      state,
+      ctx({ now: 6000 }),
+      { type: 'move', cardId: seraphine, to: 'p1.vanguard', slot: 0 },
+      { type: 'move', cardId: aldric, to: 'p1.rearguard', slot: 4 },
+    )
+    expect(moved.results.at(-1)!.sides.p1.board).toEqual(['Aldric', 'Seraphine'])
+    // No new timestamp, log line or undo step.
+    expect(record(moved, 'p1', ctx({ now: 7000 }))).toBe(moved)
+    // A second copy of a name still counts: the same names in another number are a change.
+    const twice = { ...moved, results: [{ ...moved.results[0], sides: { ...moved.results[0].sides, p1: { board: ['Aldric', 'Aldric', 'Seraphine'], defeated: [] } } }] }
+    expect(record(twice, 'p1', ctx({ now: 7000 })).results[0].at).toBe(7000)
+  })
+
+  it('records a first result for a stored game that says one is recorded but has none', () => {
+    const corrupt = { ...setup(), resultRecorded: true }
+    const state = record(corrupt, 'p2')
+    expect(state.results).toHaveLength(1)
+    expect(state.log.at(-1)?.text).toBe('recorded the result: Sam won')
   })
 
   it('takes back the last result or clears them all, and refuses a bad winner', () => {

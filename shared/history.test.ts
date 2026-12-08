@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CHARACTER_LIMITS, createGame, MAX_CHARACTERS, type CharacterDef } from './game.ts'
+import { CHARACTER_LIMITS, createGame, GAME_SETTING_INFO, LAYOUT_LIMITS, MAX_CHARACTERS, MAX_RESULTS, SEATS, type CharacterDef, type GameResult } from './game.ts'
 import {
   historyKey,
   keyLegacyHistory,
@@ -67,9 +67,28 @@ describe('storage size', () => {
     const state = createGame(defs, { mode: 'ownDecks', names: { p1: { name: text(20) }, p2: { name: text(20) } } }, () => 0)
     // A full log, each line longer than any the game writes.
     state.log = Array.from({ length: 200 }, (_, i) => ({ id: i, at: Date.now(), seat: 'p1', text: text(1000), publicText: text(1000) }))
+    // Every result kept, each naming every card of the game: a result names the cards on the boards
+    // and in the Defeated piles, and with the own-side rule off one side can hold all of them.
+    const onBoard = LAYOUT_LIMITS.rows * GAME_SETTING_INFO.slotsPerRow.max
+    const cardNames = Object.keys(state.cards).map(() => text(limits.name))
+    const result: GameResult = {
+      at: Date.now(),
+      mode: 'ownDecks',
+      winner: 'p1',
+      names: { p1: text(20), p2: text(20) },
+      turn: 999,
+      sides: {
+        p1: { board: cardNames.slice(0, onBoard), defeated: cardNames.slice(2 * onBoard) },
+        p2: { board: cardNames.slice(onBoard, 2 * onBoard), defeated: [] },
+      },
+    }
+    expect(SEATS.flatMap((seat) => [...result.sides[seat].board, ...result.sides[seat].defeated])).toHaveLength(2 * MAX_CHARACTERS)
+    state.results = Array.from({ length: MAX_RESULTS }, () => result)
     // UTF-8 JSON is at least as big as the stored form: that stores these letters in 2 bytes, not 3.
     const bytes = new TextEncoder().encode(JSON.stringify({ state, by: 'p1' })).length
-    // A quarter of the limit, to leave room for what later versions add to the game.
-    expect(bytes).toBeLessThan(STORAGE_VALUE_LIMIT / 4)
+    // About 2.2 MB: the log (1.2 MB), the characters (0.4 MB) and the results (0.55 MB). Under a third
+    // of the limit, which leaves room for what later versions add to the game.
+    expect(bytes).toBeGreaterThan(2_000_000)
+    expect(bytes).toBeLessThan(STORAGE_VALUE_LIMIT / 3)
   })
 })

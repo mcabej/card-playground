@@ -352,12 +352,14 @@ describe('parseClientMessage', () => {
   })
 
   it('takes the biggest card set a browser can send, and nothing much bigger', () => {
-    // Every field at its limit, all control characters, so each letter takes six characters of JSON (\u0001).
+    // Every field at its limit in letters that take six characters of JSON each: control characters
+    // (\u0001) in the long texts, and lone surrogates (\ud800) in names and roles, which drop control characters.
     const text = (length: number) => '\u0001'.repeat(length)
-    const ability = { name: text(CHARACTER_LIMITS.name), cost: CHARACTER_LIMITS.cost, text: text(CHARACTER_LIMITS.text) }
+    const label = (length: number) => '\ud800'.repeat(length)
+    const ability = { name: label(CHARACTER_LIMITS.name), cost: CHARACTER_LIMITS.cost, text: text(CHARACTER_LIMITS.text) }
     const def = {
-      name: text(CHARACTER_LIMITS.name),
-      role: text(CHARACTER_LIMITS.role),
+      name: label(CHARACTER_LIMITS.name),
+      role: label(CHARACTER_LIMITS.role),
       hp: CHARACTER_LIMITS.hp,
       trait: text(CHARACTER_LIMITS.text),
       abilities: Array(CHARACTER_LIMITS.abilities).fill(ability),
@@ -420,22 +422,24 @@ describe('loading a scenario', () => {
   })
 
   it('takes the biggest scenario a browser can send', () => {
-    // Every text at its limit in control characters (six characters of JSON each), every id at its
-    // longest, and one card of each of 60 characters for each player, with every marker at 99.
-    // Names that must differ end in two of the control characters trim() leaves alone (0x0e to 0x1f).
-    const end = (i: number) => String.fromCharCode(14 + (i % 18), 14 + Math.floor(i / 18))
-    const text = (length: number, i = 0) => '\u0001'.repeat(length - 2) + end(i)
+    // Every text at its limit in letters that take six characters of JSON each, every id at its
+    // longest, and one card of each of 60 characters for each player, with every marker at 99. Long
+    // texts in control characters (\u0001); names, which drop those, in lone surrogates (\ud800), the
+    // ones that must differ ending in two other lone ones.
+    const end = (i: number) => String.fromCharCode(0xd801 + (i % 18), 0xd801 + Math.floor(i / 18))
+    const label = (length: number, i = 0) => '\ud800'.repeat(length - 2) + end(i)
+    const text = (length: number) => '\u0001'.repeat(length)
     const id = (prefix: string, i: number) => `${prefix}${i}`.padEnd(32, '-')
-    const ability = { name: text(CHARACTER_LIMITS.name), cost: CHARACTER_LIMITS.cost, text: text(CHARACTER_LIMITS.text) }
+    const ability = { name: label(CHARACTER_LIMITS.name), cost: CHARACTER_LIMITS.cost, text: text(CHARACTER_LIMITS.text) }
     const characters = Array.from({ length: MAX_CHARACTERS }, (_, i) => ({
       id: id('c', i),
-      name: text(CHARACTER_LIMITS.name),
-      role: text(CHARACTER_LIMITS.role),
+      name: label(CHARACTER_LIMITS.name),
+      role: label(CHARACTER_LIMITS.role),
       hp: CHARACTER_LIMITS.hp,
       trait: text(CHARACTER_LIMITS.text),
       abilities: Array(CHARACTER_LIMITS.abilities).fill(ability),
     }))
-    const markerTypes = Array.from({ length: MARKER_LIMITS.types }, (_, i) => ({ id: id('m', i), name: text(MARKER_LIMITS.name, i), kind: 'counter', color: 7 }))
+    const markerTypes = Array.from({ length: MARKER_LIMITS.types }, (_, i) => ({ id: id('m', i), name: label(MARKER_LIMITS.name, i), kind: 'counter', color: 7 }))
     const markers = Object.fromEntries(markerTypes.map((type) => [type.id, MARKER_LIMITS.max]))
     const card = (character: string, slot?: number) => ({
       character,
@@ -453,13 +457,13 @@ describe('loading a scenario', () => {
     }
     const biggest = {
       ...scenario,
-      name: text(40),
+      name: label(40),
       settings: { ...scenario.settings, rowCount: LAYOUT_LIMITS.rows, slotsPerRow: 6 },
-      zoneNames: Object.fromEntries(Object.keys(scenario.zoneNames).map((kind, i) => [kind, text(LAYOUT_LIMITS.name, i)])),
+      zoneNames: Object.fromEntries(Object.keys(scenario.zoneNames).map((kind, i) => [kind, label(LAYOUT_LIMITS.name, i)])),
       characters,
       markerTypes,
       trackers: Array.from({ length: TRACKER_LIMITS.trackers }, (_, i) => ({
-        name: text(TRACKER_LIMITS.name, i),
+        name: label(TRACKER_LIMITS.name, i),
         scope: 'perPlayer',
         start: TRACKER_LIMITS.min,
         values: { p1: TRACKER_LIMITS.min, p2: TRACKER_LIMITS.min },

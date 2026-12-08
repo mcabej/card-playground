@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   ALL_ZONES,
   applyAction,
+  cardName,
   createGame,
   DRAFT_MODES,
   isSecretFrom,
@@ -13,6 +14,7 @@ import {
   type DraftMode,
   type GameState,
   type Seat,
+  type ZoneId,
 } from './game.ts'
 import { pushHistory } from './history.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
@@ -91,7 +93,16 @@ function richGame(mode: DraftMode): GameState {
   return state
 }
 
-/** The table as players see it, with every id swapped for what it stands for, to compare two games. */
+/** Whether no player sees this zone's cards: a load shuffles it. */
+const faceDown = (state: GameState, zone: ZoneId) => SEATS.every((seat) => isSecretFrom(state, zone, seat))
+
+/** A list in a fixed order whatever order it came in, for piles a load shuffles. */
+const sorted = <T>(list: T[]) => [...list].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+
+/**
+ * The table as players see it, with every id swapped for what it stands for, to compare two games.
+ * Face-down piles count as the same in any order.
+ */
 function table(state: GameState) {
   const markerName = (id: string) => state.markerTypes.find((type) => type.id === id)!.name
   return {
@@ -107,14 +118,14 @@ function table(state: GameState) {
     markerTypes: state.markerTypes.map(({ id: _id, ...type }) => type),
     trackers: state.trackers.map(({ id: _id, ...tracker }) => tracker),
     zones: Object.fromEntries(
-      ALL_ZONES.map((zone) => [
-        zone,
-        state.zones[zone].map((id) => {
+      ALL_ZONES.map((zone) => {
+        const cards = state.zones[zone].map((id) => {
           const { defId, hp, energy, markers, slot } = state.cards[id]
           const named = markers && Object.fromEntries(Object.entries(markers).map(([markerId, value]) => [markerName(markerId), value]))
           return { name: state.defs[defId].name, hp, energy, markers: named, slot }
-        }),
-      ]),
+        })
+        return [zone, faceDown(state, zone) ? sorted(cards) : cards]
+      }),
     ),
   }
 }
@@ -140,6 +151,12 @@ const load = (state: GameState, scenario: Scenario, seat: Seat = 'p1') =>
 /** A valid scenario to break in the tests below. Made once: each test gets its own copy. */
 let baseScenario: Scenario | undefined
 const base = () => structuredClone((baseScenario ??= scenarioFromState(richGame('sharedPool'), 'Turn 5')!))
+/** The base file as an "Own deck" game: its pool card (that mode has no pool) goes to the first deck. */
+const toOwnDecks = (f: Record<string, any>) => {
+  f.mode = 'ownDecks'
+  f.zones['p1.deck'] = f.zones.pool
+  delete f.zones.pool
+}
 const withChange = (change: (file: Record<string, any>) => void) => {
   const file = JSON.parse(JSON.stringify(base()))
   change(file)
@@ -195,7 +212,10 @@ describe('loading a scenario', () => {
     expect(file).toEqual({ ok: true, scenario })
     const loaded = load(otherGame(), scenario)
     expect(table(loaded)).toEqual(table(original))
-    expect(scenarioFromState(loaded, 'Turn 5')).toEqual(scenario)
+    // The same file again, but for the order of the face-down piles.
+    const again = scenarioFromState(loaded, 'Turn 5')!
+    const decks = (file: Scenario) => ({ ...file, zones: Object.fromEntries(Object.entries(file.zones).map(([zone, cards]) => [zone, zone.endsWith('.deck') ? sorted(cards) : cards])) })
+    expect(decks(again)).toEqual(decks(scenario))
   })
 
   it('keeps the players, the log and the results, adds one log line, and starts a game with no roll or result for it', () => {
@@ -223,9 +243,34 @@ describe('loading a scenario', () => {
     expect(loaded.nextId).toBe(before.nextId + Object.keys(loaded.cards).length)
     const staleCard = Object.keys(before.cards)[0]
     expect(applyAction(loaded, { type: 'adjustHp', cardId: staleCard, delta: -1 }, { seat: 'p1', random: Math.random, now: 3000 })).toBe(loaded)
-    // Ids go in table order, so a face-down card's id says only where it lies, as in a new game.
+    // Ids go in table order after the shuffle, so a face-down card's id says only where it now lies.
     const order = ALL_ZONES.flatMap((zone) => loaded.zones[zone]).map((id) => Number(id.slice(1)))
     expect(order).toEqual([...order].sort((x, y) => x - y))
+  })
+
+  it.each(DRAFT_MODES)('shuffles what is face down to both players in a %s game, and keeps the order of every zone a player sees', (mode) => {
+    const scenario = scenarioFromState(richGame(mode), 'x')!
+    const orders = (random: () => number) => {
+      const loaded = applyAction(otherGame(), { type: 'loadScenario', scenario }, { seat: 'p1', random, now: 2000 })
+      return Object.fromEntries(ALL_ZONES.map((zone) => [zone, loaded.zones[zone].map((id) => cardName(loaded, id))]))
+    }
+    const runs = [orders(seeded(1)), orders(seeded(2)), orders(seeded(3))]
+    const loaded = load(otherGame(), scenario)
+    for (const zone of ALL_ZONES) {
+      const names = runs.map((run) => run[zone])
+      if (faceDown(loaded, zone)) {
+        // Only the decks. With five cards or more, three orders all alike would be a fluke.
+        expect(zone.endsWith('.deck')).toBe(true)
+        if (names[0].length >= 5) expect(new Set(names.map((list) => list.join())).size).toBeGreaterThan(1)
+        for (const list of names) expect(sorted(list)).toEqual(sorted(names[0]))
+      } else {
+        const inFile = (scenario.zones[zone] ?? []).map((card) => scenario.characters.find((c) => c.id === card.character)!.name)
+        for (const list of names) expect(list).toEqual(inFile)
+      }
+    }
+    expect(ALL_ZONES.filter((zone) => faceDown(loaded, zone) && loaded.zones[zone].length > 0)).toEqual(usesPool(mode) ? [] : ['p1.deck', 'p2.deck'])
+    // Player 1's deck has six cards in both modes with decks, so a shuffle is always seen.
+    if (!usesPool(mode)) expect(loaded.zones['p1.deck'].length).toBe(6)
   })
 
   it('sends each player to the battle once their draft is done, else the draft', () => {
@@ -399,7 +444,7 @@ describe('parseScenario', () => {
   it('refuses the same slot twice, a slot outside the row, and a slot off the board', () => {
     // In an own-deck game, so the second card of that character is allowed on its own.
     const twice = (f: Record<string, any>) => {
-      f.mode = 'ownDecks'
+      toOwnDecks(f)
       f.zones['p1.vanguard'].push({ ...f.zones['p1.vanguard'][0] })
     }
     expect(errorFor(withChange(twice))).toBe(
@@ -420,6 +465,43 @@ describe('parseScenario', () => {
     expect(errorFor(withChange((f) => (f.piles.sharedPile1.on = false)))).toBe('This scenario has cards in sharedPile1, which is not in use on its table')
     // Even an empty list there: a file that names a zone not in use is not one the game made.
     expect(errorFor(withChange((f) => (f.zones.sharedPile2 = [])))).toBe('This scenario has cards in sharedPile2, which is not in use on its table')
+  })
+
+  it('refuses cards in a draft zone its draft mode never shows', () => {
+    // "Take turns" has the pool and no decks or choices; "Own deck" has decks only; "Draw & keep" decks and choices.
+    const card = { character: 'ch1', hp: 1, energy: 0 }
+    const placed = (mode: string, zone: string) =>
+      errorFor(
+        withChange((f) => {
+          f.mode = mode
+          f.zones = { [zone]: [card] }
+        }),
+      )
+    const allowed: Record<string, string[]> = { sharedPool: ['pool'], ownDecks: ['p1.deck'], drawKeep: ['p1.deck', 'p2.offer'] }
+    for (const mode of DRAFT_MODES) {
+      for (const zone of ['pool', 'p1.deck', 'p2.offer']) {
+        const error = placed(mode, zone)
+        expect(error, `${mode} ${zone}`).toBe(allowed[mode].includes(zone) ? null : `This scenario has cards in ${zone}, which is not in use on its table`)
+      }
+    }
+    // Every card in the decks of a "Take turns" game: no screen could reach them.
+    const hidden = withChange((f) => {
+      f.zones = { 'p1.deck': f.characters.map((c: { id: string }) => ({ character: c.id, hp: 1, energy: 0 })) }
+    })
+    expect(errorFor(hidden)).toBe('This scenario has cards in p1.deck, which is not in use on its table')
+  })
+
+  it('cannot be made from a table with cards where its draft mode has no screen, which a move or deal can no longer cause', () => {
+    const state = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0)
+    const cardId = state.zones.pool[0]
+    // Moves and deals into such a zone are refused...
+    expect(applyAction(state, { type: 'move', cardId, to: 'p1.deck' }, { seat: 'p1', random: () => 0, now: 1 })).toBe(state)
+    expect(applyAction(state, { type: 'offer', seat: 'p1', count: 2 }, { seat: 'p1', random: () => 0, now: 1 })).toBe(state)
+    // ...but a room stored before then may hold one: it has no scenario until the card is out.
+    const stuck = structuredClone(state)
+    stuck.zones.pool.shift()
+    stuck.zones['p1.offer'].push(cardId)
+    expect(scenarioFromState(stuck, 'x')).toBeNull()
   })
 
   it('refuses markers it does not declare, a tag above 1 and a counter out of range', () => {
@@ -461,8 +543,12 @@ describe('parseScenario', () => {
     // A shared pool has one card of each character; the other modes one per player.
     const twice = withChange((f) => f.zones['p2.team'].push(f.zones['p1.pile1'][0]))
     expect(errorFor(twice)).toBe('This scenario has too many cards of one character for its draft mode')
-    expect(errorFor({ ...twice, mode: 'ownDecks' })).toBeNull()
-    const thrice = { ...twice, mode: 'ownDecks', zones: { ...twice.zones, 'p1.team': [twice.zones['p1.pile1'][0]] } }
+    const twiceOwn = withChange((f) => {
+      toOwnDecks(f)
+      f.zones['p2.team'].push(f.zones['p1.pile1'][0])
+    })
+    expect(errorFor(twiceOwn)).toBeNull()
+    const thrice = { ...twiceOwn, zones: { ...twiceOwn.zones, 'p1.team': [twiceOwn.zones['p1.pile1'][0]] } }
     expect(errorFor(thrice)).toBe('This scenario has too many cards of one character for its draft mode')
   })
 
@@ -495,7 +581,7 @@ describe('parseScenario', () => {
     // What a scenario made from a view would hold: face-down cards with no character.
     const view = viewFor(richGame('ownDecks'), 'p2')
     const file = withChange((f) => {
-      f.mode = 'ownDecks'
+      toOwnDecks(f)
       f.zones['p1.team'] = view.zones['p1.deck'].slice(0, 1).map((id) => ({ character: view.cards[id].defId, hp: 0, energy: 0 }))
     })
     expect(errorFor(file)).toBe('Card 1 in p1.team of this scenario is of a character it does not have')

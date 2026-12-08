@@ -26,6 +26,7 @@ import {
   TABLE_RULES,
   TRACKER_LIMITS,
   TRACKER_SCOPES,
+  WINNERS,
   ZONE_KINDS,
   type Action,
   type CharacterEdit,
@@ -276,7 +277,7 @@ function parseAction(value: unknown): Action | null {
       return text ? { type: 'addNote', text } : null
     }
     case 'recordResult': {
-      const winner = (['p1', 'p2', 'draw'] as const).find((w) => w === value.winner)
+      const winner = WINNERS.find((w) => w === value.winner)
       return winner ? { type: 'recordResult', winner } : null
     }
     case 'removeLastResult':
