@@ -2155,7 +2155,9 @@ button {
 .random-more {
   display: grid;
   place-items: center;
-  width: 32px;
+  /* A finger-sized target, as wide as it is tall. */
+  width: 40px;
+  min-height: 40px;
   padding: 0;
   border-left: none;
   border-radius: 0 8px 8px 0;
@@ -2167,10 +2169,6 @@ button {
     gap: 4px;
     padding: 0 7px;
     font-size: 13px;
-  }
-
-  .random-more {
-    width: 26px;
   }
 }
 
@@ -2350,23 +2348,10 @@ button {
   font-size: 15px;
 }
 
-/* The picked card, while its result is up. */
-.card-slot[data-picked] {
-  border-radius: 10px;
-  outline: 3px solid var(--accent);
-  outline-offset: 3px;
-  animation: random-ring 0.9s ease-in-out 3 alternate;
-}
-
+/* The picked card's ring pulses; the banner adds the rule that picks the card out by its id. */
 @keyframes random-ring {
   to {
     outline-offset: 7px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .card-slot[data-picked] {
-    animation: none;
   }
 }
 

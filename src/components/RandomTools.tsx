@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import {
   DIE_SIDES,
   findZone,
-  isRowZone,
+  isSecretFrom,
   MAX_DICE,
   otherSeat,
   seatLayout,
@@ -14,6 +14,7 @@ import {
   type RandomResult,
   type Seat,
 } from '../../shared/game.ts'
+import { notice, quickRollAllowed, startSeen } from '../game/randomSeen.ts'
 
 interface Props {
   state: GameState
@@ -68,6 +69,9 @@ export function RandomControl({ state, seat, dispatch }: Props) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const arrow = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  // When the quick button last rolled, on a clock that only counts up, for the double-tap guard.
+  const lastRoll = useRef<number | null>(null)
   const panelId = useId()
   const them = state.players[otherSeat(seat)].name
 
@@ -89,14 +93,29 @@ export function RandomControl({ state, seat, dispatch }: Props) {
     }
   }, [open])
 
+  // Into the panel when it opens, on its main button, so a keyboard or screen reader lands there.
+  useEffect(() => {
+    if (open) panel.current?.querySelector<HTMLElement>('.random-go')?.focus()
+  }, [open])
+
   const choose = (choice: DiceChoice) => {
     setDice(choice)
     saveDice(choice)
   }
-  // Every action here closes the panel, so the result banner has the table to itself.
+  // Every action here closes the panel, so the result banner has the table to itself. Focus goes
+  // back to the arrow first, so it isn't lost when the button tapped disappears.
   const act = (action: Action) => {
-    dispatch(action)
+    arrow.current?.focus()
     setOpen(false)
+    dispatch(action)
+  }
+  const quickRoll = () => {
+    // A double tap rolls once.
+    const now = performance.now()
+    if (!quickRollAllowed(lastRoll.current, now)) return
+    lastRoll.current = now
+    setOpen(false)
+    dispatch({ type: 'rollDice', ...dice })
   }
   const picks: { from: PickFrom; label: string; can: boolean }[] = [
     { from: seat, label: 'My board', can: hasBoardCards(state, seat) },
@@ -105,14 +124,21 @@ export function RandomControl({ state, seat, dispatch }: Props) {
   ]
 
   return (
-    <div ref={root} className="random-control">
+    <div
+      ref={root}
+      className="random-control"
+      onBlur={(event) => {
+        // Tabbing out of the panel closes it, as a tap outside does.
+        if (event.relatedTarget && !root.current?.contains(event.relatedTarget)) setOpen(false)
+      }}
+    >
       <div className="random-split">
         <button
           type="button"
           className="btn random-roll"
           title={`Roll ${diceName(dice)}`}
           aria-label={`Roll ${diceName(dice)}`}
-          onClick={() => dispatch({ type: 'rollDice', ...dice })}
+          onClick={quickRoll}
         >
           <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
             <rect x="2" y="2" width="14" height="14" rx="3" fill="none" stroke="currentColor" strokeWidth="1.8" />
@@ -138,7 +164,7 @@ export function RandomControl({ state, seat, dispatch }: Props) {
         </button>
       </div>
       {open && (
-        <div id={panelId} className="random-panel" role="group" aria-label="Dice, coin and random pick">
+        <div ref={panel} id={panelId} className="random-panel" role="group" aria-label="Dice, coin and random pick">
           <h3 className="sheet-subheading">Dice</h3>
           <div className="random-dice-row">
             <div className="random-count" role="group" aria-label="How many dice">
@@ -208,54 +234,71 @@ export function RandomControl({ state, seat, dispatch }: Props) {
 
 /** How long a result stays up, unless tapped away. */
 const SHOW_MS = 6000
-// A result older than this when it arrives is from before a reconnect: it is in the log, not news.
-const FRESH_MS = 20_000
 
-const isFresh = (result: RandomResult) => Date.now() - result.at < FRESH_MS
+interface BannerProps {
+  state: GameState
+  seat: Seat
+  /**
+   * False while the room's connection is down. The first state after it comes back is old news, so a
+   * reconnect never replays the last result. Practice mode is always connected.
+   */
+  connected: boolean
+}
 
 /**
  * A new roll, flip or pick, large enough to read across the table, for both players. It lets every
  * tap through to the table (and goes away on any tap), so it never stands in the way of a move.
  */
-export function RandomBanner({ state, seat }: Omit<Props, 'dispatch'>) {
+export function RandomBanner({ state, seat, connected }: BannerProps) {
   const last = state.lastRandom
-  // What is already there when the table opens is old news, and so is anything not newer than it,
-  // such as an older result that an undo brings back.
-  const [seen, setSeen] = useState({ id: last?.id ?? null, at: last?.at ?? 0 })
+  const [seen, setSeen] = useState(startSeen)
   const [shown, setShown] = useState<RandomResult | null>(null)
 
-  if (last && last.id !== seen.id) {
-    setSeen({ id: last.id, at: Math.max(seen.at, last.at) })
-    if (last.at > seen.at && isFresh(last)) setShown(last)
+  const next = notice(seen, last, connected)
+  if (next.seen !== seen) {
+    setSeen(next.seen)
+    if (next.show) setShown(next.show)
   }
 
   // Undone (or replaced): the banner goes with it.
   const visible = shown && last?.id === shown.id ? shown : null
 
+  if (!visible) return null
+  // Keyed by the result, so each new one gets its own timer and entrance.
+  return <ResultBanner key={visible.id} result={visible} state={state} seat={seat} onDone={() => setShown(null)} />
+}
+
+function ResultBanner({ result, state, seat, onDone }: { result: RandomResult; state: GameState; seat: Seat; onDone: () => void }) {
+  const done = useRef(onDone)
   useEffect(() => {
-    if (!visible) return
-    const timer = window.setTimeout(() => setShown(null), SHOW_MS)
-    // Any tap dismisses it, and still does whatever it was meant to do on the table.
-    const onPointerDown = () => setShown(null)
+    done.current = onDone
+  })
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => done.current(), SHOW_MS)
+    // Any tap dismisses it, and still does whatever it was meant to do on the table. Not one on the
+    // quick roll button: that brings a new result, and the ignored half of a double tap must not hide this one.
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('.random-roll')) return
+      done.current()
+    }
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => {
       window.clearTimeout(timer)
       document.removeEventListener('pointerdown', onPointerDown, true)
     }
-  }, [visible])
+  }, [])
 
-  usePickHighlight(visible, state, seat)
-
-  if (!visible) return null
-  const who = visible.seat === seat ? 'You' : state.players[visible.seat].name
+  const who = result.seat === seat ? 'You' : state.players[result.seat].name
   return (
-    <div className={`random-banner is-${visible.kind}`} role="status" aria-live="polite">
+    <div className={`random-banner is-${result.kind}`} role="status" aria-live="polite">
       <div className="random-banner-who">
-        {who} {visible.kind === 'dice' ? `rolled ${visible.dice!.rolls.length}d${visible.dice!.sides}` : visible.kind === 'coin' ? 'flipped a coin' : 'picked at random'}
+        {who} {result.kind === 'dice' ? `rolled ${result.dice!.rolls.length}d${result.dice!.sides}` : result.kind === 'coin' ? 'flipped a coin' : 'picked at random'}
       </div>
-      {visible.kind === 'dice' && visible.dice && <DiceResult dice={visible.dice} />}
-      {visible.kind === 'coin' && <div className="random-coin">{visible.coin === 'heads' ? 'Heads' : 'Tails'}</div>}
-      {visible.kind === 'pick' && <PickResult result={visible} state={state} seat={seat} />}
+      {result.kind === 'dice' && result.dice && <DiceResult dice={result.dice} />}
+      {result.kind === 'coin' && <div className="random-coin">{result.coin === 'heads' ? 'Heads' : 'Tails'}</div>}
+      {result.kind === 'pick' && <PickResult result={result} state={state} seat={seat} />}
+      <PickRing result={result} state={state} seat={seat} />
     </div>
   )
 }
@@ -292,29 +335,20 @@ function PickResult({ result, state, seat }: { result: RandomResult; state: Game
 }
 
 /**
- * Rings the picked card on the board while the banner is up. The card buttons carry no id, so it is
- * found by its label (name, role, HP, energy) among that side's board rows.
+ * Rings the picked card while the banner is up. A style rule picks the card out by its id, so the
+ * ring follows the card wherever it is drawn (moved, dragged, in a hand) and needs no search of the
+ * page. A card face down for this player is never ringed; one not on screen matches nothing.
  */
-function usePickHighlight(result: RandomResult | null, state: GameState, seat: Seat) {
-  const cardId = result?.kind === 'pick' ? result.cardId : undefined
-  const card = cardId ? state.cards[cardId] : undefined
-  const def = card && !card.hidden ? state.defs[card.defId] : undefined
-  const zone = cardId ? findZone(state, cardId) : null
-  const label = card && def ? `${def.name}, ${def.role}, ${card.hp} HP, ${card.energy} energy` : null
-  const mine = zone !== null && zoneOwner(zone) === seat
-  const onRow = zone !== null && isRowZone(zone)
-
-  useEffect(() => {
-    if (!label || !onRow) return
-    const side = mine ? '.zone-row:not(.zone-theirs)' : '.zone-row.zone-theirs'
-    const found = [...document.querySelectorAll<HTMLElement>(`${side} .card-slot`)].filter(
-      (el) => el.getAttribute('aria-label') === label,
-    )
-    // Two identical copies on one side can't be told apart: ring neither rather than the wrong one.
-    if (found.length !== 1) return
-    found[0].dataset.picked = ''
-    return () => {
-      delete found[0].dataset.picked
-    }
-  }, [label, mine, onRow])
+function PickRing({ result, state, seat }: { result: RandomResult; state: GameState; seat: Seat }) {
+  const card = result.kind === 'pick' && result.cardId ? state.cards[result.cardId] : undefined
+  const zone = card ? findZone(state, card.id) : null
+  // Practice's Show hidden cards draws secret cards face up; they still stay unringed.
+  if (!card || !zone || card.hidden || isSecretFrom(state, zone, seat)) return null
+  const target = `.card[data-card-id="${CSS.escape(card.id)}"]`
+  return (
+    <style>{`
+      ${target} { outline: 3px solid var(--accent); outline-offset: 3px; animation: random-ring 0.9s ease-in-out 3 alternate; }
+      @media (prefers-reduced-motion: reduce) { ${target} { animation: none; } }
+    `}</style>
+  )
 }

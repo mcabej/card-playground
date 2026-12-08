@@ -285,7 +285,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
             />
           )}
           <AiPanel ai={fullGame.ai} state={state} seat={seat} canUndo={canUndo} open={aiOpen} onClose={closeAi} />
-          <RandomBanner state={state} seat={seat} />
+          <RandomBanner state={state} seat={seat} connected={fullGame.ai?.connected ?? true} />
         </div>
 
         <DragOverlay dropAnimation={null}>

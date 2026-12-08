@@ -61,8 +61,8 @@ Markers go on cards: a counter is a number (Shield 2), a tag is on or off (Stunn
 The dice button in the top bar rolls dice for both players to see. The room rolls them, so neither player can steer a result.
 
 - One tap on the dice button rolls the same dice again (it starts at **1d6**). The arrow beside it opens the rest: how many dice (up to 10) and which die (d4, d6, d8, d10, d12, d20 or d100), **Flip a coin**, and **Pick a character at random** from your board, the other player's, or both. Only characters on the board rows count, never a team, a deck or anything face down. This browser remembers the dice you chose last.
-- Every result shows to both players in a banner at the bottom of the screen: who did it, each die and the total, heads or tails, or the picked character's name and row, with that card ringed on the board. It goes away after a few seconds, or as soon as anyone taps the screen, and taps go straight through it to the table.
-- Every result is also a line in the game log, and Undo takes a roll back like any move. A result shows only once, when it happens: not on opening or reloading the table, and not when an undo brings an older one back.
+- Every result shows to both players in a banner at the bottom of the screen: who did it, each die and the total, heads or tails, or the picked character's name and row, with that card ringed wherever it is, even if it moves. It goes away after a few seconds, or as soon as anyone taps the screen, and taps go straight through it to the table.
+- Every result is also a line in the game log, and Undo takes a roll back like any move. A result shows only once, when it happens: not on opening or reloading the table or after the connection comes back, and not when an undo brings an older one back.
 
 ## AI helper
 

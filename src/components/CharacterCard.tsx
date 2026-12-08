@@ -20,6 +20,7 @@ export function CharacterCard({ def, card, size, markerTypes = [] }: Props) {
   return (
     <div
       className={`card card-${size}${down ? ' is-down' : ''}`}
+      data-card-id={card.id}
       style={{ '--role': roleColor(def.role) } as CSSProperties}
     >
       <div className="card-band">{def.role}</div>
