@@ -5,9 +5,13 @@ import Anthropic from '@anthropic-ai/sdk'
 import { AiError, type AiModel } from '../shared/aiHelper.ts'
 import { AI_TOOL_DEFINITIONS } from '../shared/aiTools.ts'
 
-/** Longest one model call may take before it counts as hung. The SDK retries it once. */
+/**
+ * Longest one model call may wait for the API to start answering; the SDK then retries it once.
+ * The SDK stops this timer once the response headers arrive, so a body that stalls after that is
+ * only ended by AI_REQUEST_TIMEOUT_MS.
+ */
 const AI_CALL_TIMEOUT_MS = 60_000
-/** Longest a whole request may take, every model call together. */
+/** Longest a whole request may take, every model call together, however each one is going. */
 export const AI_REQUEST_TIMEOUT_MS = 150_000
 
 const SYSTEM_PROMPT = `You help two players prototype a 2-player card game on a shared online card table. They ask you in plain words to change how the game is set up, and you make the changes with your tools. Both players see every change at once.
@@ -15,7 +19,7 @@ const SYSTEM_PROMPT = `You help two players prototype a 2-player card game on a 
 What you can do: change the game's settings (which clears the table), edit, add and remove characters, and replace all the characters with a new set (which also clears the table). You cannot see where cards are, move cards, play the game or change HP and energy during play, so if a request needs that, say so and suggest doing it by hand.
 
 How to work:
-- Each request comes with the current game: settings, players and every character with its id. Use those ids. After your changes you get the game again, as it is then; the other player may also have changed it in the meantime.
+- Each request comes with the current game: settings, players and every character with its id. Use those ids. After each batch of changes you get the game again with your changes so far. They reach the table together when you finish your reply, and none of them do if the request stops early.
 - Make the whole change the player asked for. For a request about a group (for example "every Mage"), change each matching character. When a request is unclear, make a sensible choice rather than asking, and mention it.
 - Invent names, traits and abilities that fit the game when asked for new characters. Keep ability text short and concrete, like a real card. Stay within the limits given in the tool descriptions.
 - If a tool call is not applied, the result says why. Fix it and try again if you can; otherwise tell the player.

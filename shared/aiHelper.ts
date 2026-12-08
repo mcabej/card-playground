@@ -1,16 +1,20 @@
-// The AI helper's tool loop: ask the model, turn each tool call into an action, apply it as the
-// player who asked, tell the model how it went, and repeat until the model is done. The model call
-// and the room are passed in, so this runs the same against a fake model in tests.
+// The AI helper's tool loop: ask the model, turn each tool call into an action, apply it to a private
+// working copy of the game, tell the model how it went, and repeat until the model is done. Only then
+// do the changes reach the table, all at once. The model call and the room are passed in, so this
+// runs the same against a fake model in tests.
 
 import type Anthropic from '@anthropic-ai/sdk'
-import { applyAction, withLogLine, type ActionContext, type GameState, type Seat } from './game.ts'
+import { applyAction, MAX_CHARACTERS, withLogLine, type ActionContext, type GameState, type Seat } from './game.ts'
 import { aiGameSummary, toolCallToAction } from './aiTools.ts'
 import type { AiEntry } from './protocol.ts'
 
-/** Most model calls one request may make, so a confused model can't loop (and spend) forever. */
-export const MAX_AI_ROUNDS = 6
-/** Most changes one request may make. Enough to edit every character of a big set one by one. */
-export const MAX_AI_TOOL_CALLS = 40
+/** Most tool calls one request may make, rejected ones included: one edit per character of a full game, and room to fix some. */
+export const MAX_AI_TOOL_CALLS = MAX_CHARACTERS + 20
+/**
+ * Most model calls one request may make, so a confused model can't loop (and spend) forever. The
+ * model can make many tool calls in one turn, so a few rounds reach MAX_AI_TOOL_CALLS.
+ */
+export const MAX_AI_ROUNDS = 10
 /** Longest reply kept in the chat. */
 export const MAX_AI_REPLY = 2000
 /** Most chat entries a room keeps. */
@@ -28,9 +32,12 @@ export type AiModel = (messages: MessageParam[]) => Promise<Pick<Anthropic.Beta.
 export class AiError extends Error {}
 
 export interface AiRoom {
-  /** The game as it is right now. The other player may have moved since the last call. */
+  /** The game as it is right now. The other player may have moved since the request started. */
   current: () => GameState
-  /** Stores a game made from `current()` by this request. False when saving failed and nothing changed. */
+  /**
+   * Stores a game made from `current()` with no wait in between, as one undo step for the player
+   * who asked. False when saving failed and nothing changed.
+   */
   commit: (next: GameState) => boolean
 }
 
@@ -47,95 +54,156 @@ export interface AiRequest {
 
 export interface AiOutcome {
   reply: string
-  /** How many changes were applied (and stored). */
+  /** How many changes reached the table. */
   changes: number
+  /** How many staged changes no longer applied when they were stored. The reply names them. */
+  skipped: number
   error: boolean
 }
 
+/** A tool call the working copy accepted, kept to make again on the live game. */
+interface Staged {
+  name: string
+  input: unknown
+  /** The random numbers it used, so a new character gets the same id the model was told. */
+  draws: number[]
+  /** What it did, in the game's own words. */
+  line: string
+}
+
+const STAGED_NOTE =
+  'This is the game with your changes so far. They reach the table together when you finish your reply; ' +
+  'if the request stops early, none of them do.'
+
 export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
   const { model, room, seat, text } = request
-  const game = room.current()
+  const start = room.current()
   const messages: MessageParam[] = [
-    ...earlierTurns(request.transcript, game),
-    { role: 'user', content: `${aiGameSummary(game, seat)}\n\n${game.players[seat].name} asks: ${text}` },
+    ...earlierTurns(request.transcript, start),
+    { role: 'user', content: `${aiGameSummary(start, seat)}\n\n${start.players[seat].name} asks: ${text}` },
   ]
-  let changes = 0
+  // The private working copy: the model sees its own changes, and the table sees none until the end.
+  let working = start
+  const staged: Staged[] = []
   let calls = 0
   try {
     for (let round = 0; round < MAX_AI_ROUNDS; round++) {
       const response = await model(messages)
-      if (response.stop_reason === 'refusal') return outcome('The AI declined that request.', changes, true)
-      const uses = response.content.filter((block) => block.type === 'tool_use')
-      // A tool call cut off at max_tokens may be missing fields, so none of that turn's calls run.
-      if (response.stop_reason === 'max_tokens') {
-        return outcome('The answer got too long. Try asking for fewer changes at once.', changes, true)
+      switch (response.stop_reason) {
+        case 'end_turn':
+        case 'stop_sequence':
+          return commit(request, staged, replyText(response.content) || 'Done.')
+        case 'tool_use':
+          break
+        case 'pause_turn':
+          // The API paused a long turn: sending it back as it is lets the model carry on. A paused
+          // turn with our own tool calls in it has no results to send, so it can't carry on.
+          if (response.content.some((block) => block.type === 'tool_use')) return incomplete('The AI stopped before it finished.')
+          messages.push({ role: 'assistant', content: response.content })
+          continue
+        // A tool call cut off at max_tokens may be missing fields, so nothing from it runs.
+        case 'max_tokens':
+          return incomplete('The answer got too long. Try asking for fewer changes at once.')
+        case 'model_context_window_exceeded':
+          return incomplete('The request got too long for the AI. Try a smaller one.')
+        case 'refusal':
+          return incomplete('The AI declined that request.')
+        case 'compaction':
+        case null:
+          return incomplete('The AI stopped before it finished.')
+        default: {
+          // A stop reason added by a newer SDK fails to compile here, so it gets handled on purpose.
+          const unknown: never = response.stop_reason
+          return incomplete(`The AI stopped for a reason this game does not know (${String(unknown)}).`)
+        }
       }
-      if (uses.length === 0) return outcome(replyText(response.content) || 'Done.', changes, false)
+
+      const uses = response.content.filter((block) => block.type === 'tool_use')
+      if (uses.length === 0) return incomplete('The AI stopped before it finished.')
+      calls += uses.length
+      if (calls > MAX_AI_TOOL_CALLS) {
+        return incomplete(`One request can make at most ${MAX_AI_TOOL_CALLS} changes. Try a smaller request.`)
+      }
       messages.push({ role: 'assistant', content: response.content })
 
-      // Every call of this turn is applied to the game as it is now, with no wait in between, and
-      // stored in one go: no other player's move can slip in and be overwritten.
-      const base = room.current()
-      let next = base
-      let applied = 0
       const results: ToolResult[] = []
       for (const use of uses) {
-        if (calls >= MAX_AI_TOOL_CALLS) {
-          results.push(toolResult(use.id, `Not applied: one request can make at most ${MAX_AI_TOOL_CALLS} changes.`, true))
-          continue
-        }
-        calls++
-        const made = toolCallToAction(use.name, use.input, next)
+        const made = toolCallToAction(use.name, use.input, working)
         if ('error' in made) {
           results.push(toolResult(use.id, `Not applied: ${made.error}.`, true))
           continue
         }
-        const ctx: ActionContext = { seat, random: request.random, now: request.now() }
-        // The first change of the request says in the game log that the AI made it for this player.
-        const before = changes + applied === 0 ? withLogLine(next, ctx, `asked the AI: "${shorten(text, 80)}"`) : next
-        const after = applyAction(before, made.action, ctx)
-        if (after === before) {
+        const draws: number[] = []
+        const random = () => {
+          const n = request.random()
+          draws.push(n)
+          return n
+        }
+        const after = applyAction(working, made.action, { seat, random, now: request.now() })
+        if (after === working) {
           results.push(toolResult(use.id, 'Not applied: it changes nothing, or the table does not allow it (for example, too many characters).', true))
           continue
         }
-        results.push(toolResult(use.id, `Applied: ${newLogLines(before, after)}`, false))
-        next = after
-        applied++
+        const line = newLogLines(working, after)
+        results.push(toolResult(use.id, `Applied: ${line}`, false))
+        staged.push({ name: use.name, input: use.input, draws, line })
+        working = after
       }
-      if (next !== base) {
-        if (!room.commit(next)) return outcome('Saving the changes failed. Try again.', changes, true)
-        changes += applied
-      }
-      if (calls >= MAX_AI_TOOL_CALLS) {
-        return outcome(`Made ${changes} changes and stopped: one request can make at most ${MAX_AI_TOOL_CALLS}.`, changes, false)
-      }
-      // The table as it is now goes after the results, since the other player may have changed it.
-      messages.push({ role: 'user', content: [...results, { type: 'text', text: aiGameSummary(room.current(), seat) }] })
+      messages.push({ role: 'user', content: [...results, { type: 'text', text: `${aiGameSummary(working, seat)}\n\n${STAGED_NOTE}` }] })
     }
-    return outcome(`Made ${changes} changes and stopped: the request took too many steps.`, changes, false)
+    return incomplete(`The request took more than ${MAX_AI_ROUNDS} steps.`)
   } catch (error) {
-    const message = error instanceof AiError ? error.message : 'The AI request failed. Try again.'
-    return outcome(changes > 0 ? `${message} (${changes} changes were made before that.)` : message, changes, true)
+    return incomplete(error instanceof AiError ? error.message : 'The AI request failed. Try again.')
   }
 }
 
-function outcome(reply: string, changes: number, error: boolean): AiOutcome {
-  return { reply: shorten(reply, MAX_AI_REPLY), changes, error }
+/**
+ * Makes the staged changes again, in order, on the live game as it is now, and stores them in one
+ * go. Nothing here waits, so no other move can slip in. A change that no longer applies (the
+ * other player deleted its character meanwhile, say) is left out and named in the reply.
+ */
+function commit(request: AiRequest, staged: Staged[], reply: string): AiOutcome {
+  const { room, seat, text } = request
+  const live = room.current()
+  const now = request.now()
+  let next = live
+  const skipped: string[] = []
+  for (const change of staged) {
+    // The same random numbers as on the working copy, then fresh ones if this change needs more.
+    let i = 0
+    const random = () => (i < change.draws.length ? change.draws[i++] : request.random())
+    const ctx: ActionContext = { seat, random, now }
+    const made = toolCallToAction(change.name, change.input, next)
+    // The first change says in the game log that the AI made it for this player.
+    const before = next === live ? withLogLine(next, ctx, `asked the AI: "${shorten(text, 80)}"`) : next
+    const after = 'error' in made ? before : applyAction(before, made.action, ctx)
+    if (after === before) skipped.push(change.line)
+    else next = after
+  }
+  const changes = staged.length - skipped.length
+  if (changes > 0 && !room.commit(next)) return incomplete('Saving the changes failed. Try again.')
+  const note = skipped.length > 0 ? `\n\nNot made, because the table changed in the meantime: ${skipped.join('; ')}.` : ''
+  // A long reply must not push the list of changes not made out of the chat.
+  return { reply: shorten(shorten(reply, MAX_AI_REPLY / 2) + note, MAX_AI_REPLY), changes, skipped: skipped.length, error: false }
 }
 
-/** The last few chat entries as conversation turns. Failed replies are left out: they only confuse it. */
+/** A request that did not finish. Its staged changes are dropped, so the table is as it was. */
+function incomplete(reason: string): AiOutcome {
+  return { reply: shorten(`${reason} Nothing was changed.`, MAX_AI_REPLY), changes: 0, skipped: 0, error: true }
+}
+
+/**
+ * The last few finished exchanges as conversation turns. A question whose reply failed is left out
+ * with it: the API would join it to the next question, and a refused one would be asked again.
+ */
 function earlierTurns(transcript: AiEntry[], game: GameState): MessageParam[] {
-  const turns: MessageParam[] = transcript
-    .filter((entry) => !entry.error)
-    .slice(-AI_CONTEXT_ENTRIES)
-    .map((entry) =>
-      entry.from === 'player'
-        ? { role: 'user', content: `${game.players[entry.seat].name} asked: ${entry.text}` }
-        : { role: 'assistant', content: entry.text },
-    )
-  // The conversation must start with the user.
-  while (turns[0]?.role === 'assistant') turns.shift()
-  return turns
+  const turns: MessageParam[] = []
+  transcript.forEach((entry, i) => {
+    const reply = transcript[i + 1]
+    if (entry.from !== 'player' || reply?.from !== 'ai' || reply.error) return
+    turns.push({ role: 'user', content: `${game.players[entry.seat].name} asked: ${entry.text}` }, { role: 'assistant', content: reply.text })
+  })
+  return turns.slice(-AI_CONTEXT_ENTRIES)
 }
 
 function toolResult(id: string, content: string, isError: boolean): ToolResult {

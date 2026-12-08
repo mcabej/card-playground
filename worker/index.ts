@@ -10,7 +10,7 @@ import {
   type Seat,
 } from '../shared/game.ts'
 import { MAX_TRANSCRIPT, runAiRequest } from '../shared/aiHelper.ts'
-import { HISTORY_PREFIX, keyLegacyHistory, pushHistory, pushOrExtendHistory, type StoredEntry } from '../shared/history.ts'
+import { HISTORY_PREFIX, keyLegacyHistory, pushHistory, type StoredEntry } from '../shared/history.ts'
 import { isRoomId, parseClientMessage, type AiEntry, type ServerMessage } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
@@ -46,19 +46,37 @@ const ROOM_IDLE_MS = 3 * 60 * 60 * 1000
 
 /** Most AI requests a room may make in an hour, to keep the API bill in check. */
 const MAX_AI_REQUESTS_PER_HOUR = 20
-/** Wrong passcodes in a row before the room stops checking them for a while. */
+/** Wrong passcodes in a row from one seat before the room stops checking that seat's for a while. */
 const MAX_PASSCODE_FAILS = 5
 const PASSCODE_LOCK_MS = 10 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 
 /** The room's AI limits, stored so they hold when the room sleeps and wakes up. */
 interface AiGuard {
-  /** Wrong passcodes in a row. */
-  fails: number
-  /** No passcode is checked until then, after too many wrong ones. */
-  lockedUntil: number
-  /** When the requests of the last hour started. */
+  /**
+   * Wrong passcodes in a row, per seat. Per seat, so one player (or a stranger in the free seat)
+   * can't lock the other out by guessing.
+   */
+  fails: Record<Seat, number>
+  /** No passcode from that seat is checked until then, after too many wrong ones. */
+  lockedUntil: Record<Seat, number>
+  /** When the room's requests of the last hour started. Shared by both seats: it guards the bill. */
   recent: number[]
+}
+
+function newAiGuard(): AiGuard {
+  return { fails: { p1: 0, p2: 0 }, lockedUntil: { p1: 0, p2: 0 }, recent: [] }
+}
+
+/** A stored guard, including one saved before the limits were per seat (that lock then holds for both). */
+function loadAiGuard(stored: unknown): AiGuard {
+  const guard = stored as { fails: unknown; lockedUntil: unknown; recent: number[] } | undefined
+  if (!guard) return newAiGuard()
+  if (typeof guard.lockedUntil === 'number') {
+    const until = guard.lockedUntil
+    return { fails: { p1: 0, p2: 0 }, lockedUntil: { p1: until, p2: until }, recent: guard.recent }
+  }
+  return guard as AiGuard
 }
 
 /**
@@ -73,12 +91,14 @@ export class GameRoom extends DurableObject<Env> {
   private seats: Record<Seat, string | null> = { p1: null, p2: null }
   /** The AI helper chat. Kept apart from the game, so undo doesn't take the chat back. */
   private transcript: AiEntry[] = []
-  private aiGuard: AiGuard = { fails: 0, lockedUntil: 0, recent: [] }
+  private aiGuard: AiGuard = newAiGuard()
   /**
    * Who is waiting for the AI. Only in memory: a request runs inside this instance, so if the
    * instance restarts, the request is gone and the room must not stay "thinking".
    */
   private aiSeat: Seat | null = null
+  /** Seats whose passcode is being checked. Only one check per seat at a time, so a burst can't race the lock. */
+  private checking = new Set<Seat>()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -103,13 +123,13 @@ export class GameRoom extends DurableObject<Env> {
       // Undo restores old states, so they need the same upgrade.
       this.history = history.map(({ key, value }) => ({ key, value: { ...value, state: upgradeGame(value.state) } }))
       this.seats = (stored.get('seats') as Record<Seat, string | null> | undefined) ?? { p1: null, p2: null }
-      this.aiGuard = (stored.get('ai:guard') as AiGuard | undefined) ?? this.aiGuard
+      this.aiGuard = loadAiGuard(stored.get('ai:guard'))
       const transcript = (stored.get('ai:transcript') as AiEntry[] | undefined) ?? []
       const last = transcript.at(-1)
       // A question with no answer: the room restarted while the AI was working on it.
       this.transcript =
         last?.from === 'player'
-          ? addEntry(transcript, { seat: last.seat, from: 'ai', text: 'The AI helper was interrupted. Ask again.', error: true })
+          ? addEntry(transcript, { seat: last.seat, from: 'ai', text: 'The AI helper was interrupted, so nothing was changed. Ask again.', error: true })
           : transcript
     })
   }
@@ -125,7 +145,8 @@ export class GameRoom extends DurableObject<Env> {
 
   /** Runs once the room has been idle for ROOM_IDLE_MS. Deletes it unless someone is still connected. */
   async alarm() {
-    if (this.ctx.getWebSockets().length > 0) {
+    // A running AI request writes its answer when it ends, so the room must still be there.
+    if (this.ctx.getWebSockets().length > 0 || this.aiSeat) {
       await this.keepAlive()
       return
     }
@@ -135,7 +156,7 @@ export class GameRoom extends DurableObject<Env> {
     this.history = []
     this.seats = { p1: null, p2: null }
     this.transcript = []
-    this.aiGuard = { fails: 0, lockedUntil: 0, recent: [] }
+    this.aiGuard = newAiGuard()
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
@@ -221,19 +242,36 @@ export class GameRoom extends DurableObject<Env> {
 
   /**
    * Runs one request to the AI helper. The model takes seconds, and the room keeps handling moves
-   * meanwhile: each batch of the AI's changes is applied to the game as it is at that moment.
+   * meanwhile. The AI works on its own copy of the game; when it is done, its changes are made on
+   * the game as it is then, all at once, as one undo step for the player who asked.
    */
   private async askAi(ws: WebSocket, seat: Seat, text: string, passcode: string) {
     const answer = (ok: boolean, message: string) => this.send(ws, { type: 'aiResult', ok, message })
+    const locked = () => this.aiGuard.lockedUntil[seat] > Date.now()
     if (!aiConfigured(this.env)) return answer(false, 'The AI helper is not set up for this game.')
-    if (this.aiGuard.lockedUntil > Date.now()) return answer(false, 'Too many wrong passcodes. Try again in a few minutes.')
-    const matches = await passcodeMatches(passcode, this.env.AI_PASSCODE)
+    if (locked()) return answer(false, 'Too many wrong passcodes. Try again in a few minutes.')
+    // One check per seat at a time, so a burst of guesses can't all start before the lock is set.
+    if (this.checking.has(seat)) return answer(false, 'Still checking your last passcode. Wait a moment.')
+    this.checking.add(seat)
+    let matches: boolean
+    try {
+      matches = await passcodeMatches(passcode, this.env.AI_PASSCODE)
+    } finally {
+      this.checking.delete(seat)
+    }
     // From here on nothing waits until the request is marked as running, so two can't both start.
+    // The lock may have been set while the check waited, so look again.
+    if (locked()) return answer(false, 'Too many wrong passcodes. Try again in a few minutes.')
     const now = Date.now()
+    const { fails, lockedUntil } = this.aiGuard
     if (!matches) {
-      const fails = this.aiGuard.fails + 1
-      const locked = fails >= MAX_PASSCODE_FAILS
-      const guard = { ...this.aiGuard, fails: locked ? 0 : fails, lockedUntil: locked ? now + PASSCODE_LOCK_MS : this.aiGuard.lockedUntil }
+      const count = fails[seat] + 1
+      const lock = count >= MAX_PASSCODE_FAILS
+      const guard: AiGuard = {
+        ...this.aiGuard,
+        fails: { ...fails, [seat]: lock ? 0 : count },
+        lockedUntil: lock ? { ...lockedUntil, [seat]: now + PASSCODE_LOCK_MS } : lockedUntil,
+      }
       if (this.save(() => this.ctx.storage.kv.put('ai:guard', guard))) this.aiGuard = guard
       return answer(false, 'Wrong passcode.')
     }
@@ -241,7 +279,7 @@ export class GameRoom extends DurableObject<Env> {
     const recent = this.aiGuard.recent.filter((at) => at > now - HOUR_MS)
     if (recent.length >= MAX_AI_REQUESTS_PER_HOUR) return answer(false, 'This game has asked the AI a lot this hour. Try again later.')
 
-    const guard = { fails: 0, lockedUntil: 0, recent: [...recent, now] }
+    const guard: AiGuard = { fails: { ...fails, [seat]: 0 }, lockedUntil: { ...lockedUntil, [seat]: 0 }, recent: [...recent, now] }
     const before = this.transcript
     const asked = addEntry(before, { seat, from: 'player', text })
     const saved = this.save(() => {
@@ -254,11 +292,9 @@ export class GameRoom extends DurableObject<Env> {
     this.aiSeat = seat
     this.broadcastAi()
 
-    // The request's undo entry, once it has changed something. Later changes join it while it is
-    // still the newest entry, so the whole request is one undo step for the player who asked.
-    let own: StoredEntry<HistoryEntry> | null = null
-    let reply: AiEntry['text'] = 'Something went wrong. Try again.'
+    let reply: AiEntry['text'] = 'Something went wrong, so nothing was changed. Try again.'
     let failed = true
+    let skipped = 0
     try {
       const result = await runAiRequest({
         model: claudeModel(this.env, AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS)),
@@ -270,16 +306,18 @@ export class GameRoom extends DurableObject<Env> {
         room: {
           current: () => this.game,
           commit: (next) => {
-            const { history, dropped, added } = pushOrExtendHistory(this.history, own, { state: this.game, by: seat })
+            // One snapshot, of the game just before the request's changes: undo takes back the
+            // whole request and nothing the other player did meanwhile.
+            const { history, dropped } = pushHistory(this.history, { state: this.game, by: seat })
+            const added = history.at(-1)!
             const ok = this.save(() => {
               this.ctx.storage.kv.put('game', next)
-              if (added) this.ctx.storage.kv.put(added.key, added.value)
+              this.ctx.storage.kv.put(added.key, added.value)
               for (const key of dropped) this.ctx.storage.kv.delete(key)
             })
             if (!ok) return false
             this.history = history
             this.game = next
-            if (added) own = added
             this.broadcast()
             return true
           },
@@ -287,12 +325,14 @@ export class GameRoom extends DurableObject<Env> {
       })
       reply = result.reply
       failed = result.error
+      skipped = result.skipped
     } finally {
       this.aiSeat = null
       const answered = addEntry(this.transcript, { seat, from: 'ai', text: reply, ...(failed ? { error: true as const } : {}) })
       if (this.save(() => this.ctx.storage.kv.put('ai:transcript', answered))) this.transcript = answered
       this.broadcastAi()
-      answer(!failed, failed ? reply : 'Done.')
+      // The asker hears which changes could not be made, not just "Done."
+      answer(!failed, failed || skipped > 0 ? reply : 'Done.')
       await this.keepAliveAfterSave()
     }
   }

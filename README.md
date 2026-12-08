@@ -15,14 +15,14 @@ To add or remove characters, press **Cards** in the top bar's menu (☰). It lis
 Players can ask an AI (Claude) to change the game in plain words, for example "make it 3 on the board with 4 slots per row", "give every Mage 2 less HP", "add a healer with 5 HP and one cheap heal" or "replace the cards with 8 pirate-themed characters". The change shows up for both players at once.
 
 - It only sets the game up: settings (a new game), and editing, adding, removing or replacing characters. It can't see where cards are or move them. Changing settings or replacing the characters clears the table, as it does by hand.
-- Every change goes through the same checks as a player's, shows in the game log after a line saying who asked the AI, and everything from one request is one undo step for the player who asked.
-- The chat is shared by both players and kept with the room. One request runs at a time.
-- It needs a passcode. After 5 wrong ones the room stops checking for 10 minutes, and a room can ask at most 20 times an hour. Every request costs Anthropic API usage on the owner's account.
+- Every change goes through the same checks as a player's. While the AI works, its changes stay on its own copy of the game; when it finishes, they all reach the table at once, after a line in the game log saying who asked. Moves made in the meantime stay, and the whole request is one undo step for the player who asked. A change that no longer fits (say its character was deleted meanwhile) is left out, and the reply says which. If the request fails, times out or is cut short, nothing changes.
+- The chat is shared by both players and kept with the room. One request runs at a time, with up to 80 changes (enough to edit each of 60 characters, with some fixes).
+- It needs a passcode. After 5 wrong ones in a row from one seat, the room stops checking that seat's passcodes for 10 minutes; the other seat is not affected. The lock is per room and per seat, so it only slows guessing down: the passcode itself must be long and random. A room can ask at most 20 times an hour, both players together. Every request costs Anthropic API usage on the owner's account.
 
 The model is the `AI_MODEL` var in `wrangler.jsonc`. The API key and passcode are secrets. Without them the helper says it is not set up.
 
 - Local dev: copy `.dev.vars.example` to `.dev.vars` and fill in both values (`.dev.vars` is not committed).
-- Deployed Worker: run `npx wrangler secret put ANTHROPIC_API_KEY` and `npx wrangler secret put AI_PASSCODE`, and paste each value when asked. Use a long passcode: anyone with it can spend API credit.
+- Deployed Worker: run `npx wrangler secret put ANTHROPIC_API_KEY` and `npx wrangler secret put AI_PASSCODE`, and paste each value when asked. Use a long, random passcode (a password manager's, 20 characters or more): anyone with it can spend API credit.
 
 ## Card sets
 
