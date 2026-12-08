@@ -1777,7 +1777,7 @@ function loadScenario(state: GameState, scenario: Scenario, ctx: ActionContext):
           if (markerId === undefined) return false
           entries.push([markerId, value])
         }
-        card.markers = Object.fromEntries(entries)
+        if (entries.length > 0) card.markers = Object.fromEntries(entries)
       }
       if (slot !== undefined) card.slot = slot
       cards[card.id] = card

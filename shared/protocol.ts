@@ -284,9 +284,8 @@ export function newRoomId(): string {
 }
 
 /**
- * Longest message a browser may send. The biggest is a full card set: 60 characters with every
- * field at its limit come to about 140,000 letters, and JSON writes some letters (control
- * characters) as six characters each, so about 840,000 characters at worst.
+ * Longest message a browser may send. A full scenario takes about 969,000 characters even when
+ * each text field is at its limit and JSON escapes some code units as six characters each.
  */
 export const MAX_MESSAGE_LENGTH = 1024 * 1024
 

@@ -225,6 +225,15 @@ describe('loading a scenario', () => {
     expect(decks(again)).toEqual(decks(scenario))
   })
 
+  it('omits empty marker maps when loading a typed scenario directly', () => {
+    const scenario = base()
+    const card = scenario.zones['p1.vanguard']?.[0]
+    if (!card) throw new Error('The base scenario needs a card in the vanguard')
+    card.markers = {}
+    const loaded = load(otherGame(), scenario)
+    expect(loaded.cards[loaded.zones['p1.vanguard'][0]]).not.toHaveProperty('markers')
+  })
+
   it('keeps the players, the log and the results, adds one log line, and starts a game with no roll or result for it', () => {
     const before = otherGame()
     const loaded = load(before, base(), 'p2')
