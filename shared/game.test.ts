@@ -1981,6 +1981,13 @@ describe('dice, coin and random pick', () => {
     expect(roll(undone, 0).lastRandom!.n).toBeGreaterThan(second.lastRandom!.n)
   })
 
+  it("keeps nextId in each player's view, so a browser can tell rolls before it connected from rolls after", () => {
+    const state = applyAction(sharedGame(), { type: 'flipCoin' }, ctx())
+    for (const seat of SEATS) expect(viewFor(state, seat).nextId).toBe(state.nextId)
+    // Every roll made so far is below it.
+    expect(state.lastRandom!.n).toBeLessThan(state.nextId)
+  })
+
   it('gives a stored result without a number one that reads as older than any new result', () => {
     const stored = structuredClone(applyAction(sharedGame(), { type: 'flipCoin' }, ctx()))
     delete (stored.lastRandom as Partial<RandomResult>).n

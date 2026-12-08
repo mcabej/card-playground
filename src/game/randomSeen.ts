@@ -1,4 +1,7 @@
-import type { RandomResult } from '../../shared/game.ts'
+import type { GameState, RandomResult } from '../../shared/game.ts'
+
+/** What the banner reads of a table. */
+export type Table = Pick<GameState, 'lastRandom' | 'nextId'>
 
 /**
  * What the result banner has already seen. Results are ordered by their number `n`, which only goes
@@ -6,31 +9,30 @@ import type { RandomResult } from '../../shared/game.ts'
  * clock set back would otherwise hide every new result until it caught up.
  */
 export interface Seen {
-  /** The number of the newest result seen on this connection, or null before any. */
-  lastN: number | null
-  /** Waiting for the first state of a connection, which sets what counts as old. */
+  /** Results numbered at or below this are old news on this connection. */
+  mark: number
+  /** Waiting for the first state of a connection, which sets the mark. */
   waiting: boolean
 }
 
-export const startSeen = (): Seen => ({ lastN: null, waiting: true })
+export const startSeen = (): Seen => ({ mark: 0, waiting: true })
 
 /**
- * Takes the newest result in a state and says whether it is news to show. The first state of each
- * connection (practice mode has one) is old news, so opening, reloading or reconnecting never
- * replays a result, and its number is the mark from then on. After that, a result is new when its
- * number is above every one seen on this connection, so an undo
- * that brings an older result back, or the same state arriving twice, shows nothing, and a result
- * made later always shows. Returns the same `seen` when nothing changed, so a render can call it freely.
+ * Takes a table and says whether its newest result is news to show. The first state of each
+ * connection (practice mode has one) is old news, and sets the mark to its `nextId - 1`: undo never
+ * takes `nextId` back, so every result made before this connection is numbered below it and every
+ * one made after at or above it, whatever the table shows now (an empty new game, an older roll an
+ * undo brought back, a room that expired and started counting from low again). After that, a result
+ * shows when it is above the mark, and then becomes the mark, so it shows once and an undo back to
+ * an older one shows nothing. 0 (stored before results were numbered) never shows. Returns the same
+ * `seen` when nothing changed, so a render can call it freely.
  */
-export function notice(seen: Seen, result: RandomResult | null, connected: boolean): { seen: Seen; show: RandomResult | null } {
+export function notice(seen: Seen, table: Table, connected: boolean): { seen: Seen; show: RandomResult | null } {
   if (!connected) return { seen: seen.waiting ? seen : { ...seen, waiting: true }, show: null }
-  if (seen.waiting) {
-    // The mark starts over with each connection: the room may have expired meanwhile and be counting from low again.
-    return { seen: { lastN: result ? result.n : null, waiting: false }, show: null }
-  }
-  // 0 is a result stored before results were numbered: old, whatever the mark.
-  if (!result || result.n === 0 || (seen.lastN !== null && result.n <= seen.lastN)) return { seen, show: null }
-  return { seen: { lastN: result.n, waiting: false }, show: result }
+  if (seen.waiting) return { seen: { mark: table.nextId - 1, waiting: false }, show: null }
+  const result = table.lastRandom
+  if (!result || result.n === 0 || result.n <= seen.mark) return { seen, show: null }
+  return { seen: { mark: result.n, waiting: false }, show: result }
 }
 
 /** The banner: what it has seen, and the result it is showing, if any. */
@@ -46,8 +48,9 @@ export const startBanner = (): Banner => ({ seen: startSeen(), shown: null })
  * table's newest: once it goes, it is over for good, so an undo that makes it the newest again
  * can't bring it back with a fresh timer. Returns the same banner when nothing changed.
  */
-export function followBanner(banner: Banner, result: RandomResult | null, connected: boolean): Banner {
-  const next = notice(banner.seen, result, connected)
+export function followBanner(banner: Banner, table: Table, connected: boolean): Banner {
+  const result = table.lastRandom
+  const next = notice(banner.seen, table, connected)
   const still = banner.shown && connected && result?.id === banner.shown.id ? banner.shown : null
   const shown = next.show ?? still
   if (next.seen === banner.seen && shown === banner.shown) return banner

@@ -253,7 +253,7 @@ export function RandomBanner({ state, seat, connected }: BannerProps) {
   const [banner, setBanner] = useState(startBanner)
 
   // Undone, replaced or disconnected: the banner goes for good, so it can't come back with a fresh timer.
-  const next = followBanner(banner, state.lastRandom, connected)
+  const next = followBanner(banner, state, connected)
   if (next !== banner) setBanner(next)
 
   const visible = next.shown
