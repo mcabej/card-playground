@@ -459,7 +459,12 @@ export interface LogEntry {
   publicText?: string
   /** Lets repeated taps (HP -1, -1, -1) merge into one entry. */
   merge?: { key: string; from: number }
+  /** A note a player wrote, not a move: `text` is the note itself. Both players see it. */
+  note?: true
 }
+
+/** Longest note a player can add to the log. */
+export const NOTE_MAX = 200
 
 export interface GameState {
   mode: DraftMode
@@ -566,6 +571,8 @@ export type Action =
   | { type: 'flipCoin' }
   /** Pick one character at random from a board, e.g. for "hits a random enemy". */
   | { type: 'pickAtRandom'; from: PickFrom }
+  /** Write a note in the log, e.g. what a playtester noticed. */
+  | { type: 'addNote'; text: string }
 
 export interface ActionContext {
   /** Who did it. */
@@ -996,6 +1003,15 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       return true
     }
 
+    case 'addNote': {
+      const text = cleanNote(action.text)
+      if (!text) return false
+      // No merge key, so a note never merges with a move, and a quick tap after it starts a new line.
+      // It goes through the same log cap as every move, so notes can't grow the log past MAX_LOG.
+      log(state, ctx, text, { note: true })
+      return true
+    }
+
     case 'stopTurns': {
       if (!state.turnMarker) return false
       state.turnMarker = null
@@ -1378,6 +1394,15 @@ export function cleanSetName(value: unknown): string {
   return typeof value === 'string' ? value.trim().slice(0, CARD_SET_NAME_MAX).trim() : ''
 }
 
+/**
+ * A note, on one line (line breaks and runs of spaces become one space) so an exported log keeps
+ * one line per entry. Null when it is not text, empty or longer than NOTE_MAX.
+ */
+export function cleanNote(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  return cleanText(value.replace(/\s+/g, ' '), NOTE_MAX) || null
+}
+
 /** The trimmed text, or null when it is not text or is longer than `max`. */
 function cleanText(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null
@@ -1712,7 +1737,31 @@ export function withLogLine(state: GameState, ctx: ActionContext, text: string):
   return next
 }
 
-function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText'> = {}) {
+/** "2026-12-08 14:03:21" in the local time zone. */
+function localTime(at: number): string {
+  const date = new Date(at)
+  const two = (n: number) => String(n).padStart(2, '0')
+  const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`
+  return `${day} ${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`
+}
+
+/**
+ * The log as plain text for `viewer` to copy or download, oldest first: one line per entry with
+ * the time, who did it and what, and "NOTE:" before a note. A line by the other player has the
+ * words meant for `viewer`, so it never names a card hidden from them. Players go by their name now.
+ */
+export function logToText(state: GameState, viewer: Seat, formatTime: (at: number) => string = localTime): string {
+  return state.log
+    .map((entry) => {
+      const text = entry.seat !== viewer && entry.publicText !== undefined ? entry.publicText : entry.text
+      // A character or zone name could hold a line break; it must not start a line of its own.
+      const line = `${state.players[entry.seat].name} ${entry.note ? 'NOTE: ' : ''}${text}`.replace(/\s+/g, ' ')
+      return `${formatTime(entry.at)}  ${line}`
+    })
+    .join('\n')
+}
+
+function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText' | 'note'> = {}) {
   const id = (state.log.at(-1)?.id ?? 0) + 1
   state.log.push({ id, at: ctx.now, seat: ctx.seat, text, ...extra })
   if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)

@@ -27,7 +27,9 @@ import {
   MAX_DICE,
   MAX_TURN,
   TRACKER_LIMITS,
+  logToText,
   mergeCharacterEdit,
+  NOTE_MAX,
   upgradeGame,
   viewFor,
   DEFAULT_PILES,
@@ -2021,6 +2023,84 @@ describe('settings', () => {
     expect(state).toMatchObject({ teamSize: null, startEnergy: 0 })
     const current = set(sharedGame(), 'teamSize', 3)
     expect(upgradeGame(current)).toBe(current)
+  })
+})
+
+describe('notes', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  const note = (state: GameState, text: unknown, at = ctx()) => applyAction(state, { type: 'addNote', text } as Action, at)
+
+  it('adds a note as the player, on one line, marked as a note and the same for both players', () => {
+    const state = note(sharedGame(), '  Mage feels\ntoo strong  at 3 energy ', asP2)
+    const entry = state.log.at(-1)!
+    expect(entry).toEqual({ id: 1, at: 1000, seat: 'p2', text: 'Mage feels too strong at 3 energy', note: true })
+    expect(viewFor(state, 'p1').log.at(-1)).toEqual(entry)
+    expect(viewFor(state, 'p2').log.at(-1)).toEqual(entry)
+    expect(note(sharedGame(), 'x'.repeat(NOTE_MAX)).log.at(-1)?.text).toHaveLength(NOTE_MAX)
+  })
+
+  it('refuses an empty, too long or non-text note', () => {
+    const state = sharedGame()
+    for (const text of ['', '   ', '\n\t', 'x'.repeat(NOTE_MAX + 1), 7, null, undefined]) {
+      expect(note(state, text)).toBe(state)
+    }
+  })
+
+  it('never merges with a move or another note', () => {
+    let state = sharedGame()
+    const cardId = firstPoolCard(state)
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -1 }, ctx({ now: 1000 }))
+    state = note(state, 'ouch', ctx({ now: 1500 }))
+    state = applyAction(state, { type: 'adjustHp', cardId, delta: -1 }, ctx({ now: 2000 }))
+    state = note(state, 'ouch', ctx({ now: 2500 }))
+    state = note(state, 'ouch', ctx({ now: 2600 }))
+    expect(state.log.map((entry) => [entry.text, entry.note ?? false])).toEqual([
+      ['Aldric HP 12 → 11', false],
+      ['ouch', true],
+      ['Aldric HP 11 → 10', false],
+      ['ouch', true],
+      ['ouch', true],
+    ])
+  })
+
+  it('keeps the log at its usual cap, so notes push out the oldest lines like any move', () => {
+    let state = sharedGame()
+    for (let i = 0; i < 250; i++) state = note(state, `note ${i}`, asP2)
+    expect(state.log).toHaveLength(200)
+    expect(state.log[0].text).toBe('note 50')
+    expect(state.log.at(-1)).toMatchObject({ id: 250, text: 'note 249' })
+  })
+
+  describe('logToText', () => {
+    const time = (at: number) => `t${at}`
+
+    it('writes one line per entry, oldest first, with the time, who and what, and marks notes', () => {
+      let state = applyAction(sharedGame(), { type: 'setName', seat: 'p1', name: 'Josh' }, ctx())
+      state = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.vanguard' }, ctx({ now: 2000 }))
+      state = note(state, 'Aldric feels slow', ctx({ seat: 'p2', now: 3000 }))
+      expect(logToText(state, 'p1', time)).toBe(
+        ["t2000  Josh drafted Aldric into Josh's Vanguard slot 1", 't3000  Player 2 NOTE: Aldric feels slow'].join('\n'),
+      )
+      expect(logToText(sharedGame(), 'p1', time)).toBe('')
+    })
+
+    it("gives each viewer only the words meant for them, so a card hidden from them is never named", () => {
+      let state = applyAction(sharedGame(), { type: 'randomPick', seat: 'p1' }, ctx())
+      expect(logToText(state, 'p1', time)).toBe('t1000  Player 1 randomly picked Aldric')
+      expect(logToText(state, 'p2', time)).toBe('t1000  Player 1 randomly picked a character')
+      // A view already has the right words, and gives the same text.
+      state = note(state, 'hmm', asP2)
+      expect(logToText(viewFor(state, 'p2'), 'p2', time)).toBe(logToText(state, 'p2', time))
+      expect(logToText(state, 'p2', time)).not.toContain('Aldric')
+    })
+
+    it('keeps a name with a line break on its own line, and writes the local time by default', () => {
+      const aldric = SAMPLE_CHARACTERS[0]
+      const def: CharacterEdit = { name: 'Al\ndric', role: aldric.role, hp: aldric.hp, trait: aldric.trait, abilities: aldric.abilities }
+      const state = applyAction(sharedGame(), { type: 'editCharacter', defId: aldric.id, def }, ctx())
+      expect(logToText(state, 'p1', time)).toBe('t1000  Player 1 edited Aldric: renamed to Al dric')
+      expect(logToText(state, 'p1')).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}Player 1 edited/)
+    })
   })
 })
 

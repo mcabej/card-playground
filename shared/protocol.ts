@@ -4,6 +4,7 @@ import {
   ALL_ZONES,
   cleanCharacterEdit,
   cleanMarkerName,
+  cleanNote,
   cleanSetName,
   cleanTrackerName,
   cleanZoneName,
@@ -269,6 +270,10 @@ function parseAction(value: unknown): Action | null {
       return { type: 'flipCoin' }
     case 'pickAtRandom':
       return isSeat(value.from) || value.from === 'both' ? { type: 'pickAtRandom', from: value.from } : null
+    case 'addNote': {
+      const text = cleanNote(value.text)
+      return text ? { type: 'addNote', text } : null
+    }
     case 'setName':
       return isSeat(value.seat) && typeof value.name === 'string'
         ? { type: 'setName', seat: value.seat, name: value.name.slice(0, 40) }

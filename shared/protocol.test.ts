@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
-import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, TRACKER_LIMITS } from './game.ts'
+import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, NOTE_MAX, TRACKER_LIMITS } from './game.ts'
 
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
@@ -231,6 +231,18 @@ describe('parseClientMessage', () => {
     expect(action({ type: 'pickAtRandom', from: 'p2', cardId: 'c1' })).toEqual({ type: 'action', action: { type: 'pickAtRandom', from: 'p2' } })
     expect(action({ type: 'pickAtRandom', from: 'pool' })).toBeNull()
     expect(action({ type: 'pickAtRandom' })).toBeNull()
+  })
+
+  it('accepts a note, tidied onto one line, and rejects a bad one', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    expect(action({ type: 'addNote', text: ' Mage feels\n too  strong ', note: false, seat: 'p2' })).toEqual({
+      type: 'action',
+      action: { type: 'addNote', text: 'Mage feels too strong' },
+    })
+    expect(action({ type: 'addNote', text: 'x'.repeat(NOTE_MAX) })).not.toBeNull()
+    for (const text of ['x'.repeat(NOTE_MAX + 1), '  ', '\n', '', 7, null, ['hi'], { toString: 'hi' }, undefined]) {
+      expect(action({ type: 'addNote', text })).toBeNull()
+    }
   })
 
   it('accepts an edited character and tidies it', () => {
