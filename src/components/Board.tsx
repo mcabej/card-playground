@@ -29,6 +29,7 @@ import { parseDropId } from '../game/dropIds.ts'
 import { navigate } from '../game/router.ts'
 import { SeatContext } from '../game/seatContext.ts'
 import type { GameApi } from '../game/useLocalGame.ts'
+import { AiPanel } from './AiPanel.tsx'
 import { BattleScreen } from './BattleScreen.tsx'
 import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
@@ -68,6 +69,8 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [newGameOpen, setNewGameOpen] = useState(false)
   const [cardsOpen, setCardsOpen] = useState(false)
   const [rulesOpen, setRulesOpen] = useState(false)
+  // Not a sheet: it sits beside the table, which stays in use while it is open.
+  const [aiOpen, setAiOpen] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
   const lastDragEnd = useRef(0)
   // Where focus goes back to when a sheet opened from the menu closes: the ☰ button.
@@ -119,6 +122,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
     setRulesOpen(false)
     menuOpener.current?.focus()
   }, [])
+  const closeAi = useCallback(() => {
+    setAiOpen(false)
+    menuOpener.current?.focus()
+  }, [])
   const closeNewGame = () => {
     setNewGameOpen(false)
     menuOpener.current?.focus()
@@ -150,7 +157,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         onDragEnd={onDragEnd}
         onDragCancel={() => setDragging(null)}
       >
-        <div className={`board is-${screen}`}>
+        <div className={`board is-${screen}${aiOpen ? ' has-ai' : ''}`}>
           <header className="topbar">
             <div className="topbar-start">
               <h1 className="title">
@@ -194,6 +201,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                   { label: 'Cards', onSelect: openFromMenu(setCardsOpen) },
                   { label: 'Table rules', onSelect: openFromMenu(setRulesOpen) },
                   { label: 'New game', onSelect: openFromMenu(setNewGameOpen) },
+                  { label: 'AI helper', onSelect: openFromMenu(setAiOpen) },
                   ...menuItems,
                 ]}
               />
@@ -212,6 +220,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
               onSelect={select}
             />
           )}
+          <AiPanel ai={fullGame.ai} state={state} seat={seat} canUndo={canUndo} open={aiOpen} onClose={closeAi} />
         </div>
 
         <DragOverlay dropAnimation={null}>

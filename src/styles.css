@@ -150,6 +150,283 @@ button {
   text-align: center;
 }
 
+/* ---------- AI helper panel ---------- */
+
+/* Beside the table, never over it, so players watch the table change as they ask. The table's own
+   side columns narrow a little so the board rows still fit at 1024 wide. */
+.board.has-ai {
+  --side-w: 250px;
+  --draft-side-w: 280px;
+  grid-template-columns: minmax(0, 1fr) var(--ai-w, 320px);
+}
+
+.board.has-ai > .topbar {
+  grid-column: 1 / -1;
+}
+
+.ai-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  /* Chat text can be selected and copied, unlike the rest of the table. */
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Kept mounted while closed, so a typed request survives; the display rules above would show it. */
+.ai-panel[hidden] {
+  display: none;
+}
+
+.ai-panel:focus {
+  outline: none;
+}
+
+.ai-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px 4px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ai-title {
+  margin: 0;
+  font: 600 19px/1.2 Georgia, 'Iowan Old Style', serif;
+  white-space: nowrap;
+}
+
+.ai-body {
+  padding: 12px;
+}
+
+.ai-body .sheet-note {
+  margin: 0;
+}
+
+.ai-transcript {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  margin: 0;
+  padding: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.ai-entry {
+  align-self: flex-start;
+  max-width: 92%;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.ai-entry.is-player {
+  border-color: var(--border);
+  background: var(--bg);
+}
+
+/* Your own requests on the right, as in a messaging app. */
+.ai-entry.is-mine {
+  align-self: flex-end;
+  border-color: transparent;
+  background: var(--accent-soft);
+}
+
+.ai-entry.is-error {
+  background: rgba(208, 87, 75, 0.16);
+  color: #f0a39b;
+}
+
+.ai-entry-who {
+  margin-bottom: 2px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ai-entry.is-error .ai-entry-who {
+  color: inherit;
+}
+
+.ai-entry-text {
+  margin: 0;
+  font-size: 15px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ai-entry.is-thinking {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.ai-dots {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: ai-pulse 0.8s ease-in-out infinite alternate;
+}
+
+@keyframes ai-pulse {
+  from {
+    opacity: 0.25;
+    transform: scale(0.7);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-dots {
+    animation: none;
+  }
+}
+
+.ai-undo-hint {
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  color: var(--accent);
+  font-size: 14px;
+}
+
+.ai-intro p {
+  margin: 0 0 10px;
+  color: var(--muted);
+}
+
+.ai-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-example {
+  min-height: 44px;
+  padding: 8px 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+}
+
+.ai-compose {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.ai-notice {
+  margin: 0;
+}
+
+.ai-input {
+  min-height: 84px;
+  padding: 10px 12px;
+  line-height: 1.35;
+  resize: none;
+}
+
+/* Waiting to hear whether the room took it. */
+.ai-input[readonly] {
+  opacity: 0.6;
+}
+
+.ai-passcode {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-compose-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-status {
+  flex: 1;
+  min-width: 0;
+}
+
+.ai-count {
+  flex: none;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-count.is-full {
+  color: var(--danger);
+}
+
+.ai-send {
+  flex: none;
+  min-width: 96px;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.ai-forget {
+  padding: 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Narrow screens (an iPad upright): a sheet over the bottom part of the screen, under the board rows. */
+@media (max-width: 860px) {
+  .board.has-ai {
+    --ai-h: 38dvh;
+    /* Smaller cards, so the four rows and the team still fit above the panel. */
+    --card-h: clamp(60px, calc((100dvh - var(--ai-h) - 290px) / 4.7), 140px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  /* Whatever doesn't fit (the side areas) scrolls, rather than spilling under the panel. */
+  .board.has-ai .battle {
+    overflow-y: auto;
+  }
+
+  .ai-input {
+    min-height: 64px;
+  }
+
+  /* A fixed height, so the board doesn't jump as the chat grows. */
+  .ai-panel {
+    height: var(--ai-h);
+    border-left: none;
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+  }
+
+  /* Only a note to read (practice, or not set up): no need to take the space. */
+  .ai-panel:not(:has(.ai-compose)) {
+    height: auto;
+  }
+}
+
 /* ---------- Battle screen ---------- */
 
 .battle {
@@ -1192,7 +1469,8 @@ button {
   color: var(--text);
 }
 
-.set-notice.is-error {
+.set-notice.is-error,
+.ai-notice.is-error {
   background: rgba(208, 87, 75, 0.16);
   color: #f0a39b;
 }
