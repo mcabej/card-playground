@@ -293,6 +293,16 @@ describe('parseClientMessage', () => {
     expect(action({ type: 'clearResults', keep: 1 })).toEqual({ type: 'action', action: { type: 'clearResults' } })
   })
 
+  it('keeps the results a Remove last or Clear all was made for, and rejects a bad list', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    for (const type of ['removeLastResult', 'clearResults']) {
+      expect(action({ type, seen: { count: 2, newestAt: 9000, extra: 1 } })).toEqual({ type: 'action', action: { type, seen: { count: 2, newestAt: 9000 } } })
+      expect(action({ type, seen: { count: 0, newestAt: null } })).toEqual({ type: 'action', action: { type, seen: { count: 0, newestAt: null } } })
+      const bad = [null, 2, [], { count: 2 }, { count: -1, newestAt: 1 }, { count: 1.5, newestAt: 1 }, { count: 2, newestAt: '9000' }, { count: 2, newestAt: NaN }, { count: 2, newestAt: null }, { count: 0, newestAt: 1 }]
+      for (const seen of bad) expect(action({ type, seen })).toBeNull()
+    }
+  })
+
   it('keeps the game number a result is meant for, and rejects a bad one', () => {
     const action = (value: object) => parse({ type: 'action', action: value })
     expect(action({ type: 'recordResult', winner: 'p1', gameNumber: 3 })).toEqual({

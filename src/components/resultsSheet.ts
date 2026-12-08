@@ -16,3 +16,12 @@ export function winnerRenamed(results: readonly GameResult[], players: Record<Se
 export function resultsKey(results: readonly GameResult[]): string {
   return JSON.stringify(results)
 }
+
+/**
+ * The armed confirmation after a render that shows results `key`: dropped for good the moment they
+ * differ from the ones it was armed for, so a change the other player then undoes cannot bring the
+ * confirm button back.
+ */
+export function keepArmed(armedFor: string | null, key: string): string | null {
+  return armedFor === key ? armedFor : null
+}

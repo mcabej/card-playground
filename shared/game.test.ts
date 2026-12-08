@@ -41,6 +41,7 @@ import {
   logToText,
   MAX_RESULTS,
   resultStats,
+  seenResults,
   reserveWord,
   zoneName,
   mergeCharacterEdit,
@@ -2991,6 +2992,42 @@ describe('game results', () => {
     expect(applyAction(state, { type: 'clearResults' }, ctx())).toBe(state)
     expect(applyAction(state, { type: 'removeLastResult' }, ctx())).toBe(state)
     for (const winner of ['p3', 'toString', undefined, null]) expect(record(state, winner)).toBe(state)
+  })
+
+  it('refuses to clear results the player did not see when they confirmed', () => {
+    // Josh confirms Clear all for one result, but Sam's new result reaches the room first.
+    const one = record(setup(), 'p1', ctx({ now: 5000 }))
+    const seen = seenResults(one.results)
+    expect(seen).toEqual({ count: 1, newestAt: 5000 })
+    const two = record(applyAction(one, { type: 'newGame', mode: 'sharedPool' }, asP2), 'p2', ctx({ seat: 'p2', now: 6000 }))
+    expect(applyAction(two, { type: 'clearResults', seen }, ctx())).toBe(two)
+    // A correction keeps the count, but is still a result they did not see.
+    const corrected = record(one, 'draw', ctx({ seat: 'p2', now: 6000 }))
+    expect(applyAction(corrected, { type: 'clearResults', seen }, ctx())).toBe(corrected)
+    // At the cap a new result keeps the count too: the newest time tells them apart.
+    let full = sharedGame()
+    for (let i = 0; i < MAX_RESULTS; i++) full = record(applyAction(full, { type: 'newGame', mode: 'sharedPool' }, ctx()), 'p1', ctx({ now: i }))
+    const fullSeen = seenResults(full.results)
+    full = record(applyAction(full, { type: 'newGame', mode: 'sharedPool' }, ctx()), 'p2', ctx({ now: 99 }))
+    expect(full.results).toHaveLength(MAX_RESULTS)
+    expect(applyAction(full, { type: 'clearResults', seen: fullSeen }, ctx())).toBe(full)
+    // What they saw is what the table has: it clears. Without `seen` (an older client) it clears too.
+    expect(applyAction(one, { type: 'clearResults', seen }, ctx()).results).toEqual([])
+    expect(applyAction(two, { type: 'clearResults' }, ctx()).results).toEqual([])
+  })
+
+  it('removes one result for a double tap on Remove last, not two', () => {
+    let state = record(setup(), 'p1', ctx({ now: 5000 }))
+    state = record(applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx()), 'p2', ctx({ now: 6000 }))
+    const seen = seenResults(state.results)
+    // Both taps were sent with the list as it was before the first one's answer.
+    const once = applyAction(state, { type: 'removeLastResult', seen }, ctx())
+    expect(once.results.map((result) => result.winner)).toEqual(['p1'])
+    expect(applyAction(once, { type: 'removeLastResult', seen }, ctx())).toBe(once)
+    // A tap made after the answer is a real second removal.
+    expect(applyAction(once, { type: 'removeLastResult', seen: seenResults(once.results) }, ctx()).results).toEqual([])
+    // An older client without `seen` still removes.
+    expect(applyAction(once, { type: 'removeLastResult' }, ctx()).results).toEqual([])
   })
 
   it('fills in no results for a game or undo snapshot saved before they existed', () => {

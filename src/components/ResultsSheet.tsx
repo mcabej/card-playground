@@ -3,6 +3,7 @@ import {
   DRAFT_MODE_INFO,
   resultStats,
   SEATS,
+  seenResults,
   WINNERS,
   type Action,
   type GameResult,
@@ -10,7 +11,7 @@ import {
   type Seat,
   type Winner,
 } from '../../shared/game.ts'
-import { resultsKey, winnerRenamed } from './resultsSheet.ts'
+import { keepArmed, resultsKey, winnerRenamed } from './resultsSheet.ts'
 
 interface Props {
   state: GameState
@@ -27,7 +28,12 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
   // removes one), it is dropped, so Confirm never clears results the player has not seen.
   const [armedFor, setArmedFor] = useState<string | null>(null)
   const key = resultsKey(results)
-  const confirming = results.length > 0 && armedFor === key
+  // Dropped in state, not just hidden, so a change the other player then undoes doesn't re-arm it.
+  const kept = keepArmed(armedFor, key)
+  if (kept !== armedFor) setArmedFor(kept)
+  const confirming = results.length > 0 && kept !== null
+  // Sent with Remove last and Clear all: the room refuses them if the results changed since.
+  const seen = seenResults(results)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
@@ -115,14 +121,14 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
                     className="btn btn-danger"
                     onClick={(event) => {
                       event.stopPropagation()
-                      dispatch({ type: 'clearResults' })
+                      dispatch({ type: 'clearResults', seen })
                       setArmedFor(null)
                     }}
                   >
                     Clear {plural(results.length, 'result')}
                   </button>
                 ) : (
-                  <button type="button" className="btn" onClick={() => dispatch({ type: 'removeLastResult' })}>
+                  <button type="button" className="btn" onClick={() => dispatch({ type: 'removeLastResult', seen })}>
                     Remove last
                   </button>
                 )}

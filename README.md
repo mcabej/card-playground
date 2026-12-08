@@ -92,7 +92,8 @@ Keep score across games. **Results** in the menu (☰) has it all, for both play
 - Each game has a number, one more with every new game, card set or scenario (Undo brings the old one back). A tap is for the game it was made in: if the other player starts a new game while it is on its way, the room refuses it rather than give the new game the old one's winner.
 - A result keeps who won, the players' names then, the draft mode, the turn number (if turns are counted) and the characters each side had on the board and in Defeated.
 - The sheet lists the games, newest first, with the wins for each player and the draws, and a table per character: games, won, lost, drawn, and how often its cards ended up in Defeated. A game where both sides had the same character counts twice for it, once per side. If a winner's seat has another name now, it also shows wins by the name at the time.
-- **Remove last** takes back the newest result, for a mis-tap. **Clear all** asks once more first, with the red button in its own row below, so a double tap can't confirm it; if the results change before then, it asks again. Both are moves, so Undo brings results back.
+- **Remove last** takes back the newest result, for a mis-tap. **Clear all** asks once more first: **Keep them** takes its place and the red button appears to its left, so a double tap can't confirm it. If the results change before then, it stops asking and has to be tapped again. Both are moves, so Undo brings results back.
+- Both name the results the player saw, and the room refuses them if those changed first: the other player's new or corrected result is never cleared unseen, and the second tap of a double tap on **Remove last** removes nothing more.
 - A room keeps the last 50 results, and they go when the room is deleted after 3 hours idle.
 
 ## AI helper

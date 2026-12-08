@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { GameResult, Winner } from '../../shared/game.ts'
-import { resultsKey, winnerRenamed } from './resultsSheet.ts'
+import { keepArmed, resultsKey, winnerRenamed } from './resultsSheet.ts'
 
 const result = (winner: Winner, names = { p1: 'Alex', p2: 'Pat' }, at = 0): GameResult => ({
   at,
@@ -39,5 +39,23 @@ describe('resultsKey', () => {
     // A correction keeps the count but changes the winner and time.
     expect(resultsKey([result('p2', undefined, 3)])).not.toBe(resultsKey(one))
     expect(resultsKey([])).not.toBe(resultsKey(one))
+  })
+})
+
+describe('keepArmed', () => {
+  it('keeps a confirmation while the results stay as they were', () => {
+    const one = resultsKey([result('p1', undefined, 1)])
+    expect(keepArmed(one, one)).toBe(one)
+    expect(keepArmed(null, one)).toBeNull()
+  })
+
+  it('drops it for good once the results change, even if they change back', () => {
+    const one = resultsKey([result('p1', undefined, 1)])
+    const two = resultsKey([result('p1', undefined, 1), result('p2', undefined, 2)])
+    // Each render passes on what it returned: armed for one, shown two, then one again after an undo.
+    let armed: string | null = one
+    armed = keepArmed(armed, two)
+    armed = keepArmed(armed, one)
+    expect(armed).toBeNull()
   })
 })

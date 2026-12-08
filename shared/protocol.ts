@@ -28,11 +28,13 @@ import {
   TRACKER_SCOPES,
   WINNERS,
   ZONE_KINDS,
+  MAX_RESULTS,
   type Action,
   type CharacterEdit,
   type GameSetting,
   type GameState,
   type Seat,
+  type SeenResults,
   type ZoneId,
 } from './game.ts'
 import { parseScenario } from './scenario.ts'
@@ -443,8 +445,12 @@ function parseAction(value: unknown): Action | null {
       return isInt(value.gameNumber, 1, Number.MAX_SAFE_INTEGER) ? { type: 'recordResult', winner, gameNumber: value.gameNumber as number } : null
     }
     case 'removeLastResult':
-    case 'clearResults':
-      return { type: value.type }
+    case 'clearResults': {
+      if (value.seen === undefined) return { type: value.type }
+      // A bad list is refused rather than dropped: dropped, it would remove whatever the table has.
+      const seen = parseSeenResults(value.seen)
+      return seen ? { type: value.type, seen } : null
+    }
     case 'setName':
       return isSeat(value.seat) && typeof value.name === 'string'
         ? { type: 'setName', seat: value.seat, name: value.name.slice(0, 40) }
@@ -488,6 +494,15 @@ function isName(value: unknown): value is string {
 
 function isShortString(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max
+}
+
+function parseSeenResults(value: unknown): SeenResults | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { count, newestAt } = value as Record<string, unknown>
+  if (!isInt(count, 0, MAX_RESULTS)) return null
+  // No results has no newest one, and any result has one.
+  if (count === 0 ? newestAt !== null : !isInt(newestAt, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)) return null
+  return { count: count as number, newestAt: newestAt as number | null }
 }
 
 function isInt(value: unknown, min: number, max: number): boolean {

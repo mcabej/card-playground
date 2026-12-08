@@ -686,9 +686,13 @@ export type Action =
    * the same winner changes nothing. With `gameNumber`, it is refused unless that is still this game.
    */
   | { type: 'recordResult'; winner: Winner; gameNumber?: number }
-  /** Take back the newest result, e.g. after a mis-tap. */
-  | { type: 'removeLastResult' }
-  | { type: 'clearResults' }
+  /**
+   * Take back the newest result, e.g. after a mis-tap. With `seen`, it is refused unless the results
+   * are still the ones the player saw, so the second tap of a double tap removes nothing.
+   */
+  | { type: 'removeLastResult'; seen?: SeenResults }
+  /** Delete every result. With `seen`, refused unless they are still the ones the player confirmed. */
+  | { type: 'clearResults'; seen?: SeenResults }
 
 export interface ActionContext {
   /** Who did it. */
@@ -749,6 +753,28 @@ export const FIRST_GAME_NUMBER = 1
  */
 export function isThisGame(state: GameState, gameNumber: number | undefined): boolean {
   return gameNumber === undefined || gameNumber === state.gameNumber
+}
+
+/**
+ * The results a player saw when they tapped Remove last or Clear all. The count alone misses a
+ * correction, and a new result once the list is full (the oldest drops). The newest one's time
+ * catches both: a new or corrected result gets the time it was recorded.
+ */
+export interface SeenResults {
+  count: number
+  /** The newest result's `at`, or null with no results. */
+  newestAt: number | null
+}
+
+export function seenResults(results: readonly GameResult[]): SeenResults {
+  return { count: results.length, newestAt: results.at(-1)?.at ?? null }
+}
+
+/** Whether the results are still the ones the player saw. Nothing seen (an older client) always is. */
+function sawResults(state: GameState, seen: SeenResults | undefined): boolean {
+  if (seen === undefined) return true
+  const now = seenResults(state.results)
+  return seen.count === now.count && seen.newestAt === now.newestAt
 }
 
 export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
@@ -1263,6 +1289,9 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     }
 
     case 'removeLastResult': {
+      // Sent for results that have changed since, e.g. by its own first tap: it would remove one
+      // the player never meant to.
+      if (!sawResults(state, action.seen)) return false
       const last = state.results.pop()
       if (!last) return false
       // Whichever game it was from, this game's result (if any) was the newest, so it is gone now.
@@ -1274,6 +1303,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     case 'clearResults': {
       const count = state.results.length
       if (count === 0) return false
+      // The other player added or corrected one after this player confirmed: they never saw it.
+      if (!sawResults(state, action.seen)) return false
       state.results = []
       state.resultRecorded = false
       log(state, ctx, `cleared ${count === 1 ? '1 result' : `${count} results`}`)
