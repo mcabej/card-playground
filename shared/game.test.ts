@@ -30,6 +30,8 @@ import {
   MAX_TURN,
   TRACKER_LIMITS,
   logToText,
+  MAX_RESULTS,
+  resultStats,
   reserveWord,
   zoneName,
   mergeCharacterEdit,
@@ -49,6 +51,7 @@ import {
   type ActionContext,
   type CharacterEdit,
   type GameSetting,
+  type GameResult,
   type GameState,
 } from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
@@ -2288,6 +2291,165 @@ describe('automations', () => {
     expect(state.rules.defeatAtZero).toBe(false)
     const current = energyEachTurn(defeatOn(sharedGame()), 1)
     expect(upgradeGame(current)).toBe(current)
+  })
+})
+
+describe('game results', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  const run = (state: GameState, at: ActionContext, ...actions: Action[]) =>
+    actions.reduce((current, action) => applyAction(current, action, at), state)
+  const record = (state: GameState, winner: unknown, at = ctx()) => applyAction(state, { type: 'recordResult', winner } as Action, at)
+  /**
+   * Josh: Aldric in his Vanguard, Marla in his (secret) team, Orrin in his secret Hand. Sam: Grull in
+   * his Support row, Vex in his Defeated pile. Turn 3.
+   */
+  const setup = () => {
+    let state = applyAction(sharedGame(), { type: 'setName', seat: 'p1', name: 'Josh' }, ctx())
+    state = applyAction(state, { type: 'setName', seat: 'p2', name: 'Sam' }, asP2)
+    state = run(state, ctx(), { type: 'setRule', rule: 'turnOrder', on: false }, { type: 'setSetting', setting: 'rowCount', value: 3 })
+    state = applyAction(state, { type: 'setPile', pile: 'pile1', on: true, secret: true, name: 'Hand' }, ctx())
+    const ids = Object.fromEntries(state.zones.pool.map((id) => [state.cards[id].defId, id]))
+    state = run(
+      state,
+      ctx(),
+      { type: 'move', cardId: ids.aldric, to: 'p1.vanguard' },
+      { type: 'move', cardId: ids.marla, to: 'p1.team' },
+      { type: 'move', cardId: ids.orrin, to: 'p1.team' },
+      { type: 'move', cardId: ids.orrin, to: 'p1.pile1' },
+    )
+    state = run(
+      state,
+      asP2,
+      { type: 'move', cardId: ids.grull, to: 'p2.support' },
+      { type: 'move', cardId: ids.vex, to: 'p2.vanguard' },
+      { type: 'move', cardId: ids.vex, to: 'p2.defeated' },
+      { type: 'setTurn', seat: 'p2', number: 3 },
+    )
+    return state
+  }
+
+  it('records who won and what each side had on the board and in Defeated, by name, revealing nothing secret', () => {
+    const before = setup()
+    expect(before.results).toEqual([])
+    const state = record(before, 'p1', ctx({ now: 9000 }))
+    expect(state.results).toEqual([
+      {
+        at: 9000,
+        mode: 'sharedPool',
+        winner: 'p1',
+        names: { p1: 'Josh', p2: 'Sam' },
+        turn: 3,
+        sides: { p1: { board: ['Aldric'], defeated: [] }, p2: { board: ['Grull'], defeated: ['Vex'] } },
+      },
+    ])
+    expect(state.resultRecorded).toBe(true)
+    expect(state.log.at(-1)?.text).toBe('recorded the result: Josh won')
+    expect(viewFor(state, 'p2').results).toEqual(state.results)
+    expect(viewFor(state, 'p2').log.at(-1)?.text).toBe('recorded the result: Josh won')
+    expect(JSON.stringify(state.results)).not.toMatch(/Marla|Orrin/)
+    // One action: undo (the state before it) has no result.
+    expect(before.results).toEqual([])
+    expect(record(sharedGame(), 'draw').results[0]).toMatchObject({ winner: 'draw', turn: null, sides: { p1: { board: [], defeated: [] } } })
+  })
+
+  it('keeps one result per game: recording again corrects it, and a new game or card set records a new one', () => {
+    let state = record(setup(), 'p1')
+    expect(record(state, 'p1')).toBe(state)
+    state = record(state, 'draw', asP2)
+    expect(state.results).toHaveLength(1)
+    expect(state.results[0].winner).toBe('draw')
+    expect(state.log.at(-1)).toMatchObject({ seat: 'p2', text: 'changed the result: a draw' })
+    state = applyAction(state, { type: 'newGame', mode: 'ownDecks' }, ctx())
+    expect(state.resultRecorded).toBe(false)
+    expect(state.results).toHaveLength(1)
+    state = record(state, 'p2')
+    expect(state.results.map((result) => [result.mode, result.winner])).toEqual([['sharedPool', 'draw'], ['ownDecks', 'p2']])
+    expect(state.log.at(-1)?.text).toBe('recorded the result: Sam won')
+    const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    const loaded = applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx())
+    expect(loaded.results).toEqual(state.results)
+    expect(loaded.resultRecorded).toBe(false)
+  })
+
+  it(`keeps the last ${MAX_RESULTS}, dropping the oldest`, () => {
+    let state = sharedGame()
+    for (let i = 0; i < MAX_RESULTS + 5; i++) {
+      state = record(applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx()), 'p1', ctx({ now: i }))
+    }
+    expect(state.results).toHaveLength(MAX_RESULTS)
+    expect(state.results[0].at).toBe(5)
+    // Recording again still corrects this game's, the newest.
+    state = record(state, 'p2')
+    expect(state.results).toHaveLength(MAX_RESULTS)
+    expect(state.results.at(-1)?.winner).toBe('p2')
+    expect(state.results[0].at).toBe(5)
+  })
+
+  it('takes back the last result or clears them all, and refuses a bad winner', () => {
+    let state = record(applyAction(record(setup(), 'p1'), { type: 'newGame', mode: 'sharedPool' }, ctx()), 'p2')
+    state = applyAction(state, { type: 'removeLastResult' }, asP2)
+    expect(state.results.map((result) => result.winner)).toEqual(['p1'])
+    expect(state.resultRecorded).toBe(false)
+    expect(state.log.at(-1)).toMatchObject({ seat: 'p2', text: 'removed the last result (Sam won)' })
+    // This game has no result now, so recording adds one again.
+    expect(record(state, 'draw').results).toHaveLength(2)
+    state = applyAction(record(state, 'draw'), { type: 'clearResults' }, ctx())
+    expect(state.results).toEqual([])
+    expect(state.resultRecorded).toBe(false)
+    expect(state.log.at(-1)?.text).toBe('cleared 2 results')
+    expect(applyAction(state, { type: 'clearResults' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'removeLastResult' }, ctx())).toBe(state)
+    for (const winner of ['p3', 'toString', undefined, null]) expect(record(state, winner)).toBe(state)
+  })
+
+  it('fills in no results for a game or undo snapshot saved before they existed', () => {
+    const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
+    delete old.results
+    delete old.resultRecorded
+    const state = upgradeGame(old as unknown as GameState)
+    expect(state).toMatchObject({ results: [], resultRecorded: false })
+    const current = record(sharedGame(), 'p1')
+    expect(upgradeGame(current)).toBe(current)
+  })
+
+  describe('resultStats', () => {
+    const result = (winner: 'p1' | 'p2' | 'draw', p1: string[], p2: string[], defeated: string[] = [], names = { p1: 'Josh', p2: 'Sam' }): GameResult => ({
+      at: 0,
+      mode: 'sharedPool',
+      winner,
+      names,
+      turn: null,
+      sides: { p1: { board: p1, defeated }, p2: { board: p2, defeated: [] } },
+    })
+
+    it('counts games, wins, losses, draws and defeats per character, and wins per seat and name', () => {
+      const stats = resultStats([
+        result('p1', ['Aldric', 'Marla'], ['Grull'], ['Vex', 'Vex']),
+        result('p2', ['Aldric'], ['Aldric', 'Grull']),
+        result('draw', [], ['Marla']),
+        result('p1', ['Aldric'], [], [], { p1: 'Sam', p2: 'Josh' }),
+      ])
+      expect(stats).toMatchObject({ games: 4, draws: 1, winsBySeat: { p1: 2, p2: 1 } })
+      expect(stats.winsByName).toEqual([
+        { name: 'Sam', wins: 2 },
+        { name: 'Josh', wins: 1 },
+      ])
+      expect(stats.characters).toEqual([
+        // A mirror match counts for both sides: a win and a loss.
+        { name: 'Aldric', games: 4, wins: 3, losses: 1, draws: 0, defeated: 0 },
+        { name: 'Grull', games: 2, wins: 1, losses: 1, draws: 0, defeated: 0 },
+        { name: 'Marla', games: 2, wins: 1, losses: 0, draws: 1, defeated: 0 },
+        // Two copies defeated in one game: one game, two defeats.
+        { name: 'Vex', games: 1, wins: 1, losses: 0, draws: 0, defeated: 2 },
+      ])
+    })
+
+    it('is empty with no results, and copes with names like __proto__', () => {
+      expect(resultStats([])).toEqual({ games: 0, draws: 0, winsBySeat: { p1: 0, p2: 0 }, winsByName: [], characters: [] })
+      const stats = resultStats([result('p1', ['__proto__', 'constructor'], [], [], { p1: '__proto__', p2: 'x' })])
+      expect(stats.characters.map((c) => c.name)).toEqual(['__proto__', 'constructor'])
+      expect(stats.winsByName).toEqual([{ name: '__proto__', wins: 1 }])
+    })
   })
 })
 

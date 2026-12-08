@@ -96,6 +96,36 @@ export interface TurnMarker {
 /** The highest turn number. */
 export const MAX_TURN = 999
 
+/** Who won a game, as the players say: the table has no win condition of its own. */
+export type Winner = Seat | 'draw'
+export const WINNERS: readonly Winner[] = ['p1', 'p2', 'draw']
+
+/**
+ * What one player had when a result was recorded, by character name, so it stays meaningful after
+ * the cards are edited or a new card set is loaded. Only the board rows in use and the Defeated pile:
+ * both are face up to both players, so recording a result reveals nothing. Open and shared piles are
+ * public too, but are left out so "on the board" and "defeated" keep a simple meaning.
+ */
+export interface ResultSide {
+  board: string[]
+  defeated: string[]
+}
+
+/** The result of one game, for stats on which characters get picked and which win. */
+export interface GameResult {
+  at: number
+  mode: DraftMode
+  winner: Winner
+  /** The players' names when it was recorded: names change, so stats count wins by seat and by these. */
+  names: Record<Seat, string>
+  /** The turn number, if the turn marker was on. */
+  turn: number | null
+  sides: Record<Seat, ResultSide>
+}
+
+/** How many results a room keeps. A new one past it drops the oldest. */
+export const MAX_RESULTS = 50
+
 /** Most dice in one roll, and the dice there are. */
 export const MAX_DICE = 10
 export const DIE_SIDES = [4, 6, 8, 10, 12, 20, 100] as const
@@ -524,6 +554,10 @@ export interface GameState {
   turnMarker: TurnMarker | null
   /** The latest roll, coin flip or random pick, or null. A new game or card set clears it. */
   lastRandom: RandomResult | null
+  /** Recorded results, oldest first, at most MAX_RESULTS. A new game or card set keeps them. */
+  results: GameResult[]
+  /** Whether this game's result is recorded: then it is the last one in `results`. A new game or card set clears it. */
+  resultRecorded: boolean
   defs: Record<string, CharacterDef>
   cards: Record<string, CardInstance>
   zones: Record<ZoneId, string[]>
@@ -603,6 +637,11 @@ export type Action =
   | { type: 'pickAtRandom'; from: PickFrom }
   /** Write a note in the log, e.g. what a playtester noticed. */
   | { type: 'addNote'; text: string }
+  /** Record who won this game. Again in the same game, it replaces this game's result. */
+  | { type: 'recordResult'; winner: Winner }
+  /** Take back the newest result, e.g. after a mis-tap. */
+  | { type: 'removeLastResult' }
+  | { type: 'clearResults' }
 
 export interface ActionContext {
   /** Who did it. */
@@ -630,6 +669,7 @@ export interface GameOptions {
   markerTypes?: MarkerType[]
   /** Kept, but with every value back at its start. */
   trackers?: Tracker[]
+  results?: GameResult[]
   names?: Record<Seat, { name: string }>
 }
 
@@ -654,6 +694,8 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     trackers: (options.trackers ?? []).map((tracker) => freshTracker(tracker)),
     turnMarker: null,
     lastRandom: null,
+    results: structuredClone(options.results ?? []),
+    resultRecorded: false,
     defs: Object.fromEntries(defs.map((def) => [def.id, def])),
     cards: {},
     zones: Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>,
@@ -690,6 +732,8 @@ export function upgradeGame(state: GameState): GameState {
     Array.isArray(old.trackers) &&
     old.turnMarker !== undefined &&
     old.lastRandom !== undefined &&
+    Array.isArray(old.results) &&
+    old.resultRecorded !== undefined &&
     old.teamSize !== undefined &&
     old.startEnergy !== undefined &&
     old.rowCount !== undefined &&
@@ -714,6 +758,8 @@ export function upgradeGame(state: GameState): GameState {
   next.trackers ??= []
   next.turnMarker ??= null
   next.lastRandom ??= null
+  next.results ??= []
+  next.resultRecorded ??= false
   // Rooms saved before table rules played with every limit on, and before automations with none.
   next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
@@ -1050,6 +1096,50 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       return true
     }
 
+    case 'recordResult': {
+      const { winner } = action
+      if (!WINNERS.includes(winner)) return false
+      const result: GameResult = {
+        at: ctx.now,
+        mode: state.mode,
+        winner,
+        names: { p1: state.players.p1.name, p2: state.players.p2.name },
+        turn: state.turnMarker?.number ?? null,
+        sides: { p1: resultSide(state, 'p1'), p2: resultSide(state, 'p2') },
+      }
+      // One result per game: recording again corrects it, and changes nothing if nothing changed.
+      const again = state.resultRecorded
+      if (again) {
+        const { at: _at, ...last } = state.results.at(-1)!
+        const { at: _now, ...now } = result
+        if (JSON.stringify(last) === JSON.stringify(now)) return false
+        state.results.pop()
+      }
+      state.results.push(result)
+      if (state.results.length > MAX_RESULTS) state.results.splice(0, state.results.length - MAX_RESULTS)
+      state.resultRecorded = true
+      log(state, ctx, `${again ? 'changed' : 'recorded'} the result: ${resultWords(result)}`)
+      return true
+    }
+
+    case 'removeLastResult': {
+      const last = state.results.pop()
+      if (!last) return false
+      // Whichever game it was from, this game's result (if any) was the newest, so it is gone now.
+      state.resultRecorded = false
+      log(state, ctx, `removed the last result (${resultWords(last)})`)
+      return true
+    }
+
+    case 'clearResults': {
+      const count = state.results.length
+      if (count === 0) return false
+      state.results = []
+      state.resultRecorded = false
+      log(state, ctx, `cleared ${count === 1 ? '1 result' : `${count} results`}`)
+      return true
+    }
+
     case 'stopTurns': {
       if (!state.turnMarker) return false
       state.turnMarker = null
@@ -1120,6 +1210,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
           rules: state.rules,
           markerTypes: state.markerTypes,
           trackers: state.trackers,
+          results: state.results,
           names: state.players,
         },
         ctx.random,
@@ -1262,8 +1353,9 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         taken[def.id] = def
         defs.push(def)
       }
-      const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers } = state
-      const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers }
+      const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers, results } = state
+      // Results are by character name, so they still mean something with another card set.
+      const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers, results }
       const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
@@ -1458,6 +1550,76 @@ function giveTurnEnergy(state: GameState): string {
   if (amount === 0 || ids.length === 0) return ''
   for (const id of ids) state.cards[id].energy += amount
   return ` (+${amount} energy: ${ids.map((id) => cardName(state, id)).join(', ')})`
+}
+
+/** What `seat` has on the board rows in use and in their Defeated pile, by character name. */
+function resultSide(state: GameState, seat: Seat): ResultSide {
+  const names = (zones: ZoneId[]) => zones.flatMap((zone) => state.zones[zone]).map((id) => cardName(state, id))
+  return { board: names(rowsInUse(state, seat)), defeated: names([zoneId(seat, 'defeated')]) }
+}
+
+/** "Josh won" (by the name at the time), or "a draw". */
+function resultWords(result: GameResult): string {
+  return result.winner === 'draw' ? 'a draw' : `${result.names[result.winner]} won`
+}
+
+/** One character's record over the results: a game counts once per side it was on. */
+export interface CharacterStats {
+  name: string
+  games: number
+  wins: number
+  losses: number
+  draws: number
+  /** How many of its cards were in the Defeated pile at the end, over all games. */
+  defeated: number
+}
+
+export interface ResultStats {
+  games: number
+  draws: number
+  winsBySeat: Record<Seat, number>
+  /** Wins by the winner's name at the time, most first. */
+  winsByName: { name: string; wins: number }[]
+  /** Every character that played, most games first, then by name. */
+  characters: CharacterStats[]
+}
+
+/**
+ * Stats for a stats screen. A character counts in a game for a side that had it on the board or in
+ * Defeated, once however many copies; a mirror match counts it for both sides. To see one draft mode
+ * or a stretch of time, pass only those results.
+ */
+export function resultStats(results: readonly GameResult[]): ResultStats {
+  const characters = new Map<string, CharacterStats>()
+  const winsByName = new Map<string, number>()
+  const winsBySeat: Record<Seat, number> = { p1: 0, p2: 0 }
+  let draws = 0
+  for (const result of results) {
+    if (result.winner === 'draw') draws++
+    else {
+      winsBySeat[result.winner]++
+      const name = result.names[result.winner]
+      winsByName.set(name, (winsByName.get(name) ?? 0) + 1)
+    }
+    for (const seat of SEATS) {
+      const side = result.sides[seat]
+      const outcome = result.winner === 'draw' ? 'draws' : result.winner === seat ? 'wins' : 'losses'
+      for (const name of new Set([...side.board, ...side.defeated])) {
+        const stats = characters.get(name) ?? { name, games: 0, wins: 0, losses: 0, draws: 0, defeated: 0 }
+        stats.games++
+        stats[outcome]++
+        characters.set(name, stats)
+      }
+      for (const name of side.defeated) characters.get(name)!.defeated++
+    }
+  }
+  return {
+    games: results.length,
+    draws,
+    winsBySeat,
+    winsByName: [...winsByName].map(([name, wins]) => ({ name, wins })).sort((a, b) => b.wins - a.wins || a.name.localeCompare(b.name)),
+    characters: [...characters.values()].sort((a, b) => b.games - a.games || a.name.localeCompare(b.name)),
+  }
 }
 
 /** "Turn 3: Josh". */

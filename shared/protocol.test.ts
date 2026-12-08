@@ -257,6 +257,16 @@ describe('parseClientMessage', () => {
     }
   })
 
+  it('accepts the result actions and rejects a bad winner', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    for (const winner of ['p1', 'p2', 'draw']) {
+      expect(action({ type: 'recordResult', winner, sides: {}, at: 1 })).toEqual({ type: 'action', action: { type: 'recordResult', winner } })
+    }
+    for (const winner of ['p3', 'toString', '', null, 1, undefined]) expect(action({ type: 'recordResult', winner })).toBeNull()
+    expect(action({ type: 'removeLastResult', count: 5 })).toEqual({ type: 'action', action: { type: 'removeLastResult' } })
+    expect(action({ type: 'clearResults', keep: 1 })).toEqual({ type: 'action', action: { type: 'clearResults' } })
+  })
+
   it('accepts an edited character and tidies it', () => {
     const def = { name: ' Aldric ', role: 'Knight', hp: 14, trait: '', abilities: [{ name: 'Strike', cost: 0, text: 'Hit.', sneaky: 1 }] }
     expect(parse({ type: 'action', action: { type: 'editCharacter', defId: 'aldric', def: { ...def, id: 'other' } } })).toEqual({

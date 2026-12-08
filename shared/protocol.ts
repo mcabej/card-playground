@@ -274,6 +274,13 @@ function parseAction(value: unknown): Action | null {
       const text = cleanNote(value.text)
       return text ? { type: 'addNote', text } : null
     }
+    case 'recordResult': {
+      const winner = (['p1', 'p2', 'draw'] as const).find((w) => w === value.winner)
+      return winner ? { type: 'recordResult', winner } : null
+    }
+    case 'removeLastResult':
+    case 'clearResults':
+      return { type: value.type }
     case 'setName':
       return isSeat(value.seat) && typeof value.name === 'string'
         ? { type: 'setName', seat: value.seat, name: value.name.slice(0, 40) }
