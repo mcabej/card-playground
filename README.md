@@ -29,6 +29,14 @@ By default the app behaves like the live version: you play one side. Dev mode ad
 - Turn it off: the **Exit** button in the top bar, `?dev=0`, or Ctrl+Shift+D again.
 - It's remembered per browser.
 
+## Deploying
+
+The live site is https://joe-card-game.mcabej.workers.dev.
+
+GitHub Actions (`.github/workflows/ci.yml`) lints, tests and builds every pull request and every push to `master`. A push to `master` that passes is deployed to Cloudflare automatically, so merging a PR is all it takes.
+
+The deploy uses two repo secrets, `CLOUDFLARE_API_TOKEN` (an "Edit Cloudflare Workers" token) and `CLOUDFLARE_ACCOUNT_ID`. To deploy by hand instead, run `npx wrangler login` once, then `npm run deploy`.
+
 ## How it's built
 
 | Folder | What's in it |
