@@ -5,7 +5,7 @@
 
 import type Anthropic from '@anthropic-ai/sdk'
 import { applyAction, MAX_CHARACTERS, withLogLine, type ActionContext, type GameState, type Seat } from './game.ts'
-import { aiGameSummary, replayInput, replayToolCall, requestRefusal, toolCallToAction } from './aiTools.ts'
+import { aiGameSummary, replayInput, replayToolCall, toolCallToAction } from './aiTools.ts'
 import { aiEntryText, type AiEntry } from './protocol.ts'
 
 /** Most tool calls one request may make, rejected ones included: one edit per character of a full game, and room to fix some. */
@@ -92,6 +92,8 @@ interface Staged {
   draws: number[]
   /** What it did, in the game's own words. */
   line: string
+  /** Starting turns on a game staged by this request requires that game to be created on replay. */
+  startsTurnsAfterReset: boolean
 }
 
 const STAGED_NOTE =
@@ -108,6 +110,7 @@ export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
   ]
   // The private working copy: the model sees its own changes, and the table sees none until the end.
   let working = start
+  let gameWithTurns = start.turnMarker ? start.gameNumber : null
   const staged: Staged[] = []
   let calls = 0
   let written = 0
@@ -158,8 +161,8 @@ export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
       for (const use of uses) {
         // The call's own reason first, as it says the most; then any rule for the whole request.
         const checked = toolCallToAction(use.name, use.input, working)
-        const refused = 'error' in checked ? undefined : requestRefusal(use.name, start)
-        const made = refused ? { error: refused } : checked
+        const restarting = 'action' in checked && checked.action.type === 'startTurns' && gameWithTurns === working.gameNumber
+        const made = restarting ? { error: 'the turn marker was already on for this game during the request. Only the players can restart it' } : checked
         if ('error' in made) {
           results.push(toolResult(use.id, `Not applied: ${made.error}.`, true))
           continue
@@ -179,7 +182,14 @@ export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
         const line = newLogLines(working, after)
         // The log line names what players named, so it is quoted as data too.
         results.push(toolResult(use.id, `Applied: ${JSON.stringify(line)}`, false))
-        staged.push({ name: use.name, input: replayInput(use.name, use.input, made.action, working), draws, line })
+        staged.push({
+          name: use.name,
+          input: replayInput(use.name, use.input, made.action, working),
+          draws,
+          line,
+          startsTurnsAfterReset: made.action.type === 'startTurns' && working.gameNumber !== start.gameNumber,
+        })
+        if (after.turnMarker) gameWithTurns = after.gameNumber
         working = after
       }
       messages.push({ role: 'user', content: [...results, { type: 'text', text: `${aiGameSummary(working, seat)}\n\n${STAGED_NOTE}` }] })
@@ -202,6 +212,11 @@ function commit(request: AiRequest, staged: Staged[], reply: string): AiOutcome 
   let next = live
   const skipped: string[] = []
   for (const change of staged) {
+    // Even an identical new game may have been started by the other player while the AI worked.
+    if (change.startsTurnsAfterReset && next.gameNumber === live.gameNumber) {
+      skipped.push(change.line)
+      continue
+    }
     // The same random numbers as on the working copy, then fresh ones if this change needs more.
     let i = 0
     const random = () => (i < change.draws.length ? change.draws[i++] : request.random())

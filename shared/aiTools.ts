@@ -67,8 +67,6 @@ export interface AiTool {
   basis?: (input: Record<string, unknown>, state: GameState) => unknown
   /** The limits this tool's input has, said when an input is over them. */
   limits?: string
-  /** Why the tool can't be used at all in a request that began on `start`, for a rule a later step could get round. */
-  inRequest?: (start: GameState) => string | undefined
 }
 
 /**
@@ -489,9 +487,9 @@ export const AI_TOOLS: AiTool[] = [
     description:
       'Turns on the turn marker at turn 1: it shows both players whose turn it is and counts the turns. It is only ' +
       'a marker, nothing enforces it, and the players end each turn by hand (you cannot). You can only start it while ' +
-      'it is off and no character is on any board, and not after stopping it in the same request: once a game is ' +
-      'being played, whose turn it is belongs to the players. A new game or card set turns it off and clears the ' +
-      `boards, so start it after those. first is ${SEATS.map((seat) => `"${seat}"`).join(' or ')} (the seats in the ` +
+      'it is off and no character is on any board. Once the marker has been on for a game during the request, ' +
+      'only the players can restart it in that game. A new game or card set clears the boards and lets you start ' +
+      `the marker in the new game. first is ${SEATS.map((seat) => `"${seat}"`).join(' or ')} (the seats in the ` +
       'game summary), or "random" to let the table pick.',
     input_schema: {
       type: 'object',
@@ -514,9 +512,6 @@ export const AI_TOOLS: AiTool[] = [
       }
       return { action: { type: 'startTurns', first: input.first } }
     },
-    // Stopping running turns and starting them again would move the turn just the same.
-    inRequest: (start) =>
-      start.turnMarker ? 'the turn marker was on when this request began, so starting it again would move the turn. Only the players do that' : undefined,
     takesAway: true,
   },
   {
@@ -656,11 +651,6 @@ export function toolCallToAction(name: string, input: unknown, state: GameState)
   const message = parseClientMessage(JSON.stringify({ type: 'action', action: made.action }))
   if (message?.type !== 'action') return { error: `a field is missing, has the wrong type or is over the limits.${tool.limits ? ` ${tool.limits}` : ''}` }
   return { action: message.action }
-}
-
-/** Why this tool can't be used in a request that began on `start`, if it can't. */
-export function requestRefusal(name: string, start: GameState): string | undefined {
-  return AI_TOOLS.find((t) => t.name === name)?.inRequest?.(start)
 }
 
 /**

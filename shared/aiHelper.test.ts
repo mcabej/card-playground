@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type Anthropic from '@anthropic-ai/sdk'
 import { AI_OUTPUT_BUDGET, AiError, MAX_AI_REPLY, MAX_AI_ROUNDS, MAX_AI_TOOL_CALLS, runAiRequest, type AiModel, type AiReply, type AiRoom } from './aiHelper.ts'
-import { applyAction, createGame, GAME_SETTING_INFO, MAX_CHARACTERS, type GameState, type Seat } from './game.ts'
+import { applyAction, createGame, GAME_SETTING_INFO, MAX_CHARACTERS, type Action, type GameState, type Seat } from './game.ts'
 import { pushHistory, type StoredEntry } from './history.ts'
 import { aiEntryText, type AiEntry } from './protocol.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
@@ -584,10 +584,59 @@ describe('runAiRequest', () => {
     const result = await ask(model, api)
     const errors = [sent[1], sent[3]].map((messages) => toolResults(messages)[0])
     expect(errors[0]).toMatchObject({ is_error: true, content: expect.stringMatching(/^Not applied: the turn marker is already on \(turn 1, p2 to play\)/) })
-    expect(errors[1]).toMatchObject({ is_error: true, content: expect.stringMatching(/^Not applied: the turn marker was on when this request began/) })
+    expect(errors[1]).toMatchObject({ is_error: true, content: expect.stringMatching(/^Not applied: the turn marker was already on for this game/) })
     // Only the stop is made: the turns are off, not moved to p1.
     expect(result).toMatchObject({ changes: 1, skipped: 0, error: false })
     expect(room.game.turnMarker).toBeNull()
+  })
+
+  it.each([
+    { name: 'new_game', input: { slots_per_row: 4 } },
+    { name: 'replace_characters', input: { set_name: 'Pirates', characters: [{ name: 'Mira', role: 'Healer', hp: 5, trait: '', abilities: [] }] } },
+  ])('chooses the first player after $name when the old game was counting turns', async (reset) => {
+    const running = applyAction(newGame(), { type: 'startTurns', first: 'p2' }, { seat: 'p2', random: () => 0.1, now: 500 })
+    const { room, api } = fakeRoom(running)
+    const { model } = fakeModel([
+      toolTurn(reset, { name: 'start_turns', input: { first: 'p1' } }),
+      textTurn('New game, with Player 1 going first.'),
+    ])
+    expect(await ask(model, api)).toMatchObject({ changes: 2, skipped: 0, error: false })
+    expect(room.game).toMatchObject({ gameNumber: running.gameNumber + 1, turnMarker: { seat: 'p1', number: 1 } })
+    expect(room.commits).toBe(1)
+  })
+
+  it('refuses to restart a marker the same request started and stopped', async () => {
+    const { room, api } = fakeRoom(newGame())
+    const { model, sent } = fakeModel([
+      toolTurn(
+        { name: 'start_turns', input: { first: 'p1' } },
+        { name: 'stop_turns', input: {} },
+        { name: 'start_turns', input: { first: 'p2' } },
+      ),
+      textTurn('The turn marker is off.'),
+    ])
+    expect(await ask(model, api)).toMatchObject({ changes: 2, skipped: 0, error: false })
+    expect(toolResults(sent[1])[2]).toMatchObject({ is_error: true, content: expect.stringMatching(/^Not applied: the turn marker was already on for this game/) })
+    expect(room.game.turnMarker).toBeNull()
+  })
+
+  it.each([
+    { what: 'plays another turn', action: { type: 'endTurn', turn: 1 } },
+    { what: 'starts an identical fresh game', action: { type: 'newGame', mode: 'sharedPool', slotsPerRow: 4 } },
+  ] satisfies { what: string; action: Action }[])('skips the reset and dependent turn start when the other player $what', async ({ action }) => {
+    const running = applyAction(newGame(), { type: 'startTurns', first: 'p2' }, { seat: 'p2', random: () => 0.1, now: 500 })
+    const { room, api } = fakeRoom(running)
+    const { model } = fakeModel([
+      toolTurn({ name: 'new_game', input: { slots_per_row: 4 } }, { name: 'start_turns', input: { first: 'p1' } }),
+      () => {
+        // Matching the staged draw sequence makes the other seat's fresh game identical to the AI's.
+        room.move('p2', applyAction(room.game, action, { seat: 'p2', random: () => 0.5, now: 2000 }))
+        return textTurn('New game, with Player 1 going first.')
+      },
+    ])
+    expect(await ask(model, api)).toMatchObject({ changes: 0, skipped: 2, error: false })
+    expect(room.commits).toBe(0)
+    expect(room.game.turnMarker).toEqual(action.type === 'newGame' ? null : { seat: 'p1', number: 2 })
   })
 
   it('changes the screen sync now, and leaves out screens together when the other player changed screen meantime', async () => {
