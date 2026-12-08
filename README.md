@@ -30,6 +30,16 @@ Trackers are numbers that live on no card: life, score, mana, the round. The tur
 - The turn marker is only a marker: nothing else on the table checks it, and it is not the draft's Turn order rule.
 - A new game keeps the trackers, with every value back at its start, and stops the turn marker.
 
+## Markers
+
+Markers go on cards: a counter is a number (Shield 2), a tag is on or off (Stunned). Players make up their own.
+
+- **Markers** in the menu (☰) lists the marker types. Add one with a name and a kind, or tap a button for Shield, Poison, Stunned or Exhausted. Each new type gets the next free colour. Each can be renamed or removed; removing asks first, as it takes that marker off every card. A game holds up to 20, and two can't share a name.
+- Tap a card to set its markers: − and + for a counter (0 to 99), **On / Off** for a tag. With no marker types yet, the card offers **Add a marker type…**. Quick taps count as one change: one line in the game log and one undo step.
+- Either player can change the markers on any card they can see, on either side, whatever the table rules.
+- On the card, each marker is a small chip in its colour: a round one with the counter's number, a square one with the tag's first letter. When there are more than fit, the last chip says how many more (+2); the card's sheet lists them all. A face-down card shows none.
+- A new game keeps the marker types, and the cards start without markers.
+
 ## Dice, coin and random pick
 
 The dice button in the top bar rolls dice for both players to see. The room rolls them, so neither player can steer a result.

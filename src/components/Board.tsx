@@ -36,6 +36,7 @@ import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
 import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
+import { MarkersSheet } from './MarkersSheet.tsx'
 import { RandomBanner, RandomControl } from './RandomTools.tsx'
 import { RulesSheet } from './RulesSheet.tsx'
 import { TableStrip } from './TableStrip.tsx'
@@ -74,6 +75,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [cardsOpen, setCardsOpen] = useState(false)
   const [rulesOpen, setRulesOpen] = useState(false)
   const [trackersOpen, setTrackersOpen] = useState(false)
+  const [markersOpen, setMarkersOpen] = useState(false)
   // Tracker taps the strip hasn't sent or seen confirmed yet: Undo sends them first, then takes them back.
   const [tapsPending, setTapsPending] = useState(false)
   const flushTaps = useRef<(() => void) | null>(null)
@@ -89,7 +91,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   // Where focus goes back to when a sheet opened from the menu closes: the ☰ button.
   const menuOpener = useRef<HTMLElement | null>(null)
   // A sheet with a form is open: Ctrl+Z there belongs to the browser's own text undo.
-  const formOpen = cardsOpen || newGameOpen || trackersOpen || editor !== null
+  const formOpen = cardsOpen || newGameOpen || trackersOpen || markersOpen || editor !== null
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -138,6 +140,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   }, [])
   const closeTrackers = useCallback(() => {
     setTrackersOpen(false)
+    menuOpener.current?.focus()
+  }, [])
+  const closeMarkers = useCallback(() => {
+    setMarkersOpen(false)
     menuOpener.current?.focus()
   }, [])
   const closeAi = useCallback(() => {
@@ -222,6 +228,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                   { label: 'Cards', onSelect: openFromMenu(setCardsOpen) },
                   { label: 'Table rules', onSelect: openFromMenu(setRulesOpen) },
                   { label: 'Trackers & turns', onSelect: openFromMenu(setTrackersOpen) },
+                  { label: 'Markers', onSelect: openFromMenu(setMarkersOpen) },
                   { label: 'New game', onSelect: openFromMenu(setNewGameOpen) },
                   { label: 'AI helper', onSelect: openFromMenu(setAiOpen) },
                   ...menuItems,
@@ -248,17 +255,32 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         </div>
 
         <DragOverlay dropAnimation={null}>
-          {draggedCard && <CharacterCard def={state.defs[draggedCard.defId]} card={draggedCard} size="md" />}
+          {draggedCard && (
+            <CharacterCard def={state.defs[draggedCard.defId]} card={draggedCard} size="md" markerTypes={state.markerTypes} />
+          )}
         </DragOverlay>
 
         {/* The sheet or list under an open editor comes back when it closes. */}
-        {selected && !editor && (
-          <CardSheet cardId={selected} state={state} mySeat={seat} dispatch={dispatch} onEdit={editCard} onClose={closeSheet} />
+        {selected && !editor && !markersOpen && (
+          <CardSheet
+            cardId={selected}
+            state={state}
+            mySeat={seat}
+            dispatch={dispatch}
+            onEdit={editCard}
+            // Opened from the card, the Markers sheet goes back to the card when it closes.
+            onManageMarkers={() => {
+              menuOpener.current = null
+              setMarkersOpen(true)
+            }}
+            onClose={closeSheet}
+          />
         )}
         {cardsOpen && !editor && <CharacterList state={state} dispatch={dispatch} onOpenEditor={setEditor} onClose={closeCards} />}
         {editor && <CharacterEditor editor={editor} state={state} dispatch={dispatch} onClose={() => setEditor(null)} />}
         {rulesOpen && <RulesSheet state={state} dispatch={dispatch} onClose={closeRules} />}
         {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
+        {markersOpen && <MarkersSheet state={state} dispatch={dispatch} onClose={closeMarkers} />}
         {newGameOpen && (
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}

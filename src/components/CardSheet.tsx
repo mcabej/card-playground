@@ -13,6 +13,7 @@ import {
   type Seat,
 } from '../../shared/game.ts'
 import { roleColor } from '../roles.ts'
+import { MarkerControls } from './MarkerControls.tsx'
 
 interface Props {
   cardId: string
@@ -21,11 +22,13 @@ interface Props {
   dispatch: (action: Action) => void
   /** Opens the board's character editor, which outlives this sheet. */
   onEdit: (def: CharacterDef) => void
+  /** Opens the Markers sheet, which manages the marker types. */
+  onManageMarkers: () => void
   onClose: () => void
 }
 
 /** Full card text plus big touch controls for HP and energy. Cards move by dragging. */
-export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onClose }: Props) {
+export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onManageMarkers, onClose }: Props) {
   const card = state.cards[cardId]
   const zone = findZone(state, cardId)
 
@@ -118,6 +121,16 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onClose }: 
               {zone === 'pool' ? 'Draft to my team' : 'Keep this one'}
             </button>
           )}
+
+          <MarkerControls
+            key={cardId}
+            card={card}
+            markerTypes={state.markerTypes}
+            // The game's own check for markers, as for HP: any card this player can see.
+            canChange={!revealed}
+            dispatch={dispatch}
+            onManage={onManageMarkers}
+          />
 
           {def.trait && (
             <section className="sheet-section">

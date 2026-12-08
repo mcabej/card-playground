@@ -13,6 +13,7 @@ import {
 } from '../../shared/game.ts'
 import { slotDropId } from '../game/dropIds.ts'
 import { useSeat } from '../game/seatContext.ts'
+import { markersText } from '../markers.ts'
 import { CharacterCard, type CardSize } from './CharacterCard.tsx'
 
 interface ZoneProps {
@@ -164,13 +165,13 @@ function DraggableCard({ cardId, state, size, readOnly = false, onSelect, onQuic
         event.preventDefault()
         if (!locked) onQuickAction?.(cardId)
       }}
-      aria-label={`${def.name}, ${def.role}, ${card.hp} HP, ${card.energy} energy`}
+      aria-label={[`${def.name}, ${def.role}, ${card.hp} HP, ${card.energy} energy`, markersText(state.markerTypes, card)].filter(Boolean).join(', ')}
       {...attributes}
       {...listeners}
       // Locked cards can't be dragged but can still be tapped to read, so they are not "disabled".
       aria-disabled={false}
     >
-      <CharacterCard def={def} card={card} size={size} />
+      <CharacterCard def={def} card={card} size={size} markerTypes={state.markerTypes} />
     </button>
   )
 }
