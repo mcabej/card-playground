@@ -20,11 +20,12 @@ export default function App() {
   const devBadge = devMode ? <DevBadge onExit={exitDev} /> : undefined
 
   const roomId = path.match(/^\/r\/([^/]+)\/?$/)?.[1].toLowerCase()
-  const page = roomId && isRoomId(roomId) ? 'room' : path === '/local' ? 'local' : 'home'
+  const page = roomId && isRoomId(roomId) ? 'room' : /^\/local\/?$/.test(path) ? 'local' : 'home'
 
-  // Anything else (like a bad room code) goes back to the start page.
+  // Anything else (like a bad room code) goes back to the start page. Replacing the bad URL keeps
+  // Back from landing on it and bouncing straight back here.
   useEffect(() => {
-    if (page === 'home' && path !== '/') navigate('/')
+    if (page === 'home' && path !== '/') navigate('/', true)
   }, [page, path])
 
   if (page === 'room') {

@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 export interface MenuItem {
   label: string
   onSelect: () => void
-  /** Set for an on/off switch: the menu shows a tick when it is on. */
+  /** Set for an on/off switch: the menu shows a tick when it is on, and stays open when it is toggled. */
   checked?: boolean
 }
 
@@ -63,11 +63,15 @@ export function TableMenu({ items }: { items: MenuItem[] }) {
               key={item.label}
               type="button"
               className="btn btn-ghost"
-              aria-pressed={item.checked}
+              role={item.checked === undefined ? undefined : 'switch'}
+              aria-checked={item.checked}
               onClick={() => {
-                // Back on the ☰ button first, so focus isn't lost when this item disappears.
-                button.current?.focus()
-                setOpen(false)
+                // A switch keeps the menu open and keeps focus, so a screen reader announces its new state.
+                if (item.checked === undefined) {
+                  // Back on the ☰ button first, so focus isn't lost when this item disappears.
+                  button.current?.focus()
+                  setOpen(false)
+                }
                 item.onSelect()
               }}
             >

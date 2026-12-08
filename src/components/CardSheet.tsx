@@ -2,6 +2,7 @@ import { useEffect, type CSSProperties } from 'react'
 import {
   canMoveCard,
   findZone,
+  isSecretFrom,
   zoneId,
   zoneOwner,
   type Action,
@@ -39,6 +40,8 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onClose }: 
   const adjust = (type: 'adjustHp' | 'adjustEnergy', delta: number) => dispatch({ type, cardId, delta })
   // The other player's cards: you can change HP (attacks), but not move them or touch their energy.
   const mine = canMoveCard(state, cardId, mySeat)
+  // A card secret from this player is only open because practice shows hidden cards: read it, don't change it.
+  const revealed = isSecretFrom(zone, mySeat)
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
@@ -70,19 +73,22 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onClose }: 
               label="HP"
               value={card.hp}
               note={`of ${def.hp}`}
+              readOnly={revealed}
               onMinus={() => adjust('adjustHp', -1)}
               onPlus={() => adjust('adjustHp', 1)}
             />
             <Counter
               label="Energy"
               value={card.energy}
-              readOnly={!mine}
+              readOnly={!mine || revealed}
               onMinus={() => adjust('adjustEnergy', -1)}
               onPlus={() => adjust('adjustEnergy', 1)}
             />
           </div>
 
-          {!mine && (
+          {revealed && <p className="sheet-note">Shown because Show hidden cards is on. You can read this card but not change it.</p>}
+
+          {!mine && !revealed && (
             <p className="sheet-note">
               {zone === 'pool' || zone === zoneId(mySeat, 'offer')
                 ? `It's ${state.players[state.draftTurn].name}'s pick. You can draft when it's your turn.`

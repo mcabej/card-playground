@@ -100,20 +100,7 @@ export function DraftScreen({ game, seat, opponent, showHidden = false, onSelect
 
         {state.mode === 'ownDecks' && <OwnDeckDraw game={game} seat={seat} opponent={opponent} />}
 
-        {/* The decks are only ever counted on screen, so showing hidden cards draws them out in full. */}
-        {showHidden && state.mode !== 'sharedPool' && (
-          <>
-            <Zone id={zoneId(seat, 'deck')} state={state} label={`My ${reserveName(state.mode)}`} size="sm" empty="Empty" onSelect={onSelect} />
-            <Zone
-              id={zoneId(opponent, 'deck')}
-              state={state}
-              label={`${them}'s ${reserveName(state.mode)}`}
-              size="sm"
-              empty="Empty"
-              onSelect={onSelect}
-            />
-          </>
-        )}
+        {showHidden && <HiddenZones state={state} seat={seat} opponent={opponent} onSelect={onSelect} />}
       </main>
 
       <aside className="draft-side">
@@ -187,6 +174,7 @@ function DraftStatus({ state, seat, opponent }: Omit<Props, 'game' | 'onSelect'>
   )
 }
 
+// The other player's choices, when shown, come right after this, from HiddenZones.
 function DrawKeep({ game, seat, opponent, showHidden, onSelect }: Props) {
   const { state, dispatch } = game
   const myChoices = state.zones[zoneId(seat, 'offer')]
@@ -222,21 +210,49 @@ function DrawKeep({ game, seat, opponent, showHidden, onSelect }: Props) {
         mouseHint="Right-click a card to keep it"
         className="zone-pool"
       />
-      {theirChoices.length > 0 && showHidden && (
-        <Zone
-          id={zoneId(opponent, 'offer')}
-          state={state}
-          label={`${state.players[opponent].name}'s choices`}
-          size="md"
-          empty=""
-          onSelect={onSelect}
-          className="zone-pool"
-        />
-      )}
       {theirChoices.length > 0 && !showHidden && (
         <p className="deck-count">
           {state.players[opponent].name} is choosing from {theirChoices.length}
         </p>
+      )}
+    </>
+  )
+}
+
+interface HiddenZonesProps {
+  state: GameState
+  seat: Seat
+  opponent: Seat
+  /** Small cards throughout, for the battle screen's side panel. */
+  compact?: boolean
+  onSelect: (cardId: string) => void
+}
+
+/**
+ * Practice's Show hidden cards: the other player's choices, and both decks, which are otherwise
+ * only counted. Being secret zones, they can be looked at but not dragged out of or into.
+ */
+export function HiddenZones({ state, seat, opponent, compact = false, onSelect }: HiddenZonesProps) {
+  const them = state.players[opponent].name
+  const reserve = reserveName(state.mode)
+  return (
+    <>
+      {state.zones[zoneId(opponent, 'offer')].length > 0 && (
+        <Zone
+          id={zoneId(opponent, 'offer')}
+          state={state}
+          label={`${them}'s choices`}
+          size={compact ? 'sm' : 'md'}
+          empty=""
+          onSelect={onSelect}
+          className={compact ? '' : 'zone-pool'}
+        />
+      )}
+      {state.mode !== 'sharedPool' && (
+        <>
+          <Zone id={zoneId(seat, 'deck')} state={state} label={`My ${reserve}`} size="sm" empty="Empty" onSelect={onSelect} />
+          <Zone id={zoneId(opponent, 'deck')} state={state} label={`${them}'s ${reserve}`} size="sm" empty="Empty" onSelect={onSelect} />
+        </>
       )}
     </>
   )

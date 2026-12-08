@@ -169,6 +169,10 @@ button {
   min-width: 0;
 }
 
+.field.is-revealed {
+  overflow-y: auto;
+}
+
 .divider {
   flex: none;
   height: 2px;
@@ -1302,13 +1306,15 @@ button {
 
 .home {
   display: grid;
-  place-items: center;
-  min-height: 100dvh;
+  /* Exactly the screen, so a card taller than it (landscape phone, split view, keyboard up) scrolls here. */
+  height: 100dvh;
   padding: 16px;
   overflow-y: auto;
 }
 
 .home-card {
+  /* Auto margins centre the card, and drop to 0 when it is too tall, so its top can't be cut off. */
+  margin: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;

@@ -1,6 +1,6 @@
 import { boardCount, zoneId, type Seat, type ZoneId } from '../../shared/game.ts'
 import type { GameApi } from '../game/useLocalGame.ts'
-import { OwnDeckDraw } from './DraftScreen.tsx'
+import { HiddenZones, OwnDeckDraw } from './DraftScreen.tsx'
 import { GameLog } from './GameLog.tsx'
 import { Row, Zone } from './Zone.tsx'
 
@@ -10,7 +10,7 @@ interface Props {
   opponent: Seat
   /** Zone of the card being dragged right now, if any. */
   dragFrom: ZoneId | null
-  /** Practice only: also draw the other player's team, which is normally hidden. */
+  /** Practice only: also draw the other player's team and choices and both decks, which are normally hidden. */
   showHidden?: boolean
   onSelect: (cardId: string) => void
 }
@@ -26,7 +26,8 @@ export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = fals
 
   return (
     <div className="battle">
-      <main className="field">
+      {/* The field is sized to fit without scrolling; the other team shown on top of that may need it. */}
+      <main className={`field${showHidden ? ' is-revealed' : ''}`}>
         <Row id={zoneId(opponent, 'rearguard')} state={state} label={`${them} · Rearguard`} dragFrom={dragFrom} onSelect={onSelect} className="zone-theirs" />
         <Row
           id={zoneId(opponent, 'vanguard')}
@@ -84,6 +85,8 @@ export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = fals
         )}
         <Zone id={zoneId(seat, 'defeated')} state={state} label="My Defeated" size="sm" empty="None" onSelect={onSelect} />
         <Zone id={zoneId(opponent, 'defeated')} state={state} label={`${them}'s Defeated`} size="sm" empty="None" onSelect={onSelect} />
+        {/* "Own deck" games draw during the battle, and with separate screens one player can still be drafting. */}
+        {showHidden && <HiddenZones state={state} seat={seat} opponent={opponent} compact onSelect={onSelect} />}
         <GameLog state={state} seat={seat} />
       </aside>
     </div>

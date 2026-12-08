@@ -6,6 +6,7 @@ import {
   canUseZone,
   cardInSlot,
   isRowZone,
+  isSecretFrom,
   zoneOwner,
   type GameState,
   type ZoneId,
@@ -33,7 +34,9 @@ interface ZoneProps {
 /** A loose area of the table (team, pool, defeated) that cards can be dropped into. */
 export function Zone({ id, state, label, size, empty, onSelect, onQuickAction, mouseHint, note, className = '' }: ZoneProps) {
   const seat = useSeat()
-  const { setNodeRef, isOver } = useDroppable({ id, disabled: !canUseZone(state, id, seat) })
+  // A zone secret from this player is only drawn when practice shows hidden cards: look, don't touch.
+  const readOnly = isSecretFrom(id, seat)
+  const { setNodeRef, isOver } = useDroppable({ id, disabled: readOnly || !canUseZone(state, id, seat) })
   const cards = state.zones[id]
   return (
     <section ref={setNodeRef} className={`zone zone-${size}${isOver ? ' is-over' : ''} ${className}`}>
@@ -45,6 +48,7 @@ export function Zone({ id, state, label, size, empty, onSelect, onQuickAction, m
             cardId={cardId}
             state={state}
             size={size}
+            readOnly={readOnly}
             onSelect={onSelect}
             onQuickAction={onQuickAction}
           />
@@ -133,14 +137,16 @@ interface DraggableCardProps {
   cardId: string
   state: GameState
   size: CardSize
+  /** In a zone shown only by Show hidden cards: never picked up, whatever the rules allow. */
+  readOnly?: boolean
   onSelect: (cardId: string) => void
   onQuickAction?: (cardId: string) => void
 }
 
-function DraggableCard({ cardId, state, size, onSelect, onQuickAction }: DraggableCardProps) {
+function DraggableCard({ cardId, state, size, readOnly = false, onSelect, onQuickAction }: DraggableCardProps) {
   const seat = useSeat()
   // The other player's cards can be looked at (tap) but not picked up.
-  const locked = !canMoveCard(state, cardId, seat)
+  const locked = readOnly || !canMoveCard(state, cardId, seat)
   const { setNodeRef, listeners, attributes, isDragging } = useDraggable({ id: cardId, disabled: locked })
   const card = state.cards[cardId]
   const def = state.defs[card.defId]
