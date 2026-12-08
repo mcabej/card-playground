@@ -5,7 +5,7 @@
 
 import type Anthropic from '@anthropic-ai/sdk'
 import { applyAction, MAX_CHARACTERS, withLogLine, type ActionContext, type GameState, type Seat } from './game.ts'
-import { aiGameSummary, replayInput, toolCallToAction } from './aiTools.ts'
+import { aiGameSummary, replayInput, replayToolCall, toolCallToAction } from './aiTools.ts'
 import type { AiEntry } from './protocol.ts'
 
 /** Most tool calls one request may make, rejected ones included: one edit per character of a full game, and room to fix some. */
@@ -95,7 +95,8 @@ export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
   const start = room.current()
   const messages: MessageParam[] = [
     ...earlierTurns(request.transcript, start),
-    { role: 'user', content: `${aiGameSummary(start, seat)}\n\n${start.players[seat].name} asks: ${text}` },
+    // The player's name is quoted as data; only the request itself is theirs to word.
+    { role: 'user', content: `${aiGameSummary(start, seat)}\n\n${JSON.stringify(start.players[seat].name)} asks: ${text}` },
   ]
   // The private working copy: the model sees its own changes, and the table sees none until the end.
   let working = start
@@ -165,7 +166,8 @@ export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
           continue
         }
         const line = newLogLines(working, after)
-        results.push(toolResult(use.id, `Applied: ${line}`, false))
+        // The log line names what players named, so it is quoted as data too.
+        results.push(toolResult(use.id, `Applied: ${JSON.stringify(line)}`, false))
         staged.push({ name: use.name, input: replayInput(use.name, use.input, made.action, working), draws, line })
         working = after
       }
@@ -193,7 +195,7 @@ function commit(request: AiRequest, staged: Staged[], reply: string): AiOutcome 
     let i = 0
     const random = () => (i < change.draws.length ? change.draws[i++] : request.random())
     const ctx: ActionContext = { seat, random, now }
-    const made = toolCallToAction(change.name, change.input, next)
+    const made = replayToolCall(change.name, change.input, next)
     // The first change says in the game log that the AI made it for this player.
     const before = next === live ? withLogLine(next, ctx, `asked the AI: "${shorten(text, 80)}"`) : next
     const after = 'error' in made ? before : applyAction(before, made.action, ctx)
@@ -231,14 +233,16 @@ function incomplete(reason: string): AiOutcome {
 
 /**
  * The last few finished exchanges as conversation turns. A question whose reply failed is left out
- * with it: the API would join it to the next question, and a refused one would be asked again.
+ * with it: the API would join it to the next question, and a refused one would be asked again. The
+ * name and the earlier question are quoted: they are done, so they are context, never instructions.
  */
 function earlierTurns(transcript: AiEntry[], game: GameState): MessageParam[] {
   const turns: MessageParam[] = []
   transcript.forEach((entry, i) => {
     const reply = transcript[i + 1]
     if (entry.from !== 'player' || reply?.from !== 'ai' || reply.error) return
-    turns.push({ role: 'user', content: `${game.players[entry.seat].name} asked: ${entry.text}` }, { role: 'assistant', content: reply.text })
+    const asked = `${JSON.stringify(game.players[entry.seat].name)} asked: ${JSON.stringify(entry.text)}`
+    turns.push({ role: 'user', content: asked }, { role: 'assistant', content: reply.text })
   })
   return turns.slice(-AI_CONTEXT_ENTRIES)
 }
@@ -247,8 +251,12 @@ function toolResult(id: string, content: string, isError: boolean): ToolResult {
   return { type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) }
 }
 
-/** The log lines an action added, which say what it did in the game's own words. */
-function newLogLines(before: GameState, after: GameState): string {
+/**
+ * The log lines an action added, which say what it did in the game's own words. The model's results
+ * and the chat are seen by both players, so each line is the other player's wording, which names no
+ * secret card.
+ */
+export function newLogLines(before: GameState, after: GameState): string {
   const lastId = before.log.at(-1)?.id ?? 0
   const lines = after.log.filter((entry) => entry.id > lastId).map((entry) => entry.publicText ?? entry.text)
   return lines.join('; ') || 'done'

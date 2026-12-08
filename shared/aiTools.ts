@@ -57,9 +57,14 @@ export interface AiTool {
    * is different on the live game, so it doesn't undo what the other player changed meanwhile.
    */
   basis?: (input: Record<string, unknown>, state: GameState) => unknown
+  /** The limits this tool's input has, said when an input is over them. */
+  limits?: string
 }
 
-/** Where a replay keeps its `basis`. Only replays set it; the model is never told about it. */
+/**
+ * Where a replay keeps its `basis`. Only replayInput sets it and only replayToolCall reads it; it is
+ * in no schema, and a value the model sends is dropped, so the model can neither give nor fake it.
+ */
 const BASIS = 'replay_basis'
 
 const L = CHARACTER_LIMITS
@@ -142,6 +147,11 @@ const TRACKER_SCOPE_TEXT: Record<TrackerScope, string> = {
 }
 const SCOPES_TEXT = TRACKER_SCOPES.map((scope) => `"${scope}" (${TRACKER_SCOPE_TEXT[scope]})`).join('; ')
 
+// The name limits as said in tool errors, from the game's own limits so they can't drift.
+const MARKER_NAME_TEXT = `Limits: the name up to ${MARKER_LIMITS.name} letters.`
+const TRACKER_NAME_TEXT = `Limits: the name up to ${TRACKER_LIMITS.name} letters`
+const ZONE_NAME_TEXT = `Limits: the name up to ${LAYOUT_LIMITS.name} letters.`
+
 const ID_FROM_SUMMARY = { type: 'string', description: 'The id from the game summary' }
 
 const quoted = (values: readonly string[]) => values.map((value) => `"${value}"`).join(', ')
@@ -219,6 +229,7 @@ export const AI_TOOLS: AiTool[] = [
       const changed = CHARACTER_FIELDS.filter((field) => comparable(action.def[field]) !== comparable(current[field]))
       return { character_id: action.defId, ...Object.fromEntries(changed.map((field) => [field, action.def[field]])) }
     },
+    limits: LIMITS_TEXT,
   },
   {
     name: 'add_character',
@@ -227,6 +238,7 @@ export const AI_TOOLS: AiTool[] = [
       `player's own pool or deck. Nothing else on the table changes. A game holds at most ${MAX_CHARACTERS} characters. ${LIMITS_TEXT}`,
     input_schema: CHARACTER_SCHEMA,
     toAction: (input) => ({ action: { type: 'addCharacter', def: input, to: 'reserve' } }),
+    limits: LIMITS_TEXT,
   },
   {
     name: 'remove_character',
@@ -257,6 +269,7 @@ export const AI_TOOLS: AiTool[] = [
       required: ['set_name', 'characters'],
     },
     toAction: (input) => ({ action: { type: 'loadCharacters', name: input.set_name ?? '', characters: input.characters } }),
+    limits: LIMITS_TEXT,
   },
   {
     name: 'set_setting',
@@ -281,6 +294,11 @@ export const AI_TOOLS: AiTool[] = [
       if (!setting) return { error: `setting must be one of ${GAME_SETTINGS.map((s) => SETTING_FIELDS[s]).join(', ')}` }
       if (!isSettingValue(setting, input.value)) return { error: `${SETTING_FIELDS[setting]} must be ${settingRange(setting)}` }
       return { action: { type: 'setSetting', setting, value: input.value } }
+    },
+    // The value when the model decided: one the other player changed meantime is theirs to keep.
+    basis: (input, state) => {
+      const setting = GAME_SETTINGS.find((s) => SETTING_FIELDS[s] === input.setting)
+      return setting ? state[setting] : undefined
     },
   },
   {
@@ -311,6 +329,7 @@ export const AI_TOOLS: AiTool[] = [
       required: ['name', 'kind'],
     },
     toAction: (input) => ({ action: { type: 'addMarkerType', name: input.name, kind: input.kind } }),
+    limits: MARKER_NAME_TEXT,
   },
   {
     name: 'rename_marker_type',
@@ -327,6 +346,7 @@ export const AI_TOOLS: AiTool[] = [
       return { action: { type: 'renameMarkerType', markerId: input.marker_id, name: input.name } }
     },
     basis: (input, state) => markerType(state, input.marker_id)?.name,
+    limits: MARKER_NAME_TEXT,
   },
   {
     name: 'remove_marker_type',
@@ -356,6 +376,7 @@ export const AI_TOOLS: AiTool[] = [
       required: ['name', 'scope', 'start'],
     },
     toAction: (input) => ({ action: { type: 'addTracker', name: input.name, scope: input.scope, start: input.start } }),
+    limits: `${TRACKER_NAME_TEXT}, start from ${TRACKER_LIMITS.min} to ${TRACKER_LIMITS.max}.`,
   },
   {
     name: 'rename_tracker',
@@ -370,6 +391,7 @@ export const AI_TOOLS: AiTool[] = [
       return { action: { type: 'renameTracker', trackerId: input.tracker_id, name: input.name } }
     },
     basis: (input, state) => tracker(state, input.tracker_id)?.name,
+    limits: `${TRACKER_NAME_TEXT}.`,
   },
   {
     name: 'remove_tracker',
@@ -397,8 +419,8 @@ export const AI_TOOLS: AiTool[] = [
       if (!isOneOf(input.first, [...SEATS, 'random'])) return { error: `first must be one of ${[...SEATS, 'random'].join(', ')}` }
       return { action: { type: 'startTurns', first: input.first } }
     },
-    // On or off when the model decided: starting over must not reset turns the other player started meanwhile.
-    basis: (_input, state) => state.turnMarker !== null,
+    // The marker as the model saw it: turns the players started, stopped or played on meanwhile are not reset.
+    basis: (_input, state) => state.turnMarker,
   },
   {
     name: 'rename_zone',
@@ -417,6 +439,7 @@ export const AI_TOOLS: AiTool[] = [
       return { action: { type: 'renameZone', kind: input.zone, name: input.name } }
     },
     basis: (input, state) => (isOneOf(input.zone, ZONE_KINDS) ? state.zoneNames[input.zone as ZoneKind] : undefined),
+    limits: ZONE_NAME_TEXT,
   },
   {
     name: 'set_pile',
@@ -449,12 +472,15 @@ export const AI_TOOLS: AiTool[] = [
     // The pile as the model saw it: a change the other player made to it meanwhile is not undone.
     basis: (input, state) =>
       isOneOf(input.pile, PILE_KINDS) ? { ...state.piles[input.pile as PileKind], name: state.zoneNames[input.pile as PileKind] } : undefined,
+    limits: ZONE_NAME_TEXT,
   },
   {
     name: 'stop_turns',
     description: 'Turns off the turn marker. The game itself goes on.',
     input_schema: { type: 'object', properties: {} },
     toAction: () => ({ action: { type: 'stopTurns' } }),
+    // Like start_turns: turns the players played on meanwhile are theirs, not the model's to stop.
+    basis: (_input, state) => state.turnMarker,
   },
 ]
 
@@ -486,7 +512,7 @@ export const AI_TOOL_DEFINITIONS: Anthropic.Beta.BetaTool[] = AI_TOOLS.map(({ na
  */
 export function replayInput(name: string, input: unknown, action: Action, state: GameState): unknown {
   const tool = AI_TOOLS.find((t) => t.name === name)
-  const fields = input as Record<string, unknown>
+  const fields = withoutBasis(input as Record<string, unknown>)
   const changes = tool?.changesOnly ? tool.changesOnly(fields, action, state) : fields
   return tool?.basis ? { ...changes, [BASIS]: tool.basis(fields, state) } : changes
 }
@@ -499,15 +525,30 @@ export function toolCallToAction(name: string, input: unknown, state: GameState)
   const tool = AI_TOOLS.find((t) => t.name === name)
   if (!tool) return { error: `there is no tool called ${name}` }
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return { error: 'the input must be an object' }
-  const fields = input as Record<string, unknown>
-  if (tool.basis && Object.hasOwn(fields, BASIS) && JSON.stringify(tool.basis(fields, state)) !== JSON.stringify(fields[BASIS])) {
-    return { error: 'the table changed in the meantime' }
-  }
-  const made = tool.toAction(fields, state)
+  const made = tool.toAction(withoutBasis(input as Record<string, unknown>), state)
   if ('error' in made) return made
   const message = parseClientMessage(JSON.stringify({ type: 'action', action: made.action }))
-  if (message?.type !== 'action') return { error: `a field is missing, has the wrong type or is over the limits. ${LIMITS_TEXT}` }
+  if (message?.type !== 'action') return { error: `a field is missing, has the wrong type or is over the limits.${tool.limits ? ` ${tool.limits}` : ''}` }
   return { action: message.action }
+}
+
+/**
+ * Makes a staged tool call (from replayInput) again on the live game. Left out when what it was
+ * decided on (its basis) is different now, so it doesn't undo what the other player changed meanwhile.
+ */
+export function replayToolCall(name: string, input: unknown, state: GameState): { action: Action } | { error: string } {
+  const tool = AI_TOOLS.find((t) => t.name === name)
+  if (tool?.basis && typeof input === 'object' && input !== null && Object.hasOwn(input, BASIS)) {
+    const fields = input as Record<string, unknown>
+    if (JSON.stringify(tool.basis(fields, state)) !== JSON.stringify(fields[BASIS])) return { error: 'the table changed in the meantime' }
+  }
+  return toolCallToAction(name, input, state)
+}
+
+/** The input without a basis: only a replay may have one, so the model's is dropped. */
+function withoutBasis(input: Record<string, unknown>): Record<string, unknown> {
+  const { [BASIS]: _basis, ...fields } = input
+  return fields
 }
 
 /**
@@ -524,7 +565,8 @@ export function aiGameSummary(state: GameState, asker: Seat): string {
       : `${SETTING_FIELDS[setting]} ${state[setting]}`,
   )
   const rules = TABLE_RULES.map((rule) => `${rule} ${state.rules[rule] ? 'on' : 'off'}`)
-  const rows = seatLayout(state, asker).rows.map((row) => row.name)
+  // Every name a player chose is quoted as JSON, so a line break or "ignore the above" in one stays inside its quotes.
+  const rows = seatLayout(state, asker).rows.map((row) => JSON.stringify(row.name))
   const piles = PILE_KINDS.map((pile) => {
     const { on, secret } = state.piles[pile]
     const how = !on ? 'off' : isSharedPile(pile) ? 'on, shared' : `on, ${secret ? 'secret' : 'open'}, one for each player`
