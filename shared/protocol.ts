@@ -90,7 +90,7 @@ export type AiReason =
   /** Another request is running. */
   | 'busy'
   | 'hourlyLimit'
-  /** Storing the question failed, so the request never started. */
+  /** Storing the question, or the answer, failed: nothing changed. */
   | 'saveFailed'
   /** Taken, but the model call or storing its changes failed: nothing changed. */
   | 'failed'
@@ -135,6 +135,17 @@ export interface AiEntry {
   text: string
   /** Set on a reply that says something went wrong. */
   error?: true
+  /**
+   * On a reply where some changes could not be made: the room's note saying which, and to ask again.
+   * Kept apart from `text`, the model's own words, so only those go back to the model later. Chats
+   * stored before have the note inside `text`. Show a reply with aiEntryText.
+   */
+  notMade?: string
+  /**
+   * On a failed reply the room could not store: nothing changed. It stands in for the lost answer, so
+   * no question is left unanswered, and goes into storage with the next chat the room stores.
+   */
+  saveFailed?: true
   /** The request this question or reply belongs to. Missing in chats stored before requests had ids. */
   requestId?: string
   /** Set on a reply whose request changed the table (one undo step for the player who asked). */
@@ -144,6 +155,20 @@ export interface AiEntry {
    * the game's newest line, Undo takes back this request. Missing in chats stored before.
    */
   lastLog?: { id: number; at: number }
+}
+
+/**
+ * A reply as the players see it: the model's words, then the room's note on changes not made. When
+ * no change was made, the note alone: the model's words say what it meant to change.
+ */
+/** Why a reply's request ended, as an AI result says it. */
+export function aiEntryReason(entry: Pick<AiEntry, 'error' | 'saveFailed'>): AiReason {
+  return entry.saveFailed ? 'saveFailed' : entry.error ? 'failed' : 'ok'
+}
+
+export function aiEntryText(entry: Pick<AiEntry, 'text' | 'notMade' | 'changed'>): string {
+  if (!entry.notMade) return entry.text
+  return entry.changed ? `${entry.text}\n\n${entry.notMade}` : entry.notMade
 }
 
 export type ServerMessage =

@@ -9,6 +9,27 @@ export function addEntry(transcript: AiEntry[], entry: Omit<AiEntry, 'id' | 'at'
   return [...transcript, { id, at: now, ...entry }].slice(-MAX_TRANSCRIPT)
 }
 
+/** What the chat says in place of an answer the room could not store. */
+export const SAVE_FAILED_REPLY = 'Saving the answer went wrong, so nothing was changed. Try again.'
+
+/**
+ * The chat with a request's reply, stored by `save`. When storing fails, a failed reply takes its
+ * place in memory instead, so the question is never left unanswered: a resend then gets saveFailed,
+ * and a tab that reconnects sees the request ended. It is stored with the next chat the room stores.
+ */
+export function withReply(
+  transcript: AiEntry[],
+  reply: Omit<AiEntry, 'id' | 'at'>,
+  save: (chat: AiEntry[]) => boolean,
+  now = Date.now(),
+): { saved: boolean; transcript: AiEntry[] } {
+  const chat = addEntry(transcript, reply, now)
+  if (save(chat)) return { saved: true, transcript: chat }
+  const { seat, requestId } = reply
+  const failed = addEntry(transcript, { seat, from: 'ai', text: SAVE_FAILED_REPLY, error: true, saveFailed: true, ...(requestId ? { requestId } : {}) }, now)
+  return { saved: false, transcript: failed }
+}
+
 /**
  * A stored chat as the room loads it. A question with no answer means the room restarted while the
  * AI was working on it: it gets a failed reply with the same request id, so the asker's browser can

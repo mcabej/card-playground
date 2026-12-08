@@ -19,6 +19,13 @@ describe('outcomeOf', () => {
     expect(outcomeOf('request-1', 'p1', [question], { ...result, id: 'request-2' })).toBeNull()
   })
 
+  it('settles from the reply as the chat shows it, and keeps a failed save as saveFailed', () => {
+    const noted: AiEntry = { ...reply, notMade: 'Made 1 change. 1 could not be made.' }
+    expect(outcomeOf('request-1', 'p1', [question, noted], null)).toMatchObject({ message: 'Added Mira.\n\nMade 1 change. 1 could not be made.' })
+    const lost: AiEntry = { id: 2, at: 0, seat: 'p1', from: 'ai', text: 'Saving went wrong.', requestId: 'request-1', error: true, saveFailed: true }
+    expect(outcomeOf('request-1', 'p1', [question, lost], null)).toMatchObject({ ok: false, reason: 'saveFailed', inChat: true })
+  })
+
   it("ignores a reply with the id on the other seat: it is that seat's", () => {
     expect(outcomeOf('request-1', 'p2', [question, reply], null)).toBeNull()
   })

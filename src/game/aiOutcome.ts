@@ -1,7 +1,7 @@
 // How the AI panel tells how its own request ended, and whether Undo would take it back. Kept out of the component, so it can be tested.
 
 import type { LogEntry, Seat } from '../../shared/game.ts'
-import type { AiEntry, AiReason } from '../../shared/protocol.ts'
+import { aiEntryReason, aiEntryText, type AiEntry, type AiReason } from '../../shared/protocol.ts'
 import type { AiResult } from './useLocalGame.ts'
 
 /** How a request ended: from its result, or from its reply in the chat when the result was lost (a reconnect). */
@@ -30,7 +30,8 @@ export function outcomeOf(id: string, seat: Seat, transcript: AiEntry[], result:
     return { ok: result.ok, reason: result.reason, message: result.message, changed: result.changes > 0, inChat: reply !== undefined }
   }
   if (!reply) return null
-  return { ok: !reply.error, reason: reply.error ? 'failed' : 'ok', message: reply.text, changed: reply.changed === true, inChat: true }
+  const reason = aiEntryReason(reply)
+  return { ok: reason === 'ok', reason, message: aiEntryText(reply), changed: reply.changed === true, inChat: true }
 }
 
 /**

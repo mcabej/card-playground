@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createGame, type Seat } from '../shared/game.ts'
 import type { AiEntry } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
-import { checkRequest, lastLogOf, socketsOnSeat, storedResult } from './aiRequests.ts'
+import { checkRequest, inFlight, lastLogOf, socketsOnSeat, storedResult } from './aiRequests.ts'
 import { addEntry } from './transcript.ts'
 
 const ask = (chat: AiEntry[], seat: Seat, requestId: string) => addEntry(chat, { seat, from: 'player', text: 'Add a healer', requestId }, 1)
@@ -53,6 +53,36 @@ describe('storedResult', () => {
   it('says a reply with no changes changed nothing', () => {
     const [entry] = reply([], 'p1', 'request-1')
     expect(storedResult(entry, 'request-1')).toMatchObject({ ok: true, changes: 0 })
+  })
+
+  it('gives the reply as the chat shows it, with the note on changes not made, and a failed save as saveFailed', () => {
+    const [noted] = reply([], 'p1', 'request-1', { notMade: 'Made 1 change. 1 could not be made.', changed: true })
+    expect(storedResult(noted, 'request-1')).toMatchObject({ ok: true, message: 'Added Mira.\n\nMade 1 change. 1 could not be made.' })
+    const [lost] = reply([], 'p1', 'request-2', { error: true, saveFailed: true })
+    expect(storedResult(lost, 'request-2')).toMatchObject({ ok: false, reason: 'saveFailed' })
+  })
+})
+
+describe('checkRequest with a question left unanswered', () => {
+  it('answers a resend with saveFailed, so a question stored before this fix is not ignored for ever', () => {
+    // An old chat: the reply was never stored, and another request finished after it.
+    const chat = reply(ask(ask([], 'p1', 'request-1'), 'p2', 'request-2'), 'p2', 'request-2')
+    expect(checkRequest(chat, null, 'p1', 'request-1')).toMatchObject({ kind: 'resend', result: { id: 'request-1', ok: false, reason: 'saveFailed' } })
+    // Not while it runs, and not to the other seat.
+    expect(checkRequest(chat, 'request-1', 'p1', 'request-1')).toEqual({ kind: 'ignore' })
+    expect(checkRequest(chat, null, 'p2', 'request-1')).toEqual({ kind: 'ignore' })
+  })
+})
+
+describe('inFlight', () => {
+  it("drops a frame with this seat's own id that is being checked or running, and nothing else", () => {
+    const none = { checking: undefined, running: null }
+    expect(inFlight(none, 'p1', 'request-1')).toBe(false)
+    expect(inFlight({ checking: 'request-1', running: null }, 'p1', 'request-1')).toBe(true)
+    expect(inFlight({ checking: 'request-1', running: null }, 'p1', 'request-2')).toBe(false)
+    expect(inFlight({ checking: undefined, running: { seat: 'p1', id: 'request-1' } }, 'p1', 'request-1')).toBe(true)
+    // The other seat's running id is not dropped here: it goes through the passcode first, like any frame.
+    expect(inFlight({ checking: undefined, running: { seat: 'p1', id: 'request-1' } }, 'p2', 'request-1')).toBe(false)
   })
 })
 

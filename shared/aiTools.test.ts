@@ -330,7 +330,7 @@ describe('replaying a setup tool on a table the other player changed', () => {
     const renamed = toolCallToAction('rename_tracker', { tracker_id: life(state), name: 'HP' }, state)
     if ('error' in renamed) throw new Error(renamed.error)
     expect(replayInput('rename_tracker', { tracker_id: life(state), name: 'HP', replay_basis: 'Nope' }, renamed.action, state)).toMatchObject({
-      replay_basis: 'Life',
+      replay_basis: { value: 'Life' },
     })
   })
 
@@ -339,8 +339,8 @@ describe('replaying a setup tool on a table the other player changed', () => {
     const after = by(before, { type: 'addTracker', name: 'Round', scope: 'shared', start: 1 })
     const renamed = replay('rename_tracker', { tracker_id: life(before), name: 'Health' }, before, after) as GameState
     expect(renamed.trackers.map((t) => t.name)).toEqual(['Health', 'Round'])
-    const set = replay('set_setting', { setting: 'start_energy', value: 2 }, before, after) as GameState
-    expect(set.startEnergy).toBe(2)
+    const set = replay('set_setting', { setting: 'turn_energy', value: 2 }, before, after) as GameState
+    expect(set.turnEnergy).toBe(2)
   })
 
   it('leaves out a change to a marker type or tracker removed or renamed meanwhile', () => {
@@ -403,8 +403,8 @@ describe('replaying a setup tool on a table the other player changed', () => {
     expect(replay('set_setting', { setting: 'board_limit', value: 3 }, before, changed)).toBe('the table changed in the meantime')
     const teamSize = by(before, { type: 'setSetting', setting: 'teamSize', value: 7 })
     expect(replay('set_setting', { setting: 'team_size', value: 8 }, before, teamSize)).toBe('the table changed in the meantime')
-    // Another setting changed meantime is no reason to leave this one out.
-    expect((replay('set_setting', { setting: 'start_energy', value: 2 }, before, changed) as GameState).startEnergy).toBe(2)
+    // Another setting changed meantime is no reason to leave out one that takes nothing away.
+    expect((replay('set_setting', { setting: 'turn_energy', value: 2 }, before, changed) as GameState).turnEnergy).toBe(2)
   })
 
   it('needs no basis for a rule: one changed meantime can only already be what the model wanted, so the replay changes nothing', () => {
@@ -420,13 +420,23 @@ describe('replaying a setup tool on a table the other player changed', () => {
 
   it('leaves out an edit of a field the other player edited meantime, and keeps one of a field they left alone', () => {
     const before = game()
-    const hp = editOrrin(before, { hp: 9 })
-    expect(replay('edit_character', { character_id: 'orrin', hp: 5 }, before, hp)).toBe('the table changed in the meantime')
+    const role = editOrrin(before, { role: 'Sage' })
+    expect(replay('edit_character', { character_id: 'orrin', role: 'Wizard' }, before, role)).toBe('the table changed in the meantime')
     const trait = editOrrin(before, { trait: 'Newer trait.' })
-    expect((replay('edit_character', { character_id: 'orrin', hp: 5 }, before, trait) as GameState).defs.orrin).toMatchObject({
-      hp: 5,
+    expect((replay('edit_character', { character_id: 'orrin', role: 'Wizard' }, before, trait) as GameState).defs.orrin).toMatchObject({
+      role: 'Wizard',
       trait: 'Newer trait.',
     })
+  })
+
+  it('leaves out an HP edit when anything on the table changed meantime, since cards at full HP follow it', () => {
+    const before = game()
+    const card = before.zones.pool.find((id) => before.cards[id].defId === 'orrin')!
+    // The other player heals or hurts a card meanwhile: the edit would decide its HP on a table it never saw.
+    const hurt = by(before, { type: 'adjustHp', cardId: card, delta: -1 })
+    expect(replay('edit_character', { character_id: 'orrin', hp: 5 }, before, hurt)).toBe('the table changed in the meantime')
+    expect(replay('edit_character', { character_id: 'orrin', hp: 5 }, before, editOrrin(before, { trait: 'Newer.' }))).toBe('the table changed in the meantime')
+    expect((replay('edit_character', { character_id: 'orrin', hp: 5 }, before, before) as GameState).defs.orrin.hp).toBe(5)
   })
 
   it('leaves out removing a character the other player edited meantime', () => {
@@ -434,9 +444,15 @@ describe('replaying a setup tool on a table the other player changed', () => {
     expect(replay('remove_character', { character_id: 'orrin' }, before, editOrrin(before, { trait: 'Newer trait.' }))).toBe(
       'the table changed in the meantime',
     )
-    // A change elsewhere on the table is no reason to keep it.
-    const ruled = by(before, { type: 'setRule', rule: 'boardLimit', on: false })
-    expect((replay('remove_character', { character_id: 'orrin' }, before, ruled) as GameState).defs.orrin).toBeUndefined()
+    // It deletes every card of the character, so any change to the table keeps it: a card of it may have moved or got a marker.
+    const card = before.zones.pool.find((id) => before.cards[id].defId === 'orrin')!
+    const withShield = applyAction(before, { type: 'addMarkerType', name: 'Shield', kind: 'counter' }, ctx)
+    const shielded = by(withShield, { type: 'adjustMarker', cardId: card, markerId: shield(withShield), delta: 2 })
+    expect(replay('remove_character', { character_id: 'orrin' }, withShield, shielded)).toBe('the table changed in the meantime')
+    expect(replay('remove_character', { character_id: 'orrin' }, before, by(before, { type: 'setRule', rule: 'boardLimit', on: false }))).toBe(
+      'the table changed in the meantime',
+    )
+    expect((replay('remove_character', { character_id: 'orrin' }, before, before) as GameState).defs.orrin).toBeUndefined()
   })
 
   it('leaves out a new game or a new card set when the table changed at all meantime', () => {
@@ -468,10 +484,12 @@ describe('replaying a setup tool on a table the other player changed', () => {
     expect(replay('remove_marker_type', { marker_id: shield(before) }, before, marked)).toBe('the table changed in the meantime')
     const counted = by(before, { type: 'adjustTracker', trackerId: life(before), side: 'p2', delta: -3 })
     expect(replay('remove_tracker', { tracker_id: life(before) }, before, counted)).toBe('the table changed in the meantime')
-    // Unused meanwhile, they go.
+    // They take away, so any change keeps them; on a table nobody touched, they go.
     const other = by(before, { type: 'adjustHp', cardId: card, delta: -1 })
-    expect((replay('remove_marker_type', { marker_id: shield(before) }, before, other) as GameState).markerTypes).toEqual([])
-    expect((replay('remove_tracker', { tracker_id: life(before) }, before, other) as GameState).trackers).toEqual([])
+    expect(replay('remove_marker_type', { marker_id: shield(before) }, before, other)).toBe('the table changed in the meantime')
+    expect(replay('remove_tracker', { tracker_id: life(before) }, before, other)).toBe('the table changed in the meantime')
+    expect((replay('remove_marker_type', { marker_id: shield(before) }, before, before) as GameState).markerTypes).toEqual([])
+    expect((replay('remove_tracker', { tracker_id: life(before) }, before, before) as GameState).trackers).toEqual([])
   })
 
   it('leaves out emptying a pile the players put cards in meantime, but not a rename', () => {
@@ -483,6 +501,86 @@ describe('replaying a setup tool on a table the other player changed', () => {
     expect(replay('set_pile', { pile: 'pile1', on: true, secret: false }, before, filled)).toBe('the table changed in the meantime')
     expect((replay('set_pile', { pile: 'pile1', on: true, name: 'Hand' }, before, filled) as GameState).zoneNames.pile1).toBe('Hand')
     expect((replay('set_pile', { pile: 'pile1', on: false }, before, before) as GameState).piles.pile1.on).toBe(false)
+  })
+
+  it('classifies every tool: what can take something away needs the table exactly as the model saw it', () => {
+    const state = applyAction(configured(), { type: 'setPile', pile: 'pile1', on: true, secret: true }, ctx)
+    const { slotsPerRow, rowCount } = state
+    // How each call is checked when it is made again: the whole table, its own narrow basis, or nothing to check.
+    const cases: [string, Record<string, unknown>, 'table' | 'narrow' | 'none'][] = [
+      ['new_game', { slots_per_row: 4 }, 'table'],
+      ['edit_character', { character_id: 'orrin', hp: 5 }, 'table'],
+      ['edit_character', { character_id: 'orrin', role: 'Wizard' }, 'narrow'],
+      ['add_character', healer, 'none'],
+      ['remove_character', { character_id: 'orrin' }, 'table'],
+      ['replace_characters', { set_name: 'Pirates', characters: [healer] }, 'table'],
+      ['set_setting', { setting: 'slots_per_row', value: slotsPerRow - 1 }, 'table'],
+      ['set_setting', { setting: 'slots_per_row', value: slotsPerRow + 1 }, 'narrow'],
+      ['set_setting', { setting: 'row_count', value: rowCount - 1 }, 'table'],
+      ['set_setting', { setting: 'row_count', value: rowCount + 1 }, 'narrow'],
+      ['set_setting', { setting: 'start_energy', value: 2 }, 'table'],
+      ['set_setting', { setting: 'board_limit', value: 3 }, 'narrow'],
+      ['set_setting', { setting: 'team_size', value: 8 }, 'narrow'],
+      ['set_setting', { setting: 'turn_energy', value: 1 }, 'narrow'],
+      ['set_rule', { rule: 'boardLimit', on: false }, 'none'],
+      ['add_marker_type', { name: 'Stunned', kind: 'tag' }, 'none'],
+      ['rename_marker_type', { marker_id: shield(state), name: 'Ward' }, 'narrow'],
+      ['remove_marker_type', { marker_id: shield(state) }, 'table'],
+      ['add_tracker', { name: 'Round', scope: 'shared', start: 1 }, 'none'],
+      ['rename_tracker', { tracker_id: life(state), name: 'HP' }, 'narrow'],
+      ['remove_tracker', { tracker_id: life(state) }, 'table'],
+      ['start_turns', { first: 'p1' }, 'table'],
+      ['stop_turns', {}, 'table'],
+      ['rename_zone', { zone: 'team', name: 'Hand' }, 'narrow'],
+      ['set_pile', { pile: 'pile1', on: false }, 'table'],
+      ['set_pile', { pile: 'pile1', on: true, secret: false }, 'table'],
+      ['set_pile', { pile: 'pile1', on: true, name: 'Hand' }, 'narrow'],
+      ['set_pile', { pile: 'pile2', on: true }, 'narrow'],
+    ]
+    for (const tool of AI_TOOLS) {
+      expect(typeof tool.takesAway === 'boolean' || typeof tool.takesAway === 'function', tool.name).toBe(true)
+      expect(cases.some(([name]) => name === tool.name), tool.name).toBe(true)
+    }
+    for (const [name, input, check] of cases) {
+      const made = toolCallToAction(name, input, state)
+      if ('error' in made) throw new Error(`${name}: ${made.error}`)
+      const basis = (replayInput(name, input, made.action, state) as { replay_basis?: object }).replay_basis
+      const kind = basis === undefined ? 'none' : 'table' in basis ? 'table' : 'narrow'
+      expect(kind, `${name} ${JSON.stringify(input)}`).toBe(check)
+    }
+  })
+
+  it('leaves out fewer rows or slots, or a new starting energy, when anything on the table changed meantime', () => {
+    const before = game()
+    // The other player puts a card in the back row meanwhile, or in the last slot of a row.
+    const [back, last] = before.zones.pool.slice(0, 2)
+    const placed = structuredClone(before)
+    placed.zones.pool = placed.zones.pool.slice(2)
+    placed.zones['p2.rearguard'].push(back)
+    placed.cards[back].slot = 0
+    placed.zones['p2.vanguard'].push(last)
+    placed.cards[last].slot = before.slotsPerRow - 1
+    expect(replay('set_setting', { setting: 'row_count', value: 1 }, before, placed)).toBe('the table changed in the meantime')
+    expect(replay('set_setting', { setting: 'slots_per_row', value: before.slotsPerRow - 1 }, before, placed)).toBe('the table changed in the meantime')
+    expect(replay('set_setting', { setting: 'start_energy', value: 2 }, before, placed)).toBe('the table changed in the meantime')
+    // More rows or slots takes nothing away: it goes ahead.
+    expect((replay('set_setting', { setting: 'row_count', value: before.rowCount + 1 }, before, placed) as GameState).rowCount).toBe(before.rowCount + 1)
+    expect((replay('set_setting', { setting: 'row_count', value: 1 }, before, before) as GameState).rowCount).toBe(1)
+  })
+
+  it('leaves out switching a pile off or making it open when anything on the table changed meantime', () => {
+    const before = applyAction(configured(), { type: 'setPile', pile: 'pile1', on: true, secret: true }, ctx)
+    const hurt = by(before, { type: 'adjustHp', cardId: before.zones.pool[0], delta: -1 })
+    expect(replay('set_pile', { pile: 'pile1', on: false }, before, hurt)).toBe('the table changed in the meantime')
+    expect(replay('set_pile', { pile: 'pile1', on: true, secret: false }, before, hurt)).toBe('the table changed in the meantime')
+    expect((replay('set_pile', { pile: 'pile1', on: true, name: 'Hand' }, before, hurt) as GameState).zoneNames.pile1).toBe('Hand')
+  })
+
+  it("counts the players' screens as the table, since a new game sends them back to the draft", () => {
+    const before = game()
+    const battle = by(before, { type: 'setScreen', screen: 'battle' })
+    expect(battle).not.toBe(before)
+    expect(replay('new_game', { slots_per_row: 4 }, before, battle)).toBe('the table changed in the meantime')
   })
 })
 

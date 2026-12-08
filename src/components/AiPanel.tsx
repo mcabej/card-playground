@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { GameState, Seat } from '../../shared/game.ts'
-import { MAX_AI_PASSCODE, MAX_AI_TEXT, newAiRequestId } from '../../shared/protocol.ts'
+import { aiEntryText, MAX_AI_PASSCODE, MAX_AI_TEXT, newAiRequestId } from '../../shared/protocol.ts'
 import { entryOf, outcomeOf, undoTakesBack } from '../game/aiOutcome.ts'
 import { forgetPasscode, readPasscode, savePasscode } from '../game/aiPasscode.ts'
 import type { AiChat } from '../game/useLocalGame.ts'
@@ -339,7 +339,7 @@ export function AiPanel({ ai, state, seat, canUndo, open, onClose }: Props) {
                 <div className="ai-entry-who">
                   {entry.from === 'player' ? nameOf(entry.seat) : entry.error ? 'AI helper · did not work' : 'AI helper'}
                 </div>
-                <p className="ai-entry-text">{entry.text}</p>
+                <p className="ai-entry-text">{aiEntryText(entry)}</p>
               </li>
             ))}
             {showUndoHint && <li className="ai-undo-hint">Undo takes back everything from your last request.</li>}

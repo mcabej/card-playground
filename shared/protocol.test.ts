@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isAiRequestId, isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newAiRequestId, newRoomId, parseClientMessage } from './protocol.ts'
-import { MAX_AI_RESULT_MESSAGE, parseAiResult } from './protocol.ts'
+import { aiEntryText, MAX_AI_RESULT_MESSAGE, parseAiResult } from './protocol.ts'
 import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, NOTE_MAX, TRACKER_LIMITS } from './game.ts'
 
 import { createGame } from './game.ts'
@@ -411,6 +411,14 @@ describe('parseClientMessage', () => {
     expect(parse({ type: 'action', action: { type: 'setScreen', screen: 'lobby' } })).toBeNull()
     expect(parse({ type: 'action', action: { type: 'setScreenSync', sync: 'sometimes' } })).toBeNull()
     expect(parse({ type: 'action', action: { type: 'newGame', mode: 'ownDecks', screenSync: 'sometimes' } })).toBeNull()
+  })
+})
+
+describe('aiEntryText', () => {
+  it("shows the model's words then the room's note, the note alone when nothing changed, and an old entry as it is", () => {
+    expect(aiEntryText({ text: 'Done.' })).toBe('Done.')
+    expect(aiEntryText({ text: 'Done.', notMade: 'Made 1 change. 1 could not be made.', changed: true })).toBe('Done.\n\nMade 1 change. 1 could not be made.')
+    expect(aiEntryText({ text: 'Vex has 2 HP.', notMade: 'Made no changes. 1 could not be made.' })).toBe('Made no changes. 1 could not be made.')
   })
 })
 

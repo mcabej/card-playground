@@ -6,7 +6,7 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import { applyAction, MAX_CHARACTERS, withLogLine, type ActionContext, type GameState, type Seat } from './game.ts'
 import { aiGameSummary, replayInput, replayToolCall, toolCallToAction } from './aiTools.ts'
-import type { AiEntry } from './protocol.ts'
+import { aiEntryText, type AiEntry } from './protocol.ts'
 
 /** Most tool calls one request may make, rejected ones included: one edit per character of a full game, and room to fix some. */
 export const MAX_AI_TOOL_CALLS = MAX_CHARACTERS + 20
@@ -52,7 +52,7 @@ export interface AiRoom {
    * who asked, together with the reply to the request, so the chat never shows changes without
    * their answer. False when saving failed and nothing changed.
    */
-  commit: (next: GameState, reply: string) => boolean
+  commit: (next: GameState, reply: AiReply) => boolean
 }
 
 export interface AiRequest {
@@ -66,7 +66,14 @@ export interface AiRequest {
   now: () => number
 }
 
-export interface AiOutcome {
+/** A reply as the chat stores it: the model's own words, and apart from them the room's note on changes not made. */
+export interface AiReply {
+  text: string
+  notMade?: string
+}
+
+export interface AiOutcome extends AiReply {
+  /** The reply as the players see it (aiEntryText). */
   reply: string
   /** How many changes reached the table. */
   changes: number
@@ -203,47 +210,36 @@ function commit(request: AiRequest, staged: Staged[], reply: string): AiOutcome 
     else next = after
   }
   const changes = staged.length - skipped.length
-  const full = withSkipped(reply, changes, skipped)
-  if (changes > 0 && !room.commit(next, full)) return incomplete('Saving the changes failed. Try again.')
-  return { reply: full, changes, skipped: skipped.length, error: false }
+  const stored = withSkipped(reply, changes, skipped)
+  if (changes > 0 && !room.commit(next, stored)) return incomplete('Saving the changes failed. Try again.')
+  return { ...stored, reply: aiEntryText({ ...stored, ...(changes > 0 ? { changed: true } : {}) }), changes, skipped: skipped.length, error: false }
 }
 
 /**
- * The reply, and when some changes were left out, the counts first and then as many of those
- * changes as fit, saying how many more there are. When none were made, the model's reply (which says
- * what it changed) is left out: the counts and the list are the whole answer.
+ * The reply, and when some changes were left out, a note with the counts first and then as many of
+ * those changes as fit, saying how many more there are. Together (aiEntryText) they fit the chat.
+ * When none were made, the chat shows only the note, since the model's reply says what it changed.
  */
-/** What a reply says about changes left out, just before their list. */
-const SKIPPED = 'could not be made because the table changed while the AI was working'
-
-function withSkipped(reply: string, changes: number, skipped: string[]): string {
-  if (skipped.length === 0) return shorten(reply, MAX_AI_REPLY)
+function withSkipped(reply: string, changes: number, skipped: string[]): AiReply {
+  if (skipped.length === 0) return { text: shorten(reply, MAX_AI_REPLY) }
   // A long reply must not push the changes not made out of the chat, so it gets half the room.
-  const made = changes === 0 ? 'Made no changes' : `${shorten(reply, MAX_AI_REPLY / 2)}\n\nMade ${changes} ${changes === 1 ? 'change' : 'changes'}`
-  const counts = `${made}. ${skipped.length} ${SKIPPED}`
+  const text = shorten(reply, MAX_AI_REPLY / 2)
+  const room = changes === 0 ? MAX_AI_REPLY : MAX_AI_REPLY - text.length - 2
+  const made = changes === 0 ? 'Made no changes' : `Made ${changes} ${changes === 1 ? 'change' : 'changes'}`
+  const counts = `${made}. ${skipped.length} could not be made because the table changed while the AI was working`
   const again = ` Ask again if you still want ${skipped.length === 1 ? 'it' : 'them'}.`
   for (let listed = skipped.length; listed > 0; listed--) {
     const more = skipped.length - listed
-    const text = `${counts}: ${skipped.slice(0, listed).join('; ')}${more > 0 ? `; and ${more} more not listed` : ''}.${again}`
-    if (text.length <= MAX_AI_REPLY) return text
+    const note = `${counts}: ${skipped.slice(0, listed).join('; ')}${more > 0 ? `; and ${more} more not listed` : ''}.${again}`
+    if (note.length <= room) return { text, notMade: note }
   }
-  return shorten(`${counts}.${again}`, MAX_AI_REPLY)
-}
-
-/**
- * An earlier reply as the model is sent it: without the list of changes not made, whose log lines
- * name what players named, unquoted. The counts stay. The list is always the reply's last part.
- */
-function withoutSkippedList(reply: string): string {
-  const at = reply.lastIndexOf(`${SKIPPED}: `)
-  if (at < 0) return reply
-  const end = reply.lastIndexOf('. Ask again if you still want ')
-  return `${reply.slice(0, at + SKIPPED.length)}${end > at ? reply.slice(end) : '.'}`
+  return { text, notMade: shorten(`${counts}.${again}`, room) }
 }
 
 /** A request that did not finish. Its staged changes are dropped, so the table is as it was. */
 function incomplete(reason: string): AiOutcome {
-  return { reply: shorten(`${reason} Nothing was changed.`, MAX_AI_REPLY), changes: 0, skipped: 0, error: true }
+  const reply = shorten(`${reason} Nothing was changed.`, MAX_AI_REPLY)
+  return { reply, text: reply, changes: 0, skipped: 0, error: true }
 }
 
 /**
@@ -257,7 +253,8 @@ function earlierTurns(transcript: AiEntry[], game: GameState): MessageParam[] {
     const reply = transcript[i + 1]
     if (entry.from !== 'player' || reply?.from !== 'ai' || reply.error) return
     const asked = `${JSON.stringify(game.players[entry.seat].name)} asked: ${JSON.stringify(entry.text)}`
-    turns.push({ role: 'user', content: asked }, { role: 'assistant', content: withoutSkippedList(reply.text) })
+    // Only the model's own words: the room's note (notMade) names what players named, unquoted.
+    turns.push({ role: 'user', content: asked }, { role: 'assistant', content: reply.text })
   })
   return turns.slice(-AI_CONTEXT_ENTRIES)
 }
