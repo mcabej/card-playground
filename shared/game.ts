@@ -589,6 +589,7 @@ export type Action =
   | { type: 'adjustHp'; cardId: string; delta: number }
   | { type: 'adjustEnergy'; cardId: string; delta: number }
   | { type: 'randomPick'; seat: Seat }
+  /** Own deck: take `count` cards from the top of the player's deck into their team. Not in Draw & keep. */
   | { type: 'draw'; seat: Seat; count: number }
   /** Draw & keep: deal `count` random pool cards to the player's choices. */
   | { type: 'offer'; seat: Seat; count: number }
@@ -673,8 +674,12 @@ export interface ActionContext {
   now: number
 }
 
-const MAX_LOG = 200
+/** How many log lines a game keeps. Older ones are dropped. */
+export const MAX_LOG = 200
 const MERGE_WINDOW_MS = 8000
+
+/** Longest player name. */
+export const PLAYER_NAME_MAX = 20
 
 export interface GameOptions {
   mode: DraftMode
@@ -768,7 +773,10 @@ export function upgradeGame(state: GameState): GameState {
     ZONE_KINDS.every((kind) => typeof old.zoneNames?.[kind] === 'string') &&
     PILE_KINDS.every((kind) => old.piles?.[kind]) &&
     ALL_ZONES.every((zone) => Array.isArray(old.zones?.[zone]))
-  if (current && SEATS.every((seat) => old.players[seat].screen)) return state
+  // Names stored before they were single lines are cleaned too (`oneLine`), so none reaches the log
+  // or the AI helper's summary, and the table still saves as a scenario.
+  const namesClean = () => gameNames(state).every((name) => typeof name !== 'string' || oneLine(name) === name)
+  if (current && SEATS.every((seat) => old.players[seat].screen) && namesClean()) return state
   const next = structuredClone(state)
   next.screenSync ??= 'together'
   // Older games had the Vanguard and Rearguard, the zones' first names and no extra piles.
@@ -790,6 +798,7 @@ export function upgradeGame(state: GameState): GameState {
   // Rooms saved before table rules played with every limit on, and before automations with none.
   next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
+  cleanGameNames(next)
   return next
 }
 
@@ -1206,6 +1215,10 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
 
     case 'draw': {
       if (action.seat !== ctx.seat) return false
+      // Draw is "Own deck"'s. In "Draw & keep" the deck is a hidden pool, reached only by `offer`:
+      // drawing straight into the team would skip choosing. A "Take turns" game uses no deck, but
+      // a room saved earlier may have cards in one, and drawing is the only way out of it.
+      if (state.mode === 'drawKeep') return false
       const deck = state.zones[zoneId(action.seat, 'deck')]
       const drawn = deck.splice(0, Math.max(0, action.count))
       if (drawn.length === 0) return false
@@ -1310,7 +1323,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     case 'setName': {
       // You can only name yourself.
       if (action.seat !== ctx.seat) return false
-      const name = typeof action.name === 'string' ? oneLine(action.name).trim().slice(0, 20).trim() : ''
+      const name = typeof action.name === 'string' ? oneLine(action.name).trim().slice(0, PLAYER_NAME_MAX).trim() : ''
       if (!name || state.players[action.seat].name === name) return false
       state.players[action.seat].name = name
       return true
@@ -1807,7 +1820,8 @@ export function cleanNote(value: unknown): string | null {
 /**
  * A name or other short label on one printable line, as the log, the exported log and the AI
  * helper's summary print it: a run of spaces with a line break or tab in it becomes one space, and
- * other control characters go. Names stored before this stay as they are until they are next set.
+ * other control characters go. Names stored before this are cleaned when they are read back
+ * (`storedName`, `upgradeGame`).
  */
 function oneLine(text: string): string {
   return text.replace(/\s+/g, (run) => (/^ +$/.test(run) ? run : ' ')).replace(/\p{Cc}/gu, '')
@@ -1816,6 +1830,87 @@ function oneLine(text: string): string {
 /** A name on one line (`oneLine`), trimmed. Null when it is not text or is longer than `max`. */
 function cleanName(value: unknown, max: number): string | null {
   return typeof value === 'string' ? cleanText(oneLine(value), max) : null
+}
+
+/**
+ * A name read from stored or imported data (a saved room, card set or scenario), which may predate
+ * `oneLine`: cleaned, or `fallback` when cleaning leaves nothing (a name of only control characters),
+ * so what loaded before still loads. A value that was never a valid name (not text, blank, too long)
+ * is given back as it is, for the usual checks to refuse.
+ */
+function storedName<T>(value: T, max: number, fallback: string): T | string {
+  const name = cleanText(value, max)
+  return name ? cleanName(name, max) || fallback : value
+}
+
+/**
+ * The names of a list whose names differ in any case (zones, markers, trackers), read from stored or
+ * imported data: each as `storedName`, and one that only cleaning made a repeat of another gets a
+ * number ("Shield 2"). Null for an entry that is not a valid name or repeats an earlier one as
+ * written, which the game never makes.
+ */
+export function storedNames(values: readonly unknown[], max: number, fallback: (index: number) => string): (string | null)[] {
+  const written = new Set<string>()
+  const taken = new Set<string>()
+  return values.map((value, i) => {
+    const name = cleanText(value, max)
+    if (!name || written.has(name.toLowerCase())) return null
+    written.add(name.toLowerCase())
+    const clean = cleanName(name, max) || fallback(i)
+    let unique = clean
+    for (let n = 2; taken.has(unique.toLowerCase()); n++) unique = `${clean.slice(0, max - String(n).length - 1).trim()} ${n}`
+    taken.add(unique.toLowerCase())
+    return unique
+  })
+}
+
+/**
+ * A character from stored or imported data, checked as `cleanCharacterEdit`, but with names cleaned
+ * as `storedName`: one that cleans to nothing becomes "Character 2", "Unknown" (a role) or "Ability 1".
+ * `index` is its place in its list, from 0.
+ */
+export function cleanStoredCharacter(value: unknown, index: number): CharacterEdit | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { name, role, abilities } = value as Record<string, unknown>
+  const limits = CHARACTER_LIMITS
+  return cleanCharacterEdit({
+    ...value,
+    name: storedName(name, limits.name, `Character ${index + 1}`),
+    role: storedName(role, limits.role, 'Unknown'),
+    abilities: Array.isArray(abilities)
+      ? abilities.map((ability, i) =>
+          typeof ability === 'object' && ability !== null ? { ...ability, name: storedName(ability.name, limits.name, `Ability ${i + 1}`) } : ability,
+        )
+      : abilities,
+  })
+}
+
+/** Every name a game keeps, as it is stored. */
+function gameNames(state: GameState): unknown[] {
+  return [
+    ...Object.values(state.defs).flatMap((def) => [def.name, def.role, ...def.abilities.map((ability) => ability.name)]),
+    ...state.markerTypes.map((type) => type.name),
+    ...state.trackers.map((tracker) => tracker.name),
+    ...Object.values(state.zoneNames),
+    ...SEATS.map((seat) => state.players[seat].name),
+  ]
+}
+
+/** Cleans every name of a stored game as `storedName` and `storedNames` do, in place. */
+function cleanGameNames(state: GameState) {
+  const limits = CHARACTER_LIMITS
+  Object.values(state.defs).forEach((def, i) => {
+    def.name = storedName(def.name, limits.name, `Character ${i + 1}`)
+    def.role = storedName(def.role, limits.role, 'Unknown')
+    def.abilities.forEach((ability, j) => (ability.name = storedName(ability.name, limits.name, `Ability ${j + 1}`)))
+  })
+  const markers = storedNames(state.markerTypes.map((type) => type.name), MARKER_LIMITS.name, (i) => `Marker ${i + 1}`)
+  state.markerTypes.forEach((type, i) => (type.name = markers[i] ?? type.name))
+  const trackers = storedNames(state.trackers.map((tracker) => tracker.name), TRACKER_LIMITS.name, (i) => `Tracker ${i + 1}`)
+  state.trackers.forEach((tracker, i) => (tracker.name = trackers[i] ?? tracker.name))
+  const zones = storedNames(ZONE_KINDS.map((kind) => state.zoneNames[kind]), LAYOUT_LIMITS.name, (i) => DEFAULT_ZONE_NAMES[ZONE_KINDS[i]])
+  ZONE_KINDS.forEach((kind, i) => (state.zoneNames[kind] = zones[i] ?? state.zoneNames[kind]))
+  SEATS.forEach((seat, i) => (state.players[seat].name = storedName(state.players[seat].name, PLAYER_NAME_MAX, `Player ${i + 1}`)))
 }
 
 /** The trimmed text, or null when it is not text or is longer than `max`. */
@@ -1924,17 +2019,23 @@ export function viewFor(state: GameState, viewer: Seat): GameState {
  * shared piles are open to everyone and every other zone belongs to one player, unless the own-side rule is off.
  */
 export function canUseZone(state: GameState, zone: ZoneId, seat: Seat): boolean {
-  if (!zoneInUse(state, zone)) return false
+  return zoneInUse(state, zone) && onSide(state, zone, seat)
+}
+
+/** Whether this zone is on `seat`'s side: shared, theirs, or anyone's with the own-side rule off. */
+function onSide(state: GameState, zone: ZoneId, seat: Seat): boolean {
   const owner = zoneOwner(zone)
   return owner === null || owner === seat || !state.rules.ownSideOnly
 }
 
 /**
- * Whether `seat` may take cards out of this zone: as `canUseZone`, but never a card face down to
- * them, not even from their own deck. Cards leave a deck only by Draw or Draw & keep.
+ * Whether `seat` may take cards out of this zone: one on their side, but never a card face down to
+ * them, not even from their own deck. Cards leave a deck only by Draw or Draw & keep. A zone not in
+ * use still gives its cards up: a room saved before a draft mode kept to its own zones can have
+ * cards in one (choices dealt in "Take turns"), and they must not be stuck there.
  */
 function canTakeFrom(state: GameState, zone: ZoneId, seat: Seat): boolean {
-  return canUseZone(state, zone, seat) && !isSecretFrom(state, zone, seat)
+  return onSide(state, zone, seat) && !isSecretFrom(state, zone, seat)
 }
 
 /**

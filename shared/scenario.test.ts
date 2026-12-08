@@ -69,7 +69,14 @@ function richGame(mode: DraftMode): GameState {
   // Player 1 takes 4 characters and player 2 takes 5, from the shared pool or their own pool or deck.
   for (const [seat, count] of [['p1', 4], ['p2', 5]] as const) {
     if (usesPool(mode)) for (const cardId of state.zones.pool.slice(0, count)) run({ type: 'move', cardId, to: `${seat}.team` }, seat)
-    else run({ type: 'draw', seat, count }, seat)
+    else if (mode === 'ownDecks') run({ type: 'draw', seat, count }, seat)
+    else {
+      // "Draw & keep" deals one choice at a time, and keeping it is the pick.
+      for (let i = 0; i < count; i++) {
+        run({ type: 'offer', seat, count: 1 }, seat)
+        run({ type: 'move', cardId: state.zones[`${seat}.offer`][0], to: `${seat}.team` }, seat)
+      }
+    }
   }
   const [a1, b1, c1, d1] = state.zones['p1.team']
   run({ type: 'move', cardId: a1, to: 'p1.vanguard', slot: 3 })
@@ -491,17 +498,55 @@ describe('parseScenario', () => {
     expect(errorFor(hidden)).toBe('This scenario has cards in p1.deck, which is not in use on its table')
   })
 
-  it('cannot be made from a table with cards where its draft mode has no screen, which a move or deal can no longer cause', () => {
+  it('is made from a table with cards where its draft mode has no screen, putting them back where unkept cards go', () => {
     const state = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0)
-    const cardId = state.zones.pool[0]
+    const [offered, decked] = state.zones.pool
     // Moves and deals into such a zone are refused...
-    expect(applyAction(state, { type: 'move', cardId, to: 'p1.deck' }, { seat: 'p1', random: () => 0, now: 1 })).toBe(state)
+    expect(applyAction(state, { type: 'move', cardId: offered, to: 'p1.deck' }, { seat: 'p1', random: () => 0, now: 1 })).toBe(state)
     expect(applyAction(state, { type: 'offer', seat: 'p1', count: 2 }, { seat: 'p1', random: () => 0, now: 1 })).toBe(state)
-    // ...but a room stored before then may hold one: it has no scenario until the card is out.
-    const stuck = structuredClone(state)
-    stuck.zones.pool.shift()
-    stuck.zones['p1.offer'].push(cardId)
-    expect(scenarioFromState(stuck, 'x')).toBeNull()
+    // ...but a room stored before then may hold some: choices dealt in "Take turns", and a card put in a deck.
+    const stored = structuredClone(state)
+    stored.zones.pool.splice(0, 2)
+    stored.zones['p1.offer'].push(offered)
+    stored.zones['p2.deck'].push(decked)
+    const scenario = scenarioFromState(stored, 'x')!
+    // Back in the pool they came from, as unkept choices go, and the file loads.
+    expect(Object.keys(scenario.zones)).toEqual(['pool'])
+    expect(sorted(scenario.zones.pool!)).toEqual(sorted(scenarioFromState(state, 'x')!.zones.pool!))
+    expect(readScenario(JSON.parse(JSON.stringify(scenario)))).toEqual({ ok: true, scenario })
+
+    // In an "Own deck" game a card in the unused pool goes to the deck of a player short of that character.
+    const decks = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)
+    const pooled = decks.zones['p2.deck'].shift()!
+    decks.zones.pool.push(pooled)
+    const own = scenarioFromState(decks, 'x')!
+    expect(Object.keys(own.zones)).toEqual(['p1.deck', 'p2.deck'])
+    expect(own.zones['p2.deck']).toHaveLength(SAMPLE_CHARACTERS.length)
+  })
+
+  it('still loads a file saved before names were single lines, cleaning the names', () => {
+    const saved = withChange((f) => {
+      f.characters[0].name = '\u0007'
+      f.characters[0].role = 'Mage\u0007'
+      f.characters[0].abilities[0].name = '\u0001'
+      f.characters[1].name = 'Al\ndric'
+      f.zoneNames.team = '\u0007'
+      f.zoneNames.pool = 'Pool\u0007'
+      f.markerTypes[1].name = 'Shield\u0007'
+      f.trackers[1].name = '\u0007'
+    })
+    const result = readScenario(saved)
+    expect(result.ok).toBe(true)
+    const scenario = result.ok ? result.scenario : base()
+    const [first, second] = scenario.characters
+    expect([first.name, first.role, first.abilities[0].name, second.name]).toEqual(['Character 1', 'Mage', 'Ability 1', 'Al dric'])
+    expect(scenario.zoneNames.team).toBe('Team')
+    expect(scenario.zoneNames.pool).toBe('Pool')
+    // A repeat made only by cleaning gets a number; a name that cleans to nothing gets a plain one.
+    expect(scenario.markerTypes.map((type) => type.name)).toEqual(['Shield', 'Shield 2'])
+    expect(scenario.trackers.map((tracker) => tracker.name)).toEqual(['Life', 'Tracker 2'])
+    // A file that repeats a name as written is still not one the game made.
+    expect(errorFor(withChange((f) => (f.markerTypes[1].name = 'shield')))).toBe('Marker 2 of this scenario is not valid')
   })
 
   it('refuses markers it does not declare, a tag above 1 and a counter out of range', () => {

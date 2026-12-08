@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { CHARACTER_LIMITS, createGame, GAME_SETTING_INFO, LAYOUT_LIMITS, MAX_CHARACTERS, MAX_RESULTS, SEATS, type CharacterDef, type GameResult } from './game.ts'
+import {
+  CHARACTER_LIMITS,
+  createGame,
+  GAME_SETTING_INFO,
+  LAYOUT_LIMITS,
+  MARKER_LIMITS,
+  MAX_CHARACTERS,
+  MAX_LOG,
+  MAX_RESULTS,
+  MAX_TURN,
+  NOTE_MAX,
+  PLAYER_NAME_MAX,
+  SEATS,
+  TRACKER_LIMITS,
+  ZONE_KINDS,
+  type CharacterDef,
+  type GameResult,
+} from './game.ts'
 import {
   historyKey,
   keyLegacyHistory,
@@ -52,7 +69,8 @@ describe('keyLegacyHistory', () => {
 
 describe('storage size', () => {
   it('keeps the biggest possible game far under the limit on one stored value', () => {
-    // Every text field full, in a script that takes more bytes per letter than English.
+    // Every list at its cap and every text full, in a script that takes more bytes per letter than
+    // English. Built from the game's own caps, so raising one makes this measure the new worst case.
     const text = (length: number) => '漢'.repeat(length)
     const limits = CHARACTER_LIMITS
     const defs = Array.from({ length: MAX_CHARACTERS }, (_, i): CharacterDef => ({
@@ -63,10 +81,28 @@ describe('storage size', () => {
       trait: text(limits.text),
       abilities: Array.from({ length: limits.abilities }, () => ({ name: text(limits.name), cost: limits.cost, text: text(limits.text) })),
     }))
+    const names = { p1: { name: text(PLAYER_NAME_MAX) }, p2: { name: text(PLAYER_NAME_MAX) } }
     // Own decks give every player a card of every character.
-    const state = createGame(defs, { mode: 'ownDecks', names: { p1: { name: text(20) }, p2: { name: text(20) } } }, () => 0)
-    // A full log, each line longer than any the game writes.
-    state.log = Array.from({ length: 200 }, (_, i) => ({ id: i, at: Date.now(), seat: 'p1', text: text(1000), publicText: text(1000) }))
+    const state = createGame(defs, { mode: 'ownDecks', names }, () => 0)
+    state.zoneNames = Object.fromEntries(ZONE_KINDS.map((kind) => [kind, text(LAYOUT_LIMITS.name)])) as typeof state.zoneNames
+    state.markerTypes = Array.from({ length: MARKER_LIMITS.types }, (_, i) => ({ id: `mk-${i}`, name: text(MARKER_LIMITS.name), kind: 'counter', color: 0 }))
+    // Every card carries every marker at its biggest count.
+    for (const card of Object.values(state.cards)) {
+      card.markers = Object.fromEntries(state.markerTypes.map((type) => [type.id, MARKER_LIMITS.max]))
+    }
+    state.trackers = Array.from({ length: TRACKER_LIMITS.trackers }, (_, i) => ({
+      id: `tr-${i}`,
+      name: text(TRACKER_LIMITS.name),
+      scope: 'perPlayer',
+      start: TRACKER_LIMITS.min,
+      values: { p1: TRACKER_LIMITS.min, p2: TRACKER_LIMITS.min },
+    }))
+    // Log lines have no cap of their own. The longest the game writes is a note, or the line for a row
+    // taken away, which names every card moved off both players' rows ("Aldric to Josh's Team, ...").
+    const movedCard = limits.name + PLAYER_NAME_MAX + LAYOUT_LIMITS.name + 10
+    const longestLine = Math.max(NOTE_MAX, 100 + SEATS.length * GAME_SETTING_INFO.slotsPerRow.max * movedCard)
+    // A full log, every line that long, in both players' words.
+    state.log = Array.from({ length: MAX_LOG }, (_, i) => ({ id: i, at: Date.now(), seat: 'p1', text: text(longestLine), publicText: text(longestLine) }))
     // Every result kept, each naming every card of the game: a result names the cards on the boards
     // and in the Defeated piles, and with the own-side rule off one side can hold all of them.
     const onBoard = LAYOUT_LIMITS.rows * GAME_SETTING_INFO.slotsPerRow.max
@@ -75,8 +111,8 @@ describe('storage size', () => {
       at: Date.now(),
       mode: 'ownDecks',
       winner: 'p1',
-      names: { p1: text(20), p2: text(20) },
-      turn: 999,
+      names: { p1: text(PLAYER_NAME_MAX), p2: text(PLAYER_NAME_MAX) },
+      turn: MAX_TURN,
       sides: {
         p1: { board: cardNames.slice(0, onBoard), defeated: cardNames.slice(2 * onBoard) },
         p2: { board: cardNames.slice(onBoard, 2 * onBoard), defeated: [] },
@@ -86,8 +122,8 @@ describe('storage size', () => {
     state.results = Array.from({ length: MAX_RESULTS }, () => result)
     // UTF-8 JSON is at least as big as the stored form: that stores these letters in 2 bytes, not 3.
     const bytes = new TextEncoder().encode(JSON.stringify({ state, by: 'p1' })).length
-    // About 2.2 MB: the log (1.2 MB), the characters (0.4 MB) and the results (0.55 MB). Under a third
-    // of the limit, which leaves room for what later versions add to the game.
+    // About 2.3 MB with today's caps: the log (1.3 MB), the characters (0.4 MB) and the results
+    // (0.55 MB). Under a third of the limit, which leaves room for what later versions add to the game.
     expect(bytes).toBeGreaterThan(2_000_000)
     expect(bytes).toBeLessThan(STORAGE_VALUE_LIMIT / 3)
   })

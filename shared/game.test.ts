@@ -341,6 +341,12 @@ describe('draw & keep', () => {
     expect(next.zones['p1.offer']).toHaveLength(2)
   })
 
+  it('deals only through choices: a direct draw from your pool is refused', () => {
+    const state = drawKeepGame()
+    expect(applyAction(state, { type: 'draw', seat: 'p1', count: 1 }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'draw', seat: 'p1', count: 5 }, ctx())).toBe(state)
+  })
+
   it("puts an undrafted card back in its owner's pool", () => {
     const offered = applyAction(drawKeepGame(), { type: 'offer', seat: 'p1', count: 2 }, ctx())
     const [kept] = offered.zones['p1.offer']
@@ -620,6 +626,82 @@ describe('screens', () => {
     expect(state.players.p1).toEqual({ name: 'Josh', screen: 'draft' })
     const current = sharedGame()
     expect(upgradeGame(current)).toBe(current)
+  })
+})
+
+describe('cards stored in a zone their draft mode does not use', () => {
+  // Rooms saved before each draft mode kept to its own zones: choices dealt in a "Take turns" game,
+  // a card put in the pool of an "Own deck" game, a card put in a deck in a "Take turns" game.
+  it('can be moved out, but nothing more can go in', () => {
+    const state = sharedGame()
+    const [kept, other] = state.zones.pool.splice(0, 2)
+    state.zones['p1.offer'].push(kept, other)
+    expect(canMoveCard(state, kept, 'p1')).toBe(true)
+    // Taking one is a pick from choices, as it was when they were dealt: the rest go back.
+    const next = applyAction(state, { type: 'move', cardId: kept, to: 'p1.team' }, ctx())
+    expect(next.zones['p1.team']).toEqual([kept])
+    expect(next.zones['p1.offer']).toEqual([])
+    expect(next.zones.pool).toContain(other)
+    expect(next.log.at(-1)?.text).toMatch(/^kept .+ \(1 went back to the pool\)$/)
+    expect(applyAction(next, { type: 'move', cardId: kept, to: 'p1.offer' }, ctx())).toBe(next)
+  })
+
+  it('can be moved out of the pool of an own-deck game', () => {
+    const state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)
+    const cardId = state.zones['p1.deck'].shift()!
+    state.zones.pool.push(cardId)
+    const next = applyAction(state, { type: 'move', cardId, to: 'p1.team' }, ctx())
+    expect(next.zones['p1.team']).toEqual([cardId])
+    expect(applyAction(next, { type: 'move', cardId, to: 'pool' }, ctx())).toBe(next)
+  })
+
+  it('can be drawn from a deck in a shared-pool game, the only way out of a face-down pile', () => {
+    const state = sharedGame()
+    const cardId = state.zones.pool.shift()!
+    state.zones['p1.deck'].push(cardId)
+    expect(applyAction(state, { type: 'draw', seat: 'p1', count: 1 }, ctx()).zones['p1.team']).toEqual([cardId])
+  })
+})
+
+describe('names stored before they were single lines', () => {
+  /** A room saved before names lost their control characters, with every kind of name holding some. */
+  const storedGame = () => {
+    // A copy: a new game's characters are the sample objects themselves.
+    const state = structuredClone(sharedGame())
+    const [first, second] = Object.values(state.defs)
+    first.name = '\u0007'
+    first.role = 'Mage\u0007'
+    first.abilities[0].name = '\u0001'
+    second.name = 'Al\ndric'
+    state.markerTypes = [
+      { id: 'mk-a', name: 'Shield', kind: 'counter', color: 0 },
+      { id: 'mk-b', name: 'Shield\u0007', kind: 'tag', color: 1 },
+      { id: 'mk-c', name: '\u0007', kind: 'tag', color: 2 },
+    ]
+    state.trackers = [{ id: 'tr-a', name: 'Li\tfe', scope: 'shared', start: 0, values: { shared: 0 } }]
+    state.zoneNames.team = '\u0007'
+    state.players.p1.name = 'Jo\nsh'
+    state.players.p2.name = '\u0007'
+    return state
+  }
+
+  it('cleans every name on load, with a plain name for one that cleans to nothing', () => {
+    const state = upgradeGame(storedGame())
+    const [first, second] = Object.values(state.defs)
+    expect([first.name, first.role, first.abilities[0].name, second.name]).toEqual(['Character 1', 'Mage', 'Ability 1', 'Al dric'])
+    // Names that must differ still do: a repeat made only by cleaning gets a number.
+    expect(state.markerTypes.map((type) => type.name)).toEqual(['Shield', 'Shield 2', 'Marker 3'])
+    expect(state.trackers[0].name).toBe('Li fe')
+    expect(state.zoneNames.team).toBe(DEFAULT_ZONE_NAMES.team)
+    expect([state.players.p1.name, state.players.p2.name]).toEqual(['Jo sh', 'Player 2'])
+    // Only the names change, and a clean game is left as it is.
+    expect(state.zones).toEqual(storedGame().zones)
+    expect(upgradeGame(state)).toBe(state)
+  })
+
+  it('saves as a scenario once loaded', () => {
+    expect(scenarioFromState(storedGame(), 'x')).not.toBeNull()
+    expect(scenarioFromState(upgradeGame(storedGame()), 'x')).not.toBeNull()
   })
 })
 

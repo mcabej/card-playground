@@ -3,8 +3,8 @@
 
 import {
   CHARACTER_LIMITS,
-  cleanCharacterEdit,
   cleanSetName,
+  cleanStoredCharacter,
   MAX_CHARACTERS,
   type CharacterDef,
   type CharacterEdit,
@@ -65,12 +65,14 @@ export function readCardSet(value: unknown): CardSetResult {
   const characters: CharacterEdit[] = []
   for (const [i, item] of list.entries()) {
     // Name the character too when it has a name, so the player can find it in the file.
-    const named = isRecord(item) && typeof item.name === 'string' ? item.name.trim().slice(0, CHARACTER_LIMITS.name) : ''
+    // On one line, as the message shows it.
+    const named = isRecord(item) ? cleanSetName(item.name).slice(0, CHARACTER_LIMITS.name).trim() : ''
     const subject = `Character ${i + 1}${named ? ` (${named})` : ''}`
     const problem = characterProblem(item)
     if (problem) return fail(`${subject} ${problem}`)
-    // A hand-written file may leave out an empty trait or ability list.
-    const def = isRecord(item) ? cleanCharacterEdit({ ...item, trait: item.trait ?? '', abilities: item.abilities ?? [] }) : null
+    // A hand-written file may leave out an empty trait or ability list. A set saved before names were
+    // single lines still loads: its names are cleaned, and one that cleans to nothing gets a plain name.
+    const def = isRecord(item) ? cleanStoredCharacter({ ...item, trait: item.trait ?? '', abilities: item.abilities ?? [] }, i) : null
     if (!def) return fail(`${subject} is not a valid character`)
     characters.push(def)
   }

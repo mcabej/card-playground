@@ -47,6 +47,30 @@ describe('readCardSet', () => {
     expect(result).toEqual({ ok: true, set: { format: 'card-playground-set', version: 1, name: '', characters: [{ ...bare, trait: '', abilities: [] }] } })
   })
 
+  it('still loads a set saved before names were single lines, cleaning the names', () => {
+    // Names a card set could hold before control characters were taken out of names.
+    const saved = fileWith([
+      { name: '\u0007', role: 'Rogue\u0007', hp: 9, trait: 'Sneaky.\nVery.', abilities: [{ name: '\u0001\u0002', cost: 1, text: 'Hit.' }] },
+      { name: 'Ma\nrla', role: '\u0007', hp: 5, trait: '', abilities: [{ name: 'Zap\t!', cost: 0, text: '' }] },
+    ])
+    const result = readCardSet(saved)
+    expect(result).toEqual({
+      ok: true,
+      set: {
+        format: 'card-playground-set',
+        version: 1,
+        name: 'Pirates',
+        characters: [
+          // A name that cleans to nothing gets a plain one; texts on several lines keep their lines.
+          { name: 'Character 1', role: 'Rogue', hp: 9, trait: 'Sneaky.\nVery.', abilities: [{ name: 'Ability 1', cost: 1, text: 'Hit.' }] },
+          { name: 'Ma rla', role: 'Unknown', hp: 5, trait: '', abilities: [{ name: 'Zap !', cost: 0, text: '' }] },
+        ],
+      } satisfies CardSet,
+    })
+    // A blank name was never allowed, and still is not.
+    expect(errorFor(fileWith([{ ...quill, name: '  ' }]))).toBe('Character 1 has no name')
+  })
+
   it('says when it is not a card set at all', () => {
     for (const value of [null, 7, 'text', [], {}, { format: 'other', version: 1 }, { format: 'card-playground-set' }]) {
       expect(errorFor(value)).toBe('This file is not a card set')

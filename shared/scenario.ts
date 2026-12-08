@@ -7,31 +7,35 @@
 
 import {
   ALL_ZONES,
-  cleanCharacterEdit,
-  cleanMarkerName,
   cleanSetName,
-  cleanTrackerName,
-  cleanZoneName,
+  cleanStoredCharacter,
+  DEFAULT_ZONE_NAMES,
   DRAFT_MODES,
   GAME_SETTINGS,
   isRowZone,
   isSettingValue,
+  LAYOUT_LIMITS,
   MARKER_COLORS,
   MARKER_KINDS,
   MARKER_LIMITS,
   MAX_CHARACTERS,
   MAX_TURN,
   PILE_KINDS,
+  reserveZone,
   SCREEN_SYNCS,
   SEATS,
   SHARED_PILE_KINDS,
+  storedNames,
   TABLE_RULES,
   TRACKER_LIMITS,
   TRACKER_SCOPES,
   trackerSides,
   usesPool,
   ZONE_KINDS,
+  zoneId,
   zoneInUse,
+  zoneKind,
+  zoneOwner,
   type CharacterEdit,
   type DraftMode,
   type GameSetting,
@@ -128,16 +132,18 @@ export type ScenarioResult = { ok: true; scenario: Scenario } | { ok: false; err
 /**
  * The table of a full game as a scenario, or null for a player's view: its face-down cards are
  * blanked, and a scenario of it would silently lose them. Ids in the file are numbered afresh
- * (ch1, mk1...), so the same table always makes the same file.
+ * (ch1, mk1...), so the same table always makes the same file. Cards in a zone the table does not
+ * use are written where `placeCards` puts them.
  */
 export function scenarioFromState(state: GameState, name: string): Scenario | null {
   if (Object.values(state.cards).some((card) => card.hidden || !Object.hasOwn(state.defs, card.defId))) return null
   const characterIds = new Map(Object.keys(state.defs).map((id, i) => [id, `ch${i + 1}`]))
   const markerIds = new Map(state.markerTypes.map((type, i) => [type.id, `mk${i + 1}`]))
   const zones: Partial<Record<ZoneId, ScenarioCard[]>> = {}
+  const placed = placeCards(state)
   for (const zone of ALL_ZONES) {
-    if (state.zones[zone].length === 0) continue
-    zones[zone] = state.zones[zone].map((id) => {
+    if (placed[zone].length === 0) continue
+    zones[zone] = placed[zone].map((id) => {
       const { defId, hp, energy, markers, slot } = state.cards[id]
       return {
         character: characterIds.get(defId)!,
@@ -145,7 +151,8 @@ export function scenarioFromState(state: GameState, name: string): Scenario | nu
         energy,
         // A marker id the game doesn't list becomes "undefined", which the check below refuses.
         ...(markers ? { markers: Object.fromEntries(Object.entries(markers).map(([id, value]) => [String(markerIds.get(id)), value])) } : {}),
-        ...(slot !== undefined ? { slot } : {}),
+        // Only a row has slots: a card moved out of one by `placeCards` leaves its slot behind.
+        ...(slot !== undefined && isRowZone(zone) ? { slot } : {}),
       }
     })
   }
@@ -176,6 +183,31 @@ export function scenarioFromState(state: GameState, name: string): Scenario | nu
   // Through the same checks as a file, so a saved scenario always loads back.
   const result = readScenario(scenario)
   return result.ok ? result.scenario : null
+}
+
+/**
+ * Each zone's card ids for a scenario. A room saved before each draft mode kept to its own zones can
+ * hold cards in a zone its table does not use (choices dealt in "Take turns"), which a file can't
+ * hold, as no screen would show them. Rather than fail to save, those cards go where the game puts
+ * cards it takes back: from a draft zone (pool, deck, choices) to their player's pool or deck, as
+ * unkept choices go; from anywhere else to their owner's team, as from a row or pile taken away.
+ * A card in the pool has no owner: with a set per player it goes to a player short of that character.
+ */
+function placeCards(state: GameState): Record<ZoneId, string[]> {
+  const zones = Object.fromEntries(ALL_ZONES.map((zone) => [zone, zoneInUse(state, zone) ? [...state.zones[zone]] : []])) as Record<ZoneId, string[]>
+  for (const zone of ALL_ZONES) {
+    if (zoneInUse(state, zone)) continue
+    for (const id of state.zones[zone]) {
+      const defId = state.cards[id].defId
+      const held = (seat: Seat) =>
+        ALL_ZONES.filter((z) => zoneOwner(z) === seat).reduce((n, z) => n + zones[z].filter((c) => state.cards[c].defId === defId).length, 0)
+      const seat = zoneOwner(zone) ?? (held('p2') < held('p1') ? 'p2' : 'p1')
+      const kind = zoneKind(zone)
+      const draft = kind === 'pool' || kind === 'deck' || kind === 'offer'
+      zones[draft ? reserveZone(state.mode, seat) : zoneId(seat, 'team')].push(id)
+    }
+  }
+  return zones
 }
 
 /** Checks a scenario from anywhere (a file, browser storage, a browser's message). Null when anything is wrong. */
@@ -271,18 +303,15 @@ function readRules(value: unknown): TableRules | null {
   return Object.fromEntries(TABLE_RULES.map((rule) => [rule, value[rule]])) as TableRules
 }
 
-/** Every zone's name, each unique in any case, as `renameZone` keeps them. */
+/**
+ * Every zone's name, each unique in any case, as `renameZone` keeps them. A file saved before names
+ * were single lines still loads (`storedNames`): a name that cleans to nothing is the zone's first name.
+ */
 function readZoneNames(value: unknown): Record<ZoneKind, string> | null {
   if (!isRecord(value)) return null
-  const names: Partial<Record<ZoneKind, string>> = {}
-  const seen = new Set<string>()
-  for (const kind of ZONE_KINDS) {
-    const name = cleanZoneName(value[kind])
-    if (!name || seen.has(name.toLowerCase())) return null
-    seen.add(name.toLowerCase())
-    names[kind] = name
-  }
-  return names as Record<ZoneKind, string>
+  const names = storedNames(ZONE_KINDS.map((kind) => value[kind]), LAYOUT_LIMITS.name, (i) => DEFAULT_ZONE_NAMES[ZONE_KINDS[i]])
+  if (names.some((name) => name === null)) return null
+  return Object.fromEntries(ZONE_KINDS.map((kind, i) => [kind, names[i]])) as Record<ZoneKind, string>
 }
 
 /** Every extra pile on or off, and secret or open. A shared pile is never secret, as `setPile` keeps it. */
@@ -312,7 +341,8 @@ function readCharacters(value: unknown): ScenarioCharacter[] | string {
   const ids = new Set<string>()
   const characters: ScenarioCharacter[] = []
   for (const [i, item] of value.entries()) {
-    const def = cleanCharacterEdit(item)
+    // Names saved before they were single lines are cleaned, not refused.
+    const def = cleanStoredCharacter(item, i)
     const id = isRecord(item) ? item.id : undefined
     if (!def || !isLocalId(id) || ids.has(id)) return `Character ${i + 1} of this scenario is not a valid character`
     ids.add(id)
@@ -326,16 +356,15 @@ function readMarkerTypes(value: unknown): ScenarioMarkerType[] | string {
   if (!Array.isArray(value)) return 'This scenario has no list of markers'
   if (value.length > MARKER_LIMITS.types) return `This scenario has more than ${MARKER_LIMITS.types} markers`
   const ids = new Set<string>()
-  const names = new Set<string>()
+  const names = storedNames(value.map((item) => (isRecord(item) ? item.name : undefined)), MARKER_LIMITS.name, (i) => `Marker ${i + 1}`)
   const types: ScenarioMarkerType[] = []
   for (const [i, item] of value.entries()) {
     const problem = `Marker ${i + 1} of this scenario is not valid`
     if (!isRecord(item) || !isLocalId(item.id) || ids.has(item.id)) return problem
-    const name = cleanMarkerName(item.name)
+    const name = names[i]
     const kind = MARKER_KINDS.find((k) => k === item.kind)
-    if (!name || names.has(name.toLowerCase()) || !kind || !isIntBetween(item.color, 0, MARKER_COLORS - 1)) return problem
+    if (!name || !kind || !isIntBetween(item.color, 0, MARKER_COLORS - 1)) return problem
     ids.add(item.id)
-    names.add(name.toLowerCase())
     types.push({ id: item.id, name, kind, color: item.color })
   }
   return types
@@ -346,14 +375,14 @@ function readTrackers(value: unknown): ScenarioTracker[] | string {
   if (!Array.isArray(value)) return 'This scenario has no list of trackers'
   if (value.length > TRACKER_LIMITS.trackers) return `This scenario has more than ${TRACKER_LIMITS.trackers} trackers`
   const { min, max } = TRACKER_LIMITS
-  const names = new Set<string>()
+  const names = storedNames(value.map((item) => (isRecord(item) ? item.name : undefined)), TRACKER_LIMITS.name, (i) => `Tracker ${i + 1}`)
   const trackers: ScenarioTracker[] = []
   for (const [i, item] of value.entries()) {
     const problem = `Tracker ${i + 1} of this scenario is not valid`
     if (!isRecord(item) || !isRecord(item.values)) return problem
-    const name = cleanTrackerName(item.name)
+    const name = names[i]
     const scope = TRACKER_SCOPES.find((s) => s === item.scope)
-    if (!name || names.has(name.toLowerCase()) || !scope || !isIntBetween(item.start, min, max)) return problem
+    if (!name || !scope || !isIntBetween(item.start, min, max)) return problem
     // Only this scope's sides. One left out is at the start, as the game reads a missing value.
     const values: Partial<Record<TrackerSide, number>> = {}
     for (const side of trackerSides(scope)) {
@@ -361,7 +390,6 @@ function readTrackers(value: unknown): ScenarioTracker[] | string {
       if (!isIntBetween(current, min, max)) return problem
       values[side] = current
     }
-    names.add(name.toLowerCase())
     trackers.push({ name, scope, start: item.start, values })
   }
   return trackers
