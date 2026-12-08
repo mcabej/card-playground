@@ -277,7 +277,17 @@ export function applyAction(state: GameState, action: Action, ctx: ActionContext
   const changed = reduce(next, action, ctx)
   if (!changed) return state
   if (!NOT_DRAFT_MOVES.has(action.type)) moveFinishedDrafters(state, next, ctx)
+  passPickFromFinishedDrafter(next)
   return next
+}
+
+/**
+ * A player whose draft is done must not hold the pick while the other still needs cards, or the
+ * draft is stuck. Adding a card to your own team or deleting a character can cause that.
+ */
+function passPickFromFinishedDrafter(state: GameState) {
+  const other = otherSeat(state.draftTurn)
+  if (hasTurns(state.mode) && draftDone(state, state.draftTurn) && !draftDone(state, other)) state.draftTurn = other
 }
 
 /**
@@ -491,10 +501,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const edit = cleanCharacterEdit(action.def)
       if (!edit || !NEW_CHARACTER_PLACES.includes(action.to)) return false
       if (Object.keys(state.defs).length >= MAX_CHARACTERS) return false
-      // The id comes from the counter, not the name, so two characters can share a name.
-      // A new game restarts the counter, so skip ids an earlier added character still has.
-      let id = `def${state.nextId++}`
-      while (state.defs[id]) id = `def${state.nextId++}`
+      const id = newCharacterId(state.defs, ctx.random)
       const def: CharacterDef = { id, ...edit }
       state.defs[id] = def
       const team = zoneId(ctx.seat, 'team')
@@ -537,8 +544,13 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const edits = characters.map(cleanCharacterEdit)
       // All or nothing: half a set would be a confusing game to play.
       if (edits.some((edit) => edit === null)) return false
-      // Ids from a counter, like addCharacter's, so two characters can share a name.
-      const defs = (edits as CharacterEdit[]).map((edit, i): CharacterDef => ({ id: `def${i + 1}`, ...edit }))
+      const defs: CharacterDef[] = []
+      const taken: Record<string, CharacterDef> = {}
+      for (const edit of edits as CharacterEdit[]) {
+        const def = { id: newCharacterId(taken, ctx.random), ...edit }
+        taken[def.id] = def
+        defs.push(def)
+      }
       const options = { mode: state.mode, slotsPerRow: state.slotsPerRow, boardLimit: state.boardLimit, screenSync: state.screenSync }
       const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
@@ -786,6 +798,19 @@ function addFaceDown(state: GameState, def: CharacterDef, zone: ZoneId, random: 
   })
   contents.splice(at, 0, contents.pop()!)
   ids.forEach((id, i) => (state.cards[id] = { id, ...contents[i] }))
+}
+
+/**
+ * A new character's id. Random, not from the name, so two characters can share a name, and not from
+ * `nextId`, which restarts on a new game and goes back on undo: a reused id would send a stale
+ * Delete or edit from the other browser to the wrong character.
+ */
+function newCharacterId(taken: Record<string, CharacterDef>, random: () => number): string {
+  const base = `def-${Math.floor(random() * 36 ** 8).toString(36)}`
+  let id = base
+  // Only a fixed test random repeats itself; a suffix still keeps those ids apart.
+  for (let n = 2; Object.hasOwn(taken, id); n++) id = `${base}-${n}`
+  return id
 }
 
 /** A record entry by an id from an action. Only its own keys, so 'constructor' or 'toString' find nothing. */

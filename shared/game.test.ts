@@ -391,6 +391,35 @@ describe('draft turns', () => {
     expect(canMoveCard(state, state.zones['p2.offer'][0], 'p2')).toBe(true)
   })
 
+  /** `count` random picks from the shared pool, each by whoever holds the pick. */
+  const pick = (state: GameState, count: number) => {
+    for (let i = 0; i < count; i++) {
+      state = applyAction(state, { type: 'randomPick', seat: state.draftTurn }, ctx({ seat: state.draftTurn }))
+    }
+    return state
+  }
+  const limit3 = () => createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool', boardLimit: 3 }, () => 0)
+  const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+
+  it('passes the pick on when adding a card to your team finishes your draft', () => {
+    let state = pick(limit3(), 4)
+    expect(state.draftTurn).toBe('p1')
+    state = applyAction(state, { type: 'addCharacter', def: quill, to: 'team' }, ctx())
+    expect(draftDone(state, 'p1')).toBe(true)
+    expect(state.draftTurn).toBe('p2')
+    expect(canMoveCard(state, firstPoolCard(state), 'p2')).toBe(true)
+  })
+
+  it('passes the pick on when deleting a character leaves only the other player drafting', () => {
+    let state = pick(limit3(), 6)
+    // Both are done: the pick stays where it is.
+    expect(state.draftTurn).toBe('p1')
+    const theirs = state.cards[state.zones['p2.team'][0]].defId
+    state = applyAction(state, { type: 'removeCharacter', defId: theirs }, ctx())
+    expect(draftDone(state, 'p2')).toBe(false)
+    expect(state.draftTurn).toBe('p2')
+  })
+
   it('leaves own-deck drawing alone', () => {
     let state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)
     state = applyAction(state, { type: 'draw', seat: 'p1', count: 1 }, ctx())
@@ -771,6 +800,17 @@ describe('adding a character', () => {
     expect(state.zones.pool).toHaveLength(SAMPLE_CHARACTERS.length + 3)
   })
 
+  it('never reuses the id of a deleted character, even after a new game', () => {
+    let n = 0
+    const counting = ctx({ random: () => (n++ % 100) / 100 })
+    let state = applyAction(sharedGame(), add('reserve'), counting)
+    const first = newId(sharedGame(), state)
+    state = applyAction(state, { type: 'removeCharacter', defId: first }, counting)
+    state = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, counting)
+    const next = applyAction(state, add('reserve'), counting)
+    expect(newId(state, next)).not.toBe(first)
+  })
+
   it('stops at the character limit', () => {
     let state = createGame([], { mode: 'sharedPool' }, () => 0)
     for (let i = 0; i < MAX_CHARACTERS; i++) state = applyAction(state, add('reserve'), ctx())
@@ -876,6 +916,14 @@ describe('loading a card set', () => {
     state = applyAction(state, { type: 'addCharacter', def: wren, to: 'reserve' }, ctx())
     expect(Object.keys(state.defs)).toHaveLength(3)
     expect(state.zones.pool).toHaveLength(3)
+  })
+
+  it('gives ids an earlier load never had', () => {
+    let n = 0
+    const counting = ctx({ random: () => (n++ % 100) / 100 })
+    const once = applyAction(sharedGame(), load([quill]), counting)
+    const twice = applyAction(once, load([quill]), counting)
+    expect(Object.keys(twice.defs)).not.toEqual(Object.keys(once.defs))
   })
 
   it('tidies the name and allows none', () => {

@@ -81,6 +81,8 @@ export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props)
   const [setName, setSetName] = useState('')
   const defs = Object.values(state.defs)
   const full = defs.length >= MAX_CHARACTERS
+  // The other player deleted the armed character: disarm, so Confirm can't come back if its id does.
+  if (confirming && !state.defs[confirming]) setConfirming(null)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
@@ -90,7 +92,16 @@ export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props)
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet" role="dialog" aria-label="Cards" onClick={(event) => event.stopPropagation()}>
+      <div
+        className="sheet"
+        role="dialog"
+        aria-label="Cards"
+        onClick={(event) => {
+          event.stopPropagation()
+          // Any tap in the sheet other than on Delete itself disarms it.
+          setConfirming(null)
+        }}
+      >
         <header className="sheet-header">
           <div>
             <div className="sheet-role">
@@ -118,10 +129,7 @@ export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props)
               role="tab"
               className={option === tab ? 'is-active' : ''}
               aria-selected={option === tab}
-              onClick={() => {
-                setTab(option)
-                setConfirming(null)
-              }}
+              onClick={() => setTab(option)}
             >
               {TAB_NAMES[option]}
             </button>
@@ -145,36 +153,42 @@ export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props)
                     onClick={() => onOpenEditor({ kind: 'edit', defId: def.id, original: def })}
                   >
                     <span className="char-row-name">{def.name}</span>
-                    <span className="char-row-role">{def.role}</span>
-                    <span className="char-row-hp">{def.hp} HP</span>
+                    <span className="char-row-meta">
+                      <span className="char-row-role">{def.role}</span>
+                      <span className="char-row-hp">{def.hp} HP</span>
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={full}
-                    onClick={() => {
-                      setConfirming(null)
-                      onOpenEditor({ kind: 'new', def: { ...def, name: copyName(def.name) } })
-                    }}
-                  >
-                    Copy
-                  </button>
-                  {confirming === def.id ? (
+                  <span className="char-row-buttons">
                     <button
                       type="button"
-                      className="btn btn-danger"
-                      onClick={() => {
-                        dispatch({ type: 'removeCharacter', defId: def.id })
-                        setConfirming(null)
-                      }}
+                      className="btn"
+                      disabled={full}
+                      onClick={() => onOpenEditor({ kind: 'new', def: { ...def, name: copyName(def.name) } })}
                     >
-                      Confirm
+                      Copy
                     </button>
-                  ) : (
-                    <button type="button" className="btn btn-ghost" onClick={() => setConfirming(def.id)}>
-                      Delete
-                    </button>
-                  )}
+                    {confirming === def.id ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => dispatch({ type: 'removeCharacter', defId: def.id })}
+                      >
+                        Confirm
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={(event) => {
+                          // Keep the sheet's tap handler from disarming it straight away.
+                          event.stopPropagation()
+                          setConfirming(def.id)
+                        }}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </span>
                 </li>
               ))}
             </ul>
