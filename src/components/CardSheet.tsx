@@ -12,6 +12,7 @@ import {
   type GameState,
   type Seat,
 } from '../../shared/game.ts'
+import type { PendingTaps } from '../game/usePendingTaps.ts'
 import { roleColor } from '../roles.ts'
 import { MarkerControls } from './MarkerControls.tsx'
 
@@ -20,6 +21,8 @@ interface Props {
   state: GameState
   mySeat: Seat
   dispatch: (action: Action) => void
+  /** The board's quick changes, for the markers: they outlive this sheet, so taps go out after it closes. */
+  taps: PendingTaps
   /** Opens the board's character editor, which outlives this sheet. */
   onEdit: (def: CharacterDef) => void
   /** Opens the Markers sheet, which manages the marker types. */
@@ -28,7 +31,7 @@ interface Props {
 }
 
 /** Full card text plus big touch controls for HP and energy. Cards move by dragging. */
-export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onManageMarkers, onClose }: Props) {
+export function CardSheet({ cardId, state, mySeat, dispatch, taps, onEdit, onManageMarkers, onClose }: Props) {
   const card = state.cards[cardId]
   const zone = findZone(state, cardId)
 
@@ -128,7 +131,7 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onManageMar
             markerTypes={state.markerTypes}
             // The game's own check for markers, as for HP: any card this player can see.
             canChange={!revealed}
-            dispatch={dispatch}
+            taps={taps}
             onManage={onManageMarkers}
           />
 

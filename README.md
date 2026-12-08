@@ -51,9 +51,9 @@ Trackers are numbers that live on no card: life, score, mana, the round. The tur
 Markers go on cards: a counter is a number (Shield 2), a tag is on or off (Stunned). Players make up their own.
 
 - **Markers** in the menu (☰) lists the marker types. Add one with a name and a kind, or tap a button for Shield, Poison, Stunned or Exhausted. Each new type gets the next free colour. Each can be renamed or removed; removing asks first, as it takes that marker off every card. A game holds up to 20, and two can't share a name.
-- Tap a card to set its markers: − and + for a counter (0 to 99), **On / Off** for a tag. With no marker types yet, the card offers **Add a marker type…**. Quick taps count as one change: one line in the game log and one undo step.
+- Tap a card to set its markers: − and + for a counter (0 to 99), **On / Off** for a tag. With no marker types yet, the card offers **Add a marker type…**. Quick taps on a counter count as one change: one line in the game log and one undo step. They work like the trackers' taps: they still go out if you close the sheet, and Undo takes them back the same way. Each tap of **On / Off** is sent at once as its own change.
 - Either player can change the markers on any card they can see, on either side, whatever the table rules.
-- On the card, each marker is a small chip in its colour: a round one with the counter's number, a square one with the tag's first letter. When there are more than fit, the last chip says how many more (+2); the card's sheet lists them all. A face-down card shows none.
+- On the card, each marker is a small chip in its colour: a round one with the counter's number, a square one with the tag's first letter. When there are more than fit, the last chip says how many more (+2), and on a very small card a two-digit counter shows as 9+; the card's sheet lists them all. A face-down card shows none.
 - A new game keeps the marker types, and the cards start without markers.
 
 ## Dice, coin and random pick
