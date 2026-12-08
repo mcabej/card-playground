@@ -9,6 +9,7 @@ import {
   draftDone,
   findZone,
   upgradeGame,
+  viewFor,
   type Action,
   type ActionContext,
   type GameState,
@@ -534,5 +535,73 @@ describe('screens', () => {
     expect(state.players.p1).toEqual({ name: 'Josh', screen: 'draft' })
     const current = sharedGame()
     expect(upgradeGame(current)).toBe(current)
+  })
+})
+
+describe('viewFor', () => {
+  it("turns the other player's team face down, and keeps your own and the pool face up", () => {
+    let state = sharedGame()
+    const mine = state.zones.pool[0]
+    state = applyAction(state, { type: 'move', cardId: mine, to: 'p1.team' }, ctx())
+    const theirs = state.zones.pool[0]
+    state = applyAction(state, { type: 'move', cardId: theirs, to: 'p2.team' }, ctx({ seat: 'p2' }))
+
+    const view = viewFor(state, 'p1')
+    expect(view.cards[mine]).toEqual(state.cards[mine])
+    expect(view.cards[theirs]).toEqual({ id: theirs, defId: '', hp: 0, energy: 0, hidden: true })
+    expect(view.cards[view.zones.pool[0]].hidden).toBeUndefined()
+    // The original game is untouched.
+    expect(state.cards[theirs].hidden).toBeUndefined()
+  })
+
+  it('shows cards once they are on the board', () => {
+    let state = sharedGame()
+    const cardId = state.zones.pool[0]
+    state = applyAction(state, { type: 'move', cardId, to: 'p1.team' }, ctx())
+    state = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard' }, ctx())
+    expect(viewFor(state, 'p2').cards[cardId].defId).toBe(state.cards[cardId].defId)
+  })
+
+  it("hides decks from everyone and the other player's choices", () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, Math.random)
+    state = applyAction(state, { type: 'offer', seat: 'p2', count: 3 }, ctx({ seat: 'p2' }))
+    const view = viewFor(state, 'p1')
+    for (const id of [...view.zones['p1.deck'], ...view.zones['p2.deck'], ...view.zones['p2.offer']]) {
+      expect(view.cards[id].hidden).toBe(true)
+    }
+    const ownView = viewFor(state, 'p2')
+    expect(ownView.zones['p2.offer'].every((id) => !ownView.cards[id].hidden)).toBe(true)
+  })
+
+  it('names your own picks in the log, but not the other player’s', () => {
+    let state = sharedGame()
+    state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())
+    expect(viewFor(state, 'p1').log.at(-1)?.text).toBe('randomly picked Aldric')
+    expect(viewFor(state, 'p2').log.at(-1)?.text).toBe('randomly picked a character')
+    expect(viewFor(state, 'p2').log.at(-1)).not.toHaveProperty('publicText')
+  })
+
+  it('keeps a pick that goes straight onto the board public', () => {
+    let state = sharedGame()
+    state = applyAction(state, { type: 'move', cardId: state.zones.pool[0], to: 'p1.vanguard' }, ctx())
+    expect(viewFor(state, 'p2').log.at(-1)?.text).toBe("drafted Aldric into Player 1's Vanguard slot 1")
+  })
+
+  it('hides which characters were drawn from a deck', () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, Math.random)
+    state = applyAction(state, { type: 'draw', seat: 'p1', count: 2 }, ctx())
+    expect(viewFor(state, 'p2').log.at(-1)?.text).toBe('drew 2 characters')
+  })
+
+  it('gives deck cards ids that do not follow the character list', () => {
+    let calls = 0
+    // A fixed but non-trivial shuffle.
+    const random = () => [0.9, 0.1, 0.5, 0.3, 0.7][calls++ % 5]
+    const state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, random)
+    const defOrder = state.zones['p1.deck']
+      .slice()
+      .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+      .map((id) => state.cards[id].defId)
+    expect(defOrder).not.toEqual(SAMPLE_CHARACTERS.map((def) => def.id))
   })
 })

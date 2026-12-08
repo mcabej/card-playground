@@ -8,7 +8,7 @@ import {
   useSensors,
   type DragEndEvent,
 } from '@dnd-kit/core'
-import { useCallback, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BOARD_LIMIT_CHOICES,
   DRAFT_MODE_INFO,
@@ -18,6 +18,7 @@ import {
   SCREEN_SYNC_INFO,
   SCREEN_SYNCS,
   SLOT_CHOICES,
+  viewFor,
   type DraftMode,
   type Screen,
   type ScreenSync,
@@ -42,8 +43,11 @@ interface Props {
 const SCREEN_NAMES: Record<Screen, string> = { draft: 'Draft', battle: 'Battle' }
 
 /** The table: a top bar, then the draft or the battle screen, whichever this player is on. */
-export function Board({ game, seat, toolbar }: Props) {
-  const { state, dispatch } = game
+export function Board({ game: fullGame, seat, toolbar }: Props) {
+  // A room already sends only this player's view; a local game has everything, so hide it here too.
+  const state = useMemo(() => viewFor(fullGame.state, seat), [fullGame.state, seat])
+  const game = useMemo(() => ({ ...fullGame, state }), [fullGame, state])
+  const { dispatch } = game
   const opponent = otherSeat(seat)
   const [selected, setSelected] = useState<string | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)

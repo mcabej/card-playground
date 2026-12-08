@@ -4,6 +4,7 @@ import {
   createGame,
   SEATS,
   upgradeGame,
+  viewFor,
   type ActionContext,
   type GameState,
   type Seat,
@@ -189,7 +190,8 @@ export class GameRoom extends DurableObject<Env> {
     }
     this.send(ws, {
       type: 'state',
-      state: this.game,
+      // Only what this player may see: the other player's secret cards stay on the server.
+      state: viewFor(this.game, seat),
       seat,
       canUndo: this.history.at(-1)?.by === seat,
       online: [...online],

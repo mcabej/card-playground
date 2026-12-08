@@ -31,6 +31,8 @@ export interface CardInstance {
   energy: number
   /** Which slot the card is locked into, while it sits in a Vanguard or Rearguard row. */
   slot?: number
+  /** Set only in a player's view (`viewFor`): a face-down card whose character they may not know. */
+  hidden?: true
 }
 
 export const SEAT_ZONE_KINDS = ['deck', 'offer', 'team', 'vanguard', 'rearguard', 'defeated'] as const
@@ -142,7 +144,10 @@ export interface LogEntry {
   id: number
   at: number
   seat: Seat
+  /** What the player who did it sees. */
   text: string
+  /** What the other player sees instead, when `text` names a character they may not know. */
+  publicText?: string
   /** Lets repeated taps (HP -1, -1, -1) merge into one entry. */
   merge?: { key: string; from: number }
 }
@@ -228,8 +233,8 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     defs.forEach((def) => addCard(def, 'pool'))
   } else {
     for (const seat of SEATS) {
-      defs.forEach((def) => addCard(def, zoneId(seat, 'deck')))
-      shuffle(state.zones[zoneId(seat, 'deck')], random)
+      // Shuffle before handing out ids, so a hidden card's id says nothing about its character.
+      shuffle([...defs], random).forEach((def) => addCard(def, zoneId(seat, 'deck')))
     }
   }
   return state
@@ -305,7 +310,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         if (drafting) {
           finishDraft(state, ctx, card.id, from, to)
         } else if (zoneKind(from) === 'team' && (to === 'pool' || zoneKind(to) === 'deck')) {
-          log(state, ctx, `put ${cardName(state, card.id)} back in ${reserveLabel(state, to)}`)
+          const where = reserveLabel(state, to)
+          log(state, ctx, `put ${cardName(state, card.id)} back in ${where}`, { publicText: `put a character back in ${where}` })
         } else {
           log(state, ctx, `moved ${cardName(state, card.id)} to ${zoneLabel(state, to)}`)
         }
@@ -363,7 +369,11 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         last.text = `${cardName(state, card.id)} ${label} ${last.merge.from} → ${after}`
         last.at = ctx.now
       } else {
-        log(state, ctx, `${cardName(state, card.id)} ${label} ${before} → ${after}`, { key, from: before })
+        const secret = isSecretFrom(findZone(state, card.id)!, otherSeat(ctx.seat))
+        log(state, ctx, `${cardName(state, card.id)} ${label} ${before} → ${after}`, {
+          merge: { key, from: before },
+          ...(secret ? { publicText: `changed a hidden character's ${label}` } : {}),
+        })
       }
       return true
     }
@@ -373,7 +383,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       if (pool.length === 0 || action.seat !== ctx.seat || state.draftTurn !== ctx.seat) return false
       const [cardId] = pool.splice(Math.floor(ctx.random() * pool.length), 1)
       state.zones[zoneId(action.seat, 'team')].push(cardId)
-      log(state, ctx, `randomly picked ${cardName(state, cardId)}`)
+      log(state, ctx, `randomly picked ${cardName(state, cardId)}`, { publicText: 'randomly picked a character' })
       state.draftTurn = otherSeat(action.seat)
       return true
     }
@@ -399,7 +409,9 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const drawn = deck.splice(0, Math.max(0, action.count))
       if (drawn.length === 0) return false
       state.zones[zoneId(action.seat, 'team')].push(...drawn)
-      log(state, ctx, `drew ${drawn.map((id) => cardName(state, id)).join(', ')}`)
+      log(state, ctx, `drew ${drawn.map((id) => cardName(state, id)).join(', ')}`, {
+        publicText: `drew ${drawn.length === 1 ? 'a character' : `${drawn.length} characters`}`,
+      })
       return true
     }
 
@@ -469,13 +481,42 @@ function finishDraft(state: GameState, ctx: ActionContext, cardId: string, from:
   const card = state.cards[cardId]
   const where =
     zoneKind(to) === 'team' ? '' : ` into ${zoneLabel(state, to)}${card.slot !== undefined ? ` slot ${card.slot + 1}` : ''}`
-  log(state, ctx, `${from === 'pool' ? 'drafted' : 'kept'} ${cardName(state, cardId)}${where}${rest}`)
+  const verb = from === 'pool' ? 'drafted' : 'kept'
+  // A pick that goes straight onto the board is face up; one that goes to the team stays secret.
+  const publicText = zoneKind(to) === 'team' ? `${verb} a character${rest}` : undefined
+  log(state, ctx, `${verb} ${cardName(state, cardId)}${where}${rest}`, publicText ? { publicText } : {})
   if (hasTurns(state.mode)) state.draftTurn = otherSeat(ctx.seat)
 }
 
 /** "the pool", or "their pool" / "their deck" for a player's own one (the log already names who did it). */
 function reserveLabel(state: GameState, zone: ZoneId): string {
   return zone === 'pool' ? 'the pool' : `their ${reserveName(state.mode)}`
+}
+
+/**
+ * Whether `viewer` must not see which characters are in this zone. Decks (and "Draw & keep"
+ * pools) are face down for everyone; a player's team and choices are secret from the other player.
+ */
+export function isSecretFrom(zone: ZoneId, viewer: Seat): boolean {
+  const kind = zoneKind(zone)
+  if (kind === 'deck') return true
+  return (kind === 'team' || kind === 'offer') && zoneOwner(zone) !== viewer
+}
+
+/**
+ * The game as one player may see it: secret cards turned face down and the log in the words
+ * meant for them. The room sends each player only this, so the browser never has the secrets.
+ */
+export function viewFor(state: GameState, viewer: Seat): GameState {
+  const view = structuredClone(state)
+  for (const zone of ALL_ZONES) {
+    if (!isSecretFrom(zone, viewer)) continue
+    for (const id of view.zones[zone]) view.cards[id] = { id, defId: '', hp: 0, energy: 0, hidden: true }
+  }
+  view.log = view.log.map(({ publicText, ...entry }) =>
+    publicText !== undefined && entry.seat !== viewer ? { ...entry, text: publicText } : entry,
+  )
+  return view
 }
 
 /** The shared pool is open to everyone; every other zone belongs to one player. */
@@ -542,9 +583,9 @@ export function zoneLabel(state: GameState, zone: ZoneId): string {
   return owner ? `${state.players[owner].name}'s ${name}` : name
 }
 
-function log(state: GameState, ctx: ActionContext, text: string, merge?: LogEntry['merge']) {
+function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText'> = {}) {
   const id = (state.log.at(-1)?.id ?? 0) + 1
-  state.log.push({ id, at: ctx.now, seat: ctx.seat, text, ...(merge ? { merge } : {}) })
+  state.log.push({ id, at: ctx.now, seat: ctx.seat, text, ...extra })
   if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
 }
 
@@ -553,9 +594,10 @@ function removeFrom(list: string[], id: string) {
   if (index >= 0) list.splice(index, 1)
 }
 
-function shuffle<T>(list: T[], random: () => number) {
+function shuffle<T>(list: T[], random: () => number): T[] {
   for (let i = list.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1))
     ;[list[i], list[j]] = [list[j], list[i]]
   }
+  return list
 }
