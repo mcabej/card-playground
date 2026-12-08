@@ -882,6 +882,95 @@ button {
   text-align: center;
 }
 
+.sheet-header-buttons {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+/* ---------- Character edit form ---------- */
+
+/* Header and footer stay put; only the fields scroll, so Save and Cancel are always reachable. */
+.sheet-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.char-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Fields keep their height; the body scrolls instead of squashing them. */
+.char-form > * {
+  flex: none;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.field-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.field-row > .form-field,
+.field-row > .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.field-row > .field-number,
+.field-row > .input.field-number {
+  flex: none;
+  width: 84px;
+}
+
+.char-form textarea.input {
+  padding: 10px 12px;
+  resize: vertical;
+}
+
+.ability-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.sheet-footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.sheet-footer .btn {
+  min-height: 44px;
+  min-width: 96px;
+  font-size: 16px;
+}
+
+.sheet-hint {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .choice-list {
   display: flex;
   flex-direction: column;

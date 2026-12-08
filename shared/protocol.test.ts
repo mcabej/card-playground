@@ -25,6 +25,31 @@ describe('parseClientMessage', () => {
     })
   })
 
+  it('accepts an edited character and tidies it', () => {
+    const def = { name: ' Aldric ', role: 'Knight', hp: 14, trait: '', abilities: [{ name: 'Strike', cost: 0, text: 'Hit.', sneaky: 1 }] }
+    expect(parse({ type: 'action', action: { type: 'editCharacter', defId: 'aldric', def: { ...def, id: 'other' } } })).toEqual({
+      type: 'action',
+      action: {
+        type: 'editCharacter',
+        defId: 'aldric',
+        def: { name: 'Aldric', role: 'Knight', hp: 14, trait: '', abilities: [{ name: 'Strike', cost: 0, text: 'Hit.' }] },
+      },
+    })
+  })
+
+  it('rejects a malformed edited character', () => {
+    const def = { name: 'Aldric', role: 'Knight', hp: 14, trait: '', abilities: [] }
+    const edit = (changes: object) => parse({ type: 'action', action: { type: 'editCharacter', defId: 'aldric', def: { ...def, ...changes } } })
+    expect(edit({})).not.toBeNull()
+    expect(edit({ hp: '14' })).toBeNull()
+    expect(edit({ hp: 1000 })).toBeNull()
+    expect(edit({ name: 7 })).toBeNull()
+    expect(edit({ trait: 'x'.repeat(301) })).toBeNull()
+    expect(edit({ abilities: 'none' })).toBeNull()
+    expect(edit({ abilities: [{ name: 'Strike', cost: -1, text: '' }] })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'editCharacter', defId: 'aldric' } })).toBeNull()
+  })
+
   it('drops unknown extra fields', () => {
     expect(parse({ type: 'action', action: { type: 'adjustHp', cardId: 'c1', delta: -1, sneaky: true } })).toEqual({
       type: 'action',

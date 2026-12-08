@@ -1,6 +1,7 @@
-import { useEffect, type CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { canMoveCard, findZone, zoneId, zoneOwner, type Action, type GameState, type Seat } from '../../shared/game.ts'
 import { roleColor } from '../roles.ts'
+import { CharacterForm } from './CharacterForm.tsx'
 
 interface Props {
   cardId: string
@@ -14,6 +15,7 @@ interface Props {
 export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
   const card = state.cards[cardId]
   const zone = findZone(state, cardId)
+  const [editing, setEditing] = useState(false)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
@@ -29,6 +31,26 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
   // The other player's cards: you can change HP (attacks), but not move them or touch their energy.
   const mine = canMoveCard(state, cardId, mySeat)
 
+  if (editing) {
+    const roles = [...new Set(Object.values(state.defs).map((other) => other.role))].sort()
+    return (
+      // No close on a backdrop tap here: a stray tap on an iPad would throw the edits away.
+      <div className="sheet-backdrop">
+        <div className="sheet" role="dialog" aria-label={`Edit ${def.name}`}>
+          <CharacterForm
+            def={def}
+            roles={roles}
+            onCancel={() => setEditing(false)}
+            onSave={(edit) => {
+              dispatch({ type: 'editCharacter', defId: def.id, def: edit })
+              setEditing(false)
+            }}
+          />
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div
@@ -43,9 +65,14 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
             <div className="sheet-role">{def.role}</div>
             <h2 className="sheet-name">{def.name}</h2>
           </div>
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
-            Close
-          </button>
+          <div className="sheet-header-buttons">
+            <button type="button" className="btn" onClick={() => setEditing(true)}>
+              Edit card
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={onClose}>
+              Close
+            </button>
+          </div>
         </header>
 
         <div className="sheet-body">
@@ -87,27 +114,32 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
             </button>
           )}
 
-          <section className="sheet-section">
-            <h3>Trait</h3>
-            <p>{def.trait}</p>
-          </section>
+          {def.trait && (
+            <section className="sheet-section">
+              <h3>Trait</h3>
+              <p>{def.trait}</p>
+            </section>
+          )}
 
-          <section className="sheet-section">
-            <h3>Abilities</h3>
-            <ul className="abilities">
-              {def.abilities.map((ability) => (
-                <li key={ability.name}>
-                  <span className="ability-cost" title="Energy cost">
-                    ⚡ {ability.cost}
-                  </span>
-                  <div>
-                    <strong>{ability.name}</strong>
-                    <p>{ability.text}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </section>
+          {def.abilities.length > 0 && (
+            <section className="sheet-section">
+              <h3>Abilities</h3>
+              <ul className="abilities">
+                {/* Names can repeat once players edit cards, so the position is the key. */}
+                {def.abilities.map((ability, i) => (
+                  <li key={i}>
+                    <span className="ability-cost" title="Energy cost">
+                      ⚡ {ability.cost}
+                    </span>
+                    <div>
+                      <strong>{ability.name}</strong>
+                      <p>{ability.text}</p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
         </div>
       </div>

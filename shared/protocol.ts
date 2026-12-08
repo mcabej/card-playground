@@ -2,6 +2,7 @@
 
 import {
   ALL_ZONES,
+  cleanCharacterEdit,
   DRAFT_MODES,
   SCREEN_SYNCS,
   SCREENS,
@@ -117,6 +118,10 @@ function parseAction(value: unknown): Action | null {
       return isSeat(value.seat) && typeof value.name === 'string'
         ? { type: 'setName', seat: value.seat, name: value.name.slice(0, 40) }
         : null
+    case 'editCharacter': {
+      const def = cleanCharacterEdit(value.def)
+      return isShortString(value.defId, 64) && def ? { type: 'editCharacter', defId: value.defId, def } : null
+    }
     default:
       return null
   }

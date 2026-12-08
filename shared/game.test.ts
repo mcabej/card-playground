@@ -12,6 +12,7 @@ import {
   viewFor,
   type Action,
   type ActionContext,
+  type CharacterEdit,
   type GameState,
 } from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
@@ -627,5 +628,64 @@ describe('secrets in counters', () => {
     expect(state.log.at(-1)?.merge).toBeDefined()
     expect(viewFor(state, 'p2').log.at(-1)).not.toHaveProperty('merge')
     expect(viewFor(state, 'p2').log.at(-1)?.text).toBe("changed a hidden character's HP")
+  })
+})
+
+describe('editing a character', () => {
+  const aldric = SAMPLE_CHARACTERS[0]
+  const edit = (changes: Partial<CharacterEdit>): Action => ({
+    type: 'editCharacter',
+    defId: aldric.id,
+    def: { name: aldric.name, role: aldric.role, hp: aldric.hp, trait: aldric.trait, abilities: aldric.abilities, ...changes },
+  })
+
+  it('rewrites the character and logs what changed', () => {
+    const state = sharedGame()
+    const next = applyAction(state, edit({ name: '  Aldric the Bold ', hp: 14, trait: 'None.' }), ctx())
+    expect(next.defs.aldric).toMatchObject({ id: 'aldric', name: 'Aldric the Bold', hp: 14, trait: 'None.' })
+    expect(next.log.at(-1)?.text).toBe('edited Aldric: renamed to Aldric the Bold, HP 12 → 14, trait')
+  })
+
+  it('lets either player edit, whoever holds the card', () => {
+    let state = sharedGame()
+    state = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.team' }, ctx())
+    const next = applyAction(state, edit({ role: 'Mage' }), ctx({ seat: 'p2' }))
+    expect(next.defs.aldric.role).toBe('Mage')
+    expect(next.log.at(-1)?.text).toBe('edited Aldric: role Knight → Mage')
+  })
+
+  it('moves a card at full HP to the new HP and leaves a damaged card alone', () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)
+    const [mine, theirs] = (['p1.deck', 'p2.deck'] as const).map(
+      (deck) => state.zones[deck].find((id) => state.cards[id].defId === 'aldric')!,
+    )
+    state = applyAction(state, { type: 'move', cardId: mine, to: 'p1.vanguard' }, ctx())
+    state = applyAction(state, { type: 'adjustHp', cardId: mine, delta: -5 }, ctx())
+    state = applyAction(state, edit({ hp: 20 }), ctx())
+    expect(state.cards[mine].hp).toBe(7)
+    expect(state.cards[theirs].hp).toBe(20)
+  })
+
+  it('replaces the abilities', () => {
+    const abilities = [{ name: 'Cleave', cost: 1, text: 'Deal 2 damage to two enemies.' }]
+    const next = applyAction(sharedGame(), edit({ abilities }), ctx())
+    expect(next.defs.aldric.abilities).toEqual(abilities)
+    expect(next.log.at(-1)?.text).toBe('edited Aldric: abilities')
+  })
+
+  it('changes nothing when the edit is the same as the card', () => {
+    const state = sharedGame()
+    expect(applyAction(state, edit({}), ctx())).toBe(state)
+  })
+
+  it('rejects an unknown character or a bad value', () => {
+    const state = sharedGame()
+    expect(applyAction(state, { ...edit({ hp: 14 }), defId: 'nobody' } as Action, ctx())).toBe(state)
+    expect(applyAction(state, edit({ name: '   ' }), ctx())).toBe(state)
+    expect(applyAction(state, edit({ hp: 0 }), ctx())).toBe(state)
+    expect(applyAction(state, edit({ hp: 2.5 }), ctx())).toBe(state)
+    expect(applyAction(state, edit({ name: 'x'.repeat(31) }), ctx())).toBe(state)
+    expect(applyAction(state, edit({ abilities: [{ name: '', cost: 0, text: 'Hits.' }] }), ctx())).toBe(state)
+    expect(applyAction(state, edit({ abilities: Array(7).fill(aldric.abilities[0]) }), ctx())).toBe(state)
   })
 })

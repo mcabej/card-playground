@@ -24,6 +24,12 @@ export interface CharacterDef {
   art?: string
 }
 
+/** The parts of a character players can rewrite during a game. */
+export type CharacterEdit = Pick<CharacterDef, 'name' | 'role' | 'hp' | 'trait' | 'abilities'>
+
+/** Longest text and biggest numbers a character can have. */
+export const CHARACTER_LIMITS = { name: 30, role: 20, text: 300, hp: 99, cost: 20, abilities: 6 } as const
+
 export interface CardInstance {
   id: string
   defId: string
@@ -180,6 +186,8 @@ export type Action =
   | { type: 'offer'; seat: Seat; count: number }
   | { type: 'newGame'; mode: DraftMode; slotsPerRow?: number; boardLimit?: number; screenSync?: ScreenSync }
   | { type: 'setName'; seat: Seat; name: string }
+  /** Rewrite a character. Every card of that character changes, for both players. */
+  | { type: 'editCharacter'; defId: string; def: CharacterEdit }
   /** Switch to the draft or the battle screen: both players, or just this one, depending on `screenSync`. */
   | { type: 'setScreen'; screen: Screen }
   | { type: 'setScreenSync'; sync: ScreenSync }
@@ -441,6 +449,22 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       return true
     }
 
+    case 'editCharacter': {
+      const def = state.defs[action.defId]
+      const edit = cleanCharacterEdit(action.def)
+      if (!def || !edit) return false
+      const changes = characterChanges(def, edit)
+      if (changes.length === 0) return false
+      // A card at full HP stays at full HP. A damaged card keeps the HP it has.
+      for (const card of Object.values(state.cards)) {
+        if (card.defId === def.id && card.hp === def.hp) card.hp = edit.hp
+      }
+      const oldName = def.name
+      Object.assign(def, edit)
+      log(state, ctx, `edited ${oldName}: ${changes.join(', ')}`)
+      return true
+    }
+
     case 'setScreen': {
       if (!SCREENS.includes(action.screen)) return false
       const together = state.screenSync === 'together'
@@ -467,6 +491,59 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       return true
     }
   }
+}
+
+/**
+ * Checks and tidies an edited character from a form or an untrusted browser: trims the text
+ * and drops unknown fields. Returns null when something is missing, too long or out of range.
+ */
+export function cleanCharacterEdit(value: unknown): CharacterEdit | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { name, role, hp, trait, abilities } = value as Record<string, unknown>
+  const limits = CHARACTER_LIMITS
+  const cleanName = cleanText(name, limits.name)
+  const cleanRole = cleanText(role, limits.role)
+  const cleanTrait = cleanText(trait, limits.text)
+  if (!cleanName || !cleanRole || cleanTrait === null) return null
+  if (!isIntBetween(hp, 1, limits.hp)) return null
+  if (!Array.isArray(abilities) || abilities.length > limits.abilities) return null
+  const cleanAbilities: Ability[] = []
+  for (const ability of abilities) {
+    if (typeof ability !== 'object' || ability === null) return null
+    const abilityName = cleanText(ability.name, limits.name)
+    const text = cleanText(ability.text, limits.text)
+    if (!abilityName || text === null || !isIntBetween(ability.cost, 0, limits.cost)) return null
+    cleanAbilities.push({ name: abilityName, cost: ability.cost, text })
+  }
+  return { name: cleanName, role: cleanRole, hp, trait: cleanTrait, abilities: cleanAbilities }
+}
+
+/** The trimmed text, or null when it is not text or is longer than `max`. */
+function cleanText(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  return text.length <= max ? text : null
+}
+
+function isIntBetween(value: unknown, min: number, max: number): value is number {
+  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max
+}
+
+/** What an edit changes, in the words the log uses. Empty when the edit changes nothing. */
+function characterChanges(def: CharacterDef, edit: CharacterEdit): string[] {
+  const changes: string[] = []
+  if (edit.name !== def.name) changes.push(`renamed to ${edit.name}`)
+  if (edit.role !== def.role) changes.push(`role ${def.role} → ${edit.role}`)
+  if (edit.hp !== def.hp) changes.push(`HP ${def.hp} → ${edit.hp}`)
+  if (edit.trait !== def.trait) changes.push('trait')
+  const sameAbilities =
+    edit.abilities.length === def.abilities.length &&
+    edit.abilities.every((ability, i) => {
+      const old = def.abilities[i]
+      return ability.name === old.name && ability.cost === old.cost && ability.text === old.text
+    })
+  if (!sameAbilities) changes.push('abilities')
+  return changes
 }
 
 /** Zones a draft pick comes out of: the shared pool and each player's choices. */
