@@ -65,6 +65,8 @@ export function TableMenu({ items }: { items: MenuItem[] }) {
               className="btn btn-ghost"
               aria-pressed={item.checked}
               onClick={() => {
+                // Back on the ☰ button first, so focus isn't lost when this item disappears.
+                button.current?.focus()
                 setOpen(false)
                 item.onSelect()
               }}

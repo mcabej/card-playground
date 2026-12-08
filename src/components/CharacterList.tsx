@@ -115,7 +115,8 @@ export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props)
                 New card
               </button>
             )}
-            <button type="button" className="btn btn-ghost" onClick={onClose}>
+            {/* Focus starts here, so a keyboard user who opened the list from the menu lands inside it. */}
+            <button type="button" className="btn btn-ghost" autoFocus onClick={onClose}>
               Close
             </button>
           </div>

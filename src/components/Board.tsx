@@ -68,20 +68,24 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [cardsOpen, setCardsOpen] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
   const lastDragEnd = useRef(0)
+  // Where focus goes back to when a sheet opened from the menu closes: the ☰ button.
+  const menuOpener = useRef<HTMLElement | null>(null)
   // A sheet with a form is open: Ctrl+Z there belongs to the browser's own text undo.
   const formOpen = cardsOpen || newGameOpen || editor !== null
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'z' || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return
-      const target = event.target instanceof Element ? event.target : null
-      if (formOpen || target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (formOpen || target?.closest('input, textarea, select') || target?.isContentEditable) return
       event.preventDefault()
+      // Holding the keys must undo one move, not several. Mid-drag, the card in hand could vanish.
+      if (event.repeat || dragging !== null) return
       if (canUndo) undo()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [formOpen, canUndo, undo])
+  }, [formOpen, canUndo, undo, dragging])
 
   // Mouse: drag after moving 6px. Touch: press and hold briefly, so a quick tap opens the card
   // and a swipe still scrolls a full row.
@@ -93,7 +97,9 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     setDragging(null)
     lastDragEnd.current = Date.now()
-    if (!over) return
+    // The card can turn face down or go away mid-drag (an undo by either player): drop nothing then.
+    const card = state.cards[String(active.id)]
+    if (!over || !card || card.hidden) return
     const { zone, slot } = parseDropId(String(over.id))
     dispatch({ type: 'move', cardId: String(active.id), to: zone, slot })
   }
@@ -103,7 +109,18 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
     if (Date.now() - lastDragEnd.current > 250) setSelected(cardId)
   }, [])
   const closeSheet = useCallback(() => setSelected(null), [])
-  const closeCards = useCallback(() => setCardsOpen(false), [])
+  const closeCards = useCallback(() => {
+    setCardsOpen(false)
+    menuOpener.current?.focus()
+  }, [])
+  const closeNewGame = () => {
+    setNewGameOpen(false)
+    menuOpener.current?.focus()
+  }
+  const openFromMenu = (open: (on: boolean) => void) => () => {
+    menuOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    open(true)
+  }
   const editCard = useCallback((def: CharacterDef) => setEditor({ kind: 'edit', defId: def.id, original: def }), [])
   // Someone deleted the character being edited: there is nothing left to save it to.
   if (editor?.kind === 'edit' && !state.defs[editor.defId]) setEditor(null)
@@ -112,7 +129,8 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   if (selected && (!state.cards[selected] || state.cards[selected].hidden)) setSelected(null)
 
   const screen = state.players[seat].screen
-  const draggedCard = dragging ? state.cards[dragging] : null
+  // A hidden card has no face to draw (an undo can hide the card in hand), so it shows as nothing.
+  const draggedCard = dragging && !state.cards[dragging]?.hidden ? state.cards[dragging] : null
   const dragFrom = dragging ? findZone(state, dragging) : null
   const together = state.screenSync === 'together'
 
@@ -167,8 +185,8 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
               </button>
               <TableMenu
                 items={[
-                  { label: 'Cards', onSelect: () => setCardsOpen(true) },
-                  { label: 'New game', onSelect: () => setNewGameOpen(true) },
+                  { label: 'Cards', onSelect: openFromMenu(setCardsOpen) },
+                  { label: 'New game', onSelect: openFromMenu(setNewGameOpen) },
                   ...menuItems,
                 ]}
               />
@@ -206,9 +224,9 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
             screenSync={state.screenSync}
             onPick={(mode, slotsPerRow, boardLimit, screenSync) => {
               dispatch({ type: 'newGame', mode, slotsPerRow, boardLimit, screenSync })
-              setNewGameOpen(false)
+              closeNewGame()
             }}
-            onClose={() => setNewGameOpen(false)}
+            onClose={closeNewGame}
           />
         )}
       </DndContext>
@@ -233,7 +251,7 @@ function NewGameSheet({ slotsPerRow, boardLimit, screenSync, onPick, onClose }: 
       <div className="sheet sheet-small" role="dialog" aria-label="New game" onClick={(event) => event.stopPropagation()}>
         <header className="sheet-header">
           <h2 className="sheet-name">New game</h2>
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-ghost" autoFocus onClick={onClose}>
             Cancel
           </button>
         </header>
