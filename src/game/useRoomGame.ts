@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Action, GameState, Seat } from '../../shared/game.ts'
 import type { ClientMessage, ServerMessage } from '../../shared/protocol.ts'
-import type { GameApi } from './useLocalGame.ts'
+import type { AiChat, GameApi } from './useLocalGame.ts'
 
 export type RoomStatus = 'connecting' | 'open' | 'reconnecting' | 'full'
 
@@ -21,6 +21,8 @@ export interface RoomConnection {
 export function useRoomGame(roomId: string, token: string, name: string): RoomConnection {
   const [status, setStatus] = useState<RoomStatus>('connecting')
   const [latest, setLatest] = useState<Extract<ServerMessage, { type: 'state' }> | null>(null)
+  const [aiChat, setAiChat] = useState<Extract<ServerMessage, { type: 'ai' }> | null>(null)
+  const [aiResult, setAiResult] = useState<AiChat['lastResult']>(null)
   const socket = useRef<WebSocket | null>(null)
 
   useEffect(() => {
@@ -41,6 +43,14 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
         if (message.type === 'full') {
           closed = true
           setStatus('full')
+          return
+        }
+        if (message.type === 'ai') {
+          setAiChat(message)
+          return
+        }
+        if (message.type === 'aiResult') {
+          setAiResult({ ok: message.ok, message: message.message })
           return
         }
         setLatest(message)
@@ -67,9 +77,20 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
   }, [])
   const dispatch = useCallback((action: Action) => send({ type: 'action', action }), [send])
   const undo = useCallback(() => send({ type: 'undo' }), [send])
+  const ask = useCallback(
+    (text: string, passcode: string) => {
+      setAiResult(null)
+      send({ type: 'askAi', text, passcode })
+    },
+    [send],
+  )
+
+  const ai: AiChat | null = aiChat
+    ? { available: aiChat.available, thinking: aiChat.thinking, transcript: aiChat.transcript, lastResult: aiResult, ask }
+    : null
 
   const game: GameApi | null = latest
-    ? { state: latest.state as GameState, dispatch, undo, canUndo: latest.canUndo }
+    ? { state: latest.state as GameState, dispatch, undo, canUndo: latest.canUndo, ai }
     : null
 
   return {

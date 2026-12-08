@@ -818,6 +818,13 @@ function ownValue<T>(record: Record<string, T>, id: string): T | undefined {
   return Object.hasOwn(record, id) ? record[id] : undefined
 }
 
+/** The game with one more log line, by `ctx.seat`. For a note that is not an action of its own, like a request to the AI helper. */
+export function withLogLine(state: GameState, ctx: ActionContext, text: string): GameState {
+  const next = structuredClone(state)
+  log(next, ctx, text)
+  return next
+}
+
 function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText'> = {}) {
   const id = (state.log.at(-1)?.id ?? 0) + 1
   state.log.push({ id, at: ctx.now, seat: ctx.seat, text, ...extra })

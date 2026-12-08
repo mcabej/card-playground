@@ -22,6 +22,25 @@ export type ClientMessage =
   | { type: 'hello'; token: string; name: string }
   | { type: 'action'; action: Action }
   | { type: 'undo' }
+  /** Asks the AI helper to change the game. Only the player who sends it sees the passcode. */
+  | { type: 'askAi'; text: string; passcode: string }
+
+/** Longest request to the AI helper a player may type. */
+export const MAX_AI_TEXT = 500
+/** Longest AI passcode a browser may send. */
+export const MAX_AI_PASSCODE = 200
+
+/** One line in the AI helper chat both players see. */
+export interface AiEntry {
+  id: number
+  at: number
+  /** Who asked. On an AI reply, the player it answered. */
+  seat: Seat
+  from: 'player' | 'ai'
+  text: string
+  /** Set on a reply that says something went wrong. */
+  error?: true
+}
 
 export type ServerMessage =
   | {
@@ -37,6 +56,17 @@ export type ServerMessage =
       taken: Seat[]
     }
   | { type: 'full' }
+  /** The AI helper chat, shared by both players. Sent on joining and whenever it changes. */
+  | {
+      type: 'ai'
+      /** False when the room has no API key or passcode set up: the helper can't be used. */
+      available: boolean
+      /** Who is waiting for an answer right now, if anyone. One request runs at a time. */
+      thinking: Seat | null
+      transcript: AiEntry[]
+    }
+  /** The answer to this browser's own request: done, or why it failed (wrong passcode, busy...). */
+  | { type: 'aiResult'; ok: boolean; message: string }
 
 const ROOM_ID = /^[a-z0-9]{4,12}$/
 
@@ -79,6 +109,11 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case 'action': {
       const action = parseAction(value.action)
       return action ? { type: 'action', action } : null
+    }
+    case 'askAi': {
+      const text = typeof value.text === 'string' ? value.text.trim() : ''
+      if (!text || text.length > MAX_AI_TEXT || !isShortString(value.passcode, MAX_AI_PASSCODE)) return null
+      return { type: 'askAi', text, passcode: value.passcode }
     }
     default:
       return null

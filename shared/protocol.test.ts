@@ -1,10 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { isRoomId, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
+import { isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
 import { CHARACTER_LIMITS, MAX_CHARACTERS } from './game.ts'
 
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
 describe('parseClientMessage', () => {
+  it('accepts a request to the AI helper, trimmed, and rejects a bad one', () => {
+    expect(parse({ type: 'askAi', text: ' Add a healer ', passcode: 'pass', extra: 1 })).toEqual({ type: 'askAi', text: 'Add a healer', passcode: 'pass' })
+    expect(parse({ type: 'askAi', text: 'x'.repeat(MAX_AI_TEXT), passcode: 'pass' })).not.toBeNull()
+    expect(parse({ type: 'askAi', text: 'x'.repeat(MAX_AI_TEXT + 1), passcode: 'pass' })).toBeNull()
+    expect(parse({ type: 'askAi', text: '   ', passcode: 'pass' })).toBeNull()
+    expect(parse({ type: 'askAi', text: 7, passcode: 'pass' })).toBeNull()
+    expect(parse({ type: 'askAi', text: 'Add a healer' })).toBeNull()
+    expect(parse({ type: 'askAi', text: 'Add a healer', passcode: '' })).toBeNull()
+    expect(parse({ type: 'askAi', text: 'Add a healer', passcode: 'x'.repeat(MAX_AI_PASSCODE + 1) })).toBeNull()
+  })
+
   it('accepts well-formed messages', () => {
     expect(parse({ type: 'hello', token: 'abc', name: 'Josh' })).toEqual({ type: 'hello', token: 'abc', name: 'Josh' })
     expect(parse({ type: 'undo' })).toEqual({ type: 'undo' })

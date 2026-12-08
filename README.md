@@ -10,6 +10,20 @@ To try a design idea, tap a card and press **Edit card**. You can change its nam
 
 To add or remove characters, press **Cards** in the top bar's menu (☰). It lists every character in the game. Tap one to edit it, press **Copy** to start a new card from it, or **Delete** (tap twice) to remove it and all its cards from the table. **New card** makes one from scratch. A new card goes where a new game would put it (the pool, or one in each player's pool or deck), or straight into your own team. A game holds up to 60 characters.
 
+## AI helper
+
+Players can ask an AI (Claude) to change the game in plain words, for example "make it 3 on the board with 4 slots per row", "give every Mage 2 less HP", "add a healer with 5 HP and one cheap heal" or "replace the cards with 8 pirate-themed characters". The change shows up for both players at once.
+
+- It only sets the game up: settings (a new game), and editing, adding, removing or replacing characters. It can't see where cards are or move them. Changing settings or replacing the characters clears the table, as it does by hand.
+- Every change goes through the same checks as a player's, shows in the game log after a line saying who asked the AI, and everything from one request is one undo step for the player who asked.
+- The chat is shared by both players and kept with the room. One request runs at a time.
+- It needs a passcode. After 5 wrong ones the room stops checking for 10 minutes, and a room can ask at most 20 times an hour. Every request costs Anthropic API usage on the owner's account.
+
+The model is the `AI_MODEL` var in `wrangler.jsonc`. The API key and passcode are secrets. Without them the helper says it is not set up.
+
+- Local dev: copy `.dev.vars.example` to `.dev.vars` and fill in both values (`.dev.vars` is not committed).
+- Deployed Worker: run `npx wrangler secret put ANTHROPIC_API_KEY` and `npx wrangler secret put AI_PASSCODE`, and paste each value when asked. Use a long passcode: anyone with it can spend API credit.
+
 ## Card sets
 
 A room is deleted after 3 hours idle, and every new room starts with the sample cards. To keep the cards you wrote, save them as a card set: press **Cards** in the menu, then the **Card sets** tab.
@@ -61,6 +75,7 @@ The deploy uses two repo secrets, `CLOUDFLARE_API_TOKEN` (an "Edit Cloudflare Wo
 | `shared/` | The game model: state, actions and `applyAction`. Used by both the app and the server. |
 | `src/` | The React app: the board, cards and card sheet. |
 | `shared/protocol.ts` | Messages between a browser and its room, and the checks on everything a browser sends. |
+| `shared/aiTools.ts`, `shared/aiHelper.ts` | The AI helper's tools (one entry per tool, each turned into an action) and its tool loop. |
 | `worker/` | The Cloudflare Worker. Each game room is a Durable Object that holds the game, applies every action with the shared rules and sends the new state to both players. |
 
 Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`, `editCharacter`, `addCharacter`, `removeCharacter`, `loadCharacters`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
