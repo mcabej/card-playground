@@ -6,7 +6,7 @@ import type { RandomResult } from '../../shared/game.ts'
  * clock set back would otherwise hide every new result until it caught up.
  */
 export interface Seen {
-  /** The number of the newest result seen, or null before any. */
+  /** The number of the newest result seen on this connection, or null before any. */
   lastN: number | null
   /** Waiting for the first state of a connection, which sets what counts as old. */
   waiting: boolean
@@ -14,25 +14,23 @@ export interface Seen {
 
 export const startSeen = (): Seen => ({ lastN: null, waiting: true })
 
-const remember = (seen: Seen, result: RandomResult): Seen => ({
-  lastN: seen.lastN === null ? result.n : Math.max(seen.lastN, result.n),
-  waiting: false,
-})
-
 /**
  * Takes the newest result in a state and says whether it is news to show. The first state of each
  * connection (practice mode has one) is old news, so opening, reloading or reconnecting never
- * replays a result. After that, a result is new when its number is above every one seen, so an undo
+ * replays a result, and its number is the mark from then on. After that, a result is new when its
+ * number is above every one seen on this connection, so an undo
  * that brings an older result back, or the same state arriving twice, shows nothing, and a result
  * made later always shows. Returns the same `seen` when nothing changed, so a render can call it freely.
  */
 export function notice(seen: Seen, result: RandomResult | null, connected: boolean): { seen: Seen; show: RandomResult | null } {
   if (!connected) return { seen: seen.waiting ? seen : { ...seen, waiting: true }, show: null }
   if (seen.waiting) {
-    return { seen: result ? remember(seen, result) : { ...seen, waiting: false }, show: null }
+    // The mark starts over with each connection: the room may have expired meanwhile and be counting from low again.
+    return { seen: { lastN: result ? result.n : null, waiting: false }, show: null }
   }
-  if (!result || (seen.lastN !== null && result.n <= seen.lastN)) return { seen, show: null }
-  return { seen: remember(seen, result), show: result }
+  // 0 is a result stored before results were numbered: old, whatever the mark.
+  if (!result || result.n === 0 || (seen.lastN !== null && result.n <= seen.lastN)) return { seen, show: null }
+  return { seen: { lastN: result.n, waiting: false }, show: result }
 }
 
 /** The banner: what it has seen, and the result it is showing, if any. */

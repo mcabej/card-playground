@@ -72,6 +72,37 @@ describe('notice', () => {
     expect(shown).toEqual(['rr-a', 'rr-c'])
   })
 
+  it('takes the first state of a new connection as the mark, even when it is lower (the room expired and started over)', () => {
+    const { shown } = run([
+      { result: null },
+      { result: result('rr-a', 57) },
+      { result: null, connected: false },
+      // A fresh room: its numbers start low again.
+      { result: result('rr-new1', 20) },
+      { result: result('rr-new2', 21) },
+      { result: result('rr-new3', 22) },
+    ])
+    expect(shown).toEqual(['rr-a', 'rr-new2', 'rr-new3'])
+    // A fresh room with no result yet: its first roll shows, however low.
+    expect(run([{ result: null }, { result: result('rr-a', 57) }, { result: null, connected: false }, { result: null }, { result: result('rr-b', 3) }]).shown).toEqual(['rr-a', 'rr-b'])
+  })
+
+  it('still shows nothing on a reconnect followed by an undo back to an older result', () => {
+    const { shown } = run([
+      { result: null },
+      { result: result('rr-x', 10) },
+      { result: result('rr-x', 10), connected: false },
+      { result: result('rr-y', 11) },
+      { result: result('rr-x', 10) },
+    ])
+    expect(shown).toEqual(['rr-x'])
+  })
+
+  it('never shows a result numbered 0 (stored before numbering), even before any mark', () => {
+    // A room whose table has no result, and whose undo brings back an unnumbered roll.
+    expect(run([{ result: null }, { result: result('rr-legacy', 0) }]).shown).toEqual([])
+  })
+
   it('shows nothing while disconnected', () => {
     expect(run([{ result: null }, { result: result('rr-a', 10), connected: false }]).shown).toEqual([])
   })
