@@ -64,6 +64,18 @@ A room is deleted after 3 hours idle, and every new room starts with the sample 
 
 Saved sets live only in the browser that saved them, and private browsing may not keep them. Export a file for anything you want to keep for sure.
 
+## Scenarios
+
+A scenario is the whole table saved once ("turn 5, both boards full, Mage at 2 HP") to come back to: the characters, every setting, the markers and trackers, the turn marker and where every card is. It keeps nothing about the players: no names, log or results.
+
+- In a room, scenarios are saved in the room, for both players. Either player can save the table under a name, load, rename or delete any saved one, and both see the same list (name, when it was saved and who saved it). A room keeps up to 10, and two can't share a name. They are deleted with the room, after 3 hours idle.
+- Loading replaces the table for both players, as a move of the player who loaded it: it is in the game log, and that player can undo it. Decks are shuffled on loading, so nobody knows what comes next from having played it before.
+- A saved scenario holds both players' hands and decks, so a room never sends one to a browser: each player only ever sees their own view of the loaded table. That is why a room's scenarios can't be exported.
+- In practice mode, scenarios are saved in this browser (up to 10, and private browsing may not keep them), and each can be exported as a `.json` file. A scenario file can be imported in practice mode or in a room.
+- A save, load, rename or delete that can't be done says why.
+
+Card ids never go back, not on undo, a new game, a card set or a scenario: a move the other browser sent just before can't land on a different card that took an old id.
+
 ## Run it
 
 ```sh

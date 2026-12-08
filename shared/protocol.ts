@@ -36,6 +36,7 @@ import {
   type ZoneId,
 } from './game.ts'
 import { parseScenario } from './scenario.ts'
+import { isSavedScenarioId, MAX_SENT_SCENARIO_NAME, type SavedScenarioInfo } from './savedScenarios.ts'
 
 export type ClientMessage =
   /** Sent on every (re)connect. `token` identifies this browser, so it gets its seat back. */
@@ -47,6 +48,14 @@ export type ClientMessage =
    * made by the browser, so it can tell its own request's question, reply and result from any other.
    */
   | { type: 'askAi'; id: string; text: string; passcode: string }
+  /**
+   * The room's saved scenarios. Save keeps the room's whole table under a name; load replaces the
+   * table with a saved one, as this seat's move. The room checks the name and answers with `scenarioResult`.
+   */
+  | { type: 'saveScenario'; name: string }
+  | { type: 'loadSavedScenario'; id: string }
+  | { type: 'renameSavedScenario'; id: string; name: string }
+  | { type: 'deleteSavedScenario'; id: string }
 
 /** Longest request to the AI helper a player may type. */
 export const MAX_AI_TEXT = 500
@@ -127,6 +136,10 @@ export type ServerMessage =
     }
   /** The answer to this browser's own request (`id` is the request's): done, or why it failed. */
   | { type: 'aiResult'; id: string; ok: boolean; reason: AiReason; message: string; changes: number }
+  /** The room's saved scenarios, newest first: names and dates only, never what is in them. Sent on joining and whenever it changes. */
+  | { type: 'scenarios'; list: SavedScenarioInfo[] }
+  /** The answer to this browser's last save, load, rename or delete of a saved scenario: done, or why not, in plain words. */
+  | { type: 'scenarioResult'; ok: boolean; message: string }
 
 const ROOM_ID = /^[a-z0-9]{4,12}$/
 
@@ -170,6 +183,13 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       const action = parseAction(value.action)
       return action ? { type: 'action', action } : null
     }
+    case 'saveScenario':
+      return isName(value.name) ? { type: 'saveScenario', name: value.name } : null
+    case 'loadSavedScenario':
+    case 'deleteSavedScenario':
+      return isSavedScenarioId(value.id) ? { type: value.type, id: value.id } : null
+    case 'renameSavedScenario':
+      return isSavedScenarioId(value.id) && isName(value.name) ? { type: 'renameSavedScenario', id: value.id, name: value.name } : null
     case 'askAi': {
       const text = typeof value.text === 'string' ? value.text.trim() : ''
       if (!text || text.length > MAX_AI_TEXT || !isShortString(value.passcode, MAX_AI_PASSCODE) || !isAiRequestId(value.id)) return null
@@ -357,6 +377,11 @@ function parseAction(value: unknown): Action | null {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** A scenario name as typed. The room cleans it and says what is wrong with it, so only its type and a generous length are checked here. */
+function isName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_SENT_SCENARIO_NAME
 }
 
 function isShortString(value: unknown, max: number): value is string {

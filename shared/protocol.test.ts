@@ -5,6 +5,7 @@ import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DIC
 import { createGame } from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
 import { scenarioFromState } from './scenario.ts'
+import { MAX_SENT_SCENARIO_NAME } from './savedScenarios.ts'
 
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
@@ -496,5 +497,30 @@ describe('loading a scenario', () => {
     const parsed = parseClientMessage(message)
     expect(parsed).not.toBeNull()
     expect(JSON.stringify(parsed).length).toBe(message.length)
+  })
+})
+
+describe('saved scenario messages', () => {
+  const id = 'sc-abcdefgh1234'
+  it('accepts a save, load, rename and delete', () => {
+    expect(parse({ type: 'saveScenario', name: ' Turn 5 ', extra: 1 })).toEqual({ type: 'saveScenario', name: ' Turn 5 ' })
+    expect(parse({ type: 'loadSavedScenario', id })).toEqual({ type: 'loadSavedScenario', id })
+    expect(parse({ type: 'renameSavedScenario', id, name: 'Late game' })).toEqual({ type: 'renameSavedScenario', id, name: 'Late game' })
+    expect(parse({ type: 'deleteSavedScenario', id })).toEqual({ type: 'deleteSavedScenario', id })
+    // A name that is empty or a little too long still reaches the room, which says what is wrong with it.
+    expect(parse({ type: 'saveScenario', name: '' })).not.toBeNull()
+    expect(parse({ type: 'saveScenario', name: 'x'.repeat(MAX_SENT_SCENARIO_NAME) })).not.toBeNull()
+  })
+
+  it('rejects loose ones', () => {
+    expect(parse({ type: 'saveScenario' })).toBeNull()
+    expect(parse({ type: 'saveScenario', name: 7 })).toBeNull()
+    expect(parse({ type: 'saveScenario', name: 'x'.repeat(MAX_SENT_SCENARIO_NAME + 1) })).toBeNull()
+    for (const bad of [undefined, '', 'scenario:sc-abcdefgh', '../x', '__proto__', 'sc-' + 'a'.repeat(40)]) {
+      expect(parse({ type: 'loadSavedScenario', id: bad })).toBeNull()
+      expect(parse({ type: 'deleteSavedScenario', id: bad })).toBeNull()
+      expect(parse({ type: 'renameSavedScenario', id: bad, name: 'X' })).toBeNull()
+    }
+    expect(parse({ type: 'renameSavedScenario', id })).toBeNull()
   })
 })

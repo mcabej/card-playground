@@ -5,6 +5,7 @@ import {
   SEATS,
   upgradeGame,
   viewFor,
+  type Action,
   type ActionContext,
   type GameState,
   type Seat,
@@ -13,6 +14,20 @@ import { runAiRequest } from '../shared/aiHelper.ts'
 import { HISTORY_PREFIX, keyLegacyHistory, pushHistory, restoreSnapshot, type StoredEntry } from '../shared/history.ts'
 import { isRoomId, parseClientMessage, type AiEntry, type AiReason, type ServerMessage } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
+import {
+  addSaved,
+  checkNewSaved,
+  readSavedList,
+  removeSaved,
+  renameSaved,
+  SAVED_GONE,
+  SAVED_SCENARIOS_KEY,
+  savedScenarioKey,
+  newSavedScenarioId,
+  type SavedListChange,
+  type SavedScenarioInfo,
+} from '../shared/savedScenarios.ts'
+import { parseScenario, scenarioFromState } from '../shared/scenario.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
 import { addEntry, loadTranscript } from './transcript.ts'
 
@@ -100,11 +115,16 @@ export class GameRoom extends DurableObject<Env> {
   private aiSeat: Seat | null = null
   /** Seats whose passcode is being checked. Only one check per seat at a time, so a burst can't race the lock. */
   private checking = new Set<Seat>()
+  /**
+   * The saved scenarios' names and dates. Each one's contents are stored under its own key and read
+   * only to load it, so waking the room never reads them, and they never go to a browser.
+   */
+  private savedScenarios: SavedScenarioInfo[] = []
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     ctx.blockConcurrencyWhile(async () => {
-      const stored = await ctx.storage.get(['game', 'history', 'seats', 'ai:transcript', 'ai:guard'])
+      const stored = await ctx.storage.get(['game', 'history', 'seats', 'ai:transcript', 'ai:guard', SAVED_SCENARIOS_KEY])
       const saved = stored.get('game') as GameState | undefined
       this.game = saved ? upgradeGame(saved) : newGame()
       const legacy = stored.get('history') as HistoryEntry[] | undefined
@@ -125,6 +145,7 @@ export class GameRoom extends DurableObject<Env> {
       this.history = history.map(({ key, value }) => ({ key, value: { ...value, state: upgradeGame(value.state) } }))
       this.seats = (stored.get('seats') as Record<Seat, string | null> | undefined) ?? { p1: null, p2: null }
       this.aiGuard = loadAiGuard(stored.get('ai:guard'))
+      this.savedScenarios = readSavedList(stored.get(SAVED_SCENARIOS_KEY))
       // A question with no answer gets one: the room restarted while the AI was working on it.
       this.transcript = loadTranscript(stored.get('ai:transcript') as AiEntry[] | undefined)
     })
@@ -146,13 +167,14 @@ export class GameRoom extends DurableObject<Env> {
       await this.keepAlive()
       return
     }
-    // Removes the game, history and seats. The room code then opens a fresh game.
+    // Removes the game, history, seats, chat and saved scenarios. The room code then opens a fresh game.
     await this.ctx.storage.deleteAll()
     this.game = newGame()
     this.history = []
     this.seats = { p1: null, p2: null }
     this.transcript = []
     this.aiGuard = newAiGuard()
+    this.savedScenarios = []
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
@@ -173,6 +195,7 @@ export class GameRoom extends DurableObject<Env> {
       if (saved) this.game = named
       this.broadcast()
       this.sendAi(ws)
+      this.sendScenarios(ws)
       if (saved) await this.keepAliveAfterSave()
       return
     }
@@ -203,11 +226,27 @@ export class GameRoom extends DurableObject<Env> {
       return
     }
 
-    const next = applyAction(this.game, message.action, this.context(seat))
+    switch (message.type) {
+      case 'saveScenario':
+        return this.saveScenario(ws, seat, message.name)
+      case 'loadSavedScenario':
+        return this.loadSavedScenario(ws, seat, message.id)
+      case 'renameSavedScenario':
+        return this.changeSavedList(ws, renameSaved(this.savedScenarios, message.id, message.name), 'Renamed.')
+      case 'deleteSavedScenario':
+        return this.changeSavedList(ws, removeSaved(this.savedScenarios, message.id), 'Deleted.', message.id)
+    }
+
+    await this.play(ws, seat, message.action)
+  }
+
+  /** Applies a seat's move, stores it with an undo step, and sends the new game to everyone. False when nothing changed. */
+  private async play(ws: WebSocket, seat: Seat, action: Action): Promise<boolean> {
+    const next = applyAction(this.game, action, this.context(seat))
     if (next === this.game) {
       // Not allowed or no change. Resend the state so this browser is back in step.
       this.sendState(ws)
-      return
+      return false
     }
     const { history, dropped } = pushHistory(this.history, { state: this.game, by: seat })
     const added = history.at(-1)!
@@ -219,12 +258,67 @@ export class GameRoom extends DurableObject<Env> {
     })
     if (!saved) {
       this.sendState(ws)
-      return
+      return false
     }
     this.history = history
     this.game = next
     this.broadcast()
     await this.keepAliveAfterSave()
+    return true
+  }
+
+  /**
+   * Saves the room's whole table (never a player's view, which has hidden cards blanked) under a
+   * name. The contents get a key of their own and the list another, written together.
+   */
+  private async saveScenario(ws: WebSocket, seat: Seat, name: string) {
+    const checked = checkNewSaved(this.savedScenarios, name)
+    if (!checked.ok) return this.scenarioResult(ws, false, checked.error)
+    const scenario = scenarioFromState(this.game, checked.name)
+    if (!scenario) return this.scenarioResult(ws, false, 'This table could not be saved as a scenario.')
+    const info: SavedScenarioInfo = { id: newSavedScenarioId(), name: checked.name, savedAt: Date.now(), by: seat }
+    const added = addSaved(this.savedScenarios, info)
+    if (!added.ok) return this.scenarioResult(ws, false, added.error)
+    const saved = this.save(() => {
+      this.ctx.storage.kv.put(savedScenarioKey(info.id), scenario)
+      this.ctx.storage.kv.put(SAVED_SCENARIOS_KEY, added.list)
+    })
+    if (!saved) return this.scenarioResult(ws, false, 'Saving went wrong. Try again.')
+    this.savedScenarios = added.list
+    this.broadcastScenarios()
+    this.scenarioResult(ws, true, `Saved "${info.name}".`)
+    await this.keepAliveAfterSave()
+  }
+
+  /** Loads a saved scenario as this seat's move, so it is in the log and this seat can undo it. */
+  private async loadSavedScenario(ws: WebSocket, seat: Seat, id: string) {
+    const info = this.savedScenarios.find((saved) => saved.id === id)
+    if (!info) return this.scenarioResult(ws, false, SAVED_GONE)
+    // Checked again, so one stored by an older version that no longer fits is refused, not half loaded.
+    const scenario = parseScenario(this.ctx.storage.kv.get(savedScenarioKey(id)))
+    if (!scenario) return this.scenarioResult(ws, false, 'This saved scenario can no longer be loaded. Delete it and save it again.')
+    // Under its name in the list, which a rename may have changed since it was saved.
+    const loaded = await this.play(ws, seat, { type: 'loadScenario', scenario: { ...scenario, name: info.name } })
+    this.scenarioResult(ws, loaded, loaded ? `Loaded "${info.name}".` : 'Loading went wrong. Try again.')
+  }
+
+  /** Stores a renamed or shorter list (and drops a deleted scenario's contents) and tells both players. */
+  private async changeSavedList(ws: WebSocket, change: SavedListChange, done: string, deleted?: string) {
+    if (!change.ok) return this.scenarioResult(ws, false, change.error)
+    const saved = this.save(() => {
+      this.ctx.storage.kv.put(SAVED_SCENARIOS_KEY, change.list)
+      if (deleted) this.ctx.storage.kv.delete(savedScenarioKey(deleted))
+    })
+    if (!saved) return this.scenarioResult(ws, false, 'Something went wrong. Try again.')
+    this.savedScenarios = change.list
+    this.broadcastScenarios()
+    this.scenarioResult(ws, true, done)
+    await this.keepAliveAfterSave()
+  }
+
+  /** Only to the browser that asked: the other player sees the list change, not why. */
+  private scenarioResult(ws: WebSocket, ok: boolean, message: string) {
+    this.send(ws, { type: 'scenarioResult', ok, message })
   }
 
   async webSocketClose(ws: WebSocket) {
@@ -429,6 +523,15 @@ export class GameRoom extends DurableObject<Env> {
 
   private broadcastAi() {
     for (const ws of this.ctx.getWebSockets()) this.sendAi(ws)
+  }
+
+  private broadcastScenarios() {
+    for (const ws of this.ctx.getWebSockets()) this.sendScenarios(ws)
+  }
+
+  private sendScenarios(ws: WebSocket) {
+    if (!(ws.deserializeAttachment() as SocketInfo).seat) return
+    this.send(ws, { type: 'scenarios', list: this.savedScenarios })
   }
 
   private sendAi(ws: WebSocket) {

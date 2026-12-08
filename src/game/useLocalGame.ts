@@ -3,6 +3,7 @@ import { applyAction, createGame, type Action, type GameState, type Seat } from 
 import { restoreSnapshot } from '../../shared/history.ts'
 import type { AiEntry, ServerMessage } from '../../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../../shared/sampleCharacters.ts'
+import { useLocalScenarios, type SavedScenarios } from './savedScenarios.ts'
 
 /** What the board needs from a game, wherever the game actually runs. */
 export interface GameApi {
@@ -12,6 +13,8 @@ export interface GameApi {
   canUndo: boolean
   /** The AI helper chat. Null where there is no room to run it (a practice game). */
   ai: AiChat | null
+  /** Saved scenarios: the room's in a room, this browser's in practice. */
+  scenarios: SavedScenarios
 }
 
 /** The AI helper, as the room tells this browser about it. */
@@ -61,5 +64,7 @@ export function useLocalGame(seat: Seat): GameApi {
     [],
   )
 
-  return { state: history.present, dispatch, undo, canUndo: history.past.length > 0, ai: null }
+  const scenarios = useLocalScenarios(history.present, dispatch)
+
+  return { state: history.present, dispatch, undo, canUndo: history.past.length > 0, ai: null, scenarios }
 }
