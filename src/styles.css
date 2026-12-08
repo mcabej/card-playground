@@ -2365,21 +2365,55 @@ button {
 }
 
 .card-markers {
-  /* Chips grow with the card, so three still fit across the smallest one. */
+  /* Chips grow with the card. */
   --chip: clamp(13px, calc(var(--card-h) * 0.15), 18px);
   position: absolute;
-  top: 19px;
-  left: 3px;
-  right: 3px;
-  display: flex;
-  gap: 2px;
+  top: 17px;
+  left: 1px;
+  right: 1px;
+  /* Its own width picks the set of chips that fits, below. Room for the chips' ring, and nothing past it: a chip never spills off the card. */
+  container-type: inline-size;
+  padding: 2px;
+  overflow: hidden;
   pointer-events: none;
 }
 
 .card-sm .card-markers {
   --chip: clamp(13px, calc(var(--card-sm-h) * 0.15), 16px);
-  top: 17px;
-  left: 2px;
+  top: 15px;
+  left: 0;
+}
+
+/* The chips come in sets of three, two and one (CardMarkers): the biggest that fits shows. */
+.card-markers-set {
+  display: none;
+  gap: 2px;
+}
+
+.card-markers-set:first-child {
+  display: flex;
+}
+
+/* Three chips of two digits need about this much; under it, two. */
+@container (max-width: 58px) {
+  .card-markers-set:first-child {
+    display: none;
+  }
+
+  .card-markers-set.is-2 {
+    display: flex;
+  }
+}
+
+/* Two chips of "9+" need about this much; under it, one (or "+3" for three markers). */
+@container (max-width: 36px) {
+  .card-markers-set.is-2 {
+    display: none;
+  }
+
+  .card-markers-set.is-1 {
+    display: flex;
+  }
 }
 
 .marker-chip {
