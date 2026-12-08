@@ -1,8 +1,9 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { cleanScenarioName, type GameState, type Seat } from '../../shared/game.ts'
 import { MAX_SAVED_SCENARIOS, SCENARIO_NAME_MAX, type SavedScenarioInfo } from '../../shared/savedScenarios.ts'
 import { MAX_SCENARIO_FILE_LENGTH, parseScenarioFile, scenarioFileName, type Scenario } from '../../shared/scenario.ts'
 import type { SavedScenarios } from '../game/savedScenarios.ts'
+import { outcomeOf, settle, waitingFor, type Asked, type Message, type Pending, type Where } from './scenariosSettle.ts'
 
 interface Props {
   scenarios: SavedScenarios
@@ -13,23 +14,10 @@ interface Props {
 }
 
 /**
- * The request waiting for its outcome. The hook's `error` doesn't say which request it is about,
- * so the sheet remembers what it asked for and checks the list or the table once `busy` clears.
+ * The one second step open at a time. A saved scenario's keeps the name it showed, so a rename by
+ * the other player meanwhile closes it instead of loading or deleting under a name nobody read.
  */
-type Pending =
-  | { kind: 'save'; name: string }
-  | { kind: 'load'; id: string; table: GameState }
-  | { kind: 'rename'; id: string; name: string }
-  | { kind: 'delete'; id: string }
-  | { kind: 'download'; id: string; file: string }
-  | { kind: 'file' }
-
-/** The one second step open at a time. */
-type Confirm = { kind: 'load'; id: string } | { kind: 'delete'; id: string } | { kind: 'file'; scenario: Scenario }
-
-/** Where a message shows: under the name box, under a row, or under the file button. */
-type Where = 'save' | 'file' | { id: string }
-type Message = { at: Where; kind: 'done' | 'error'; text: string }
+type Confirm = { kind: 'load' | 'delete'; id: string; name: string } | { kind: 'file'; scenario: Scenario }
 
 /**
  * Bytes a file may have before it is read at all. The parser counts characters, and one character
@@ -37,59 +25,59 @@ type Message = { at: Where; kind: 'done' | 'error'; text: string }
  */
 const MAX_FILE_BYTES = MAX_SCENARIO_FILE_LENGTH * 4
 
-const NO_ANSWER = 'The room did not answer, as the connection dropped. Check the list, then try again.'
-
 /** Save the whole table under a name and bring it back later, for both players. */
 export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
-  const { list, busy } = scenarios
+  const { list, busy, result } = scenarios
   // A room never sends a scenario to a browser, so only practice mode can download one.
   const inRoom = scenarios.exportFile === null
   const full = list.length >= MAX_SAVED_SCENARIOS
   const [name, setName] = useState(() => suggestName(state, list))
-  const [pending, setPending] = useState<Pending | null>(null)
+  // Opened while a request from before is still out (the sheet was closed meanwhile): show how it ends.
+  const [pending, setPending] = useState<Pending | null>(() =>
+    busy ? { asked: { what: 'earlier' }, waiting: { kind: 'earlier', after: result?.id ?? null } } : null,
+  )
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const [message, setMessage] = useState<Message | null>(null)
   const [closing, setClosing] = useState(false)
+  // Set in the tap itself, so a second tap before the next render sends nothing.
+  const inFlight = useRef(false)
+  // Only the latest file pick may open a confirmation; opening any other one makes older picks stale.
+  const pickCount = useRef(0)
   const now = useNow()
-  const slow = useSlow(busy)
 
-  // The other player can delete a scenario that is open here.
+  // The other player can delete or rename a scenario that is open here.
   if (renaming && !list.some((saved) => saved.id === renaming.id)) setRenaming(null)
-  if (confirm && confirm.kind !== 'file' && !list.some((saved) => saved.id === confirm.id)) setConfirm(null)
-
-  // The answer is in: busy has cleared (at once in practice mode). In a room the list and the
-  // table arrive before the answer, so a request that worked shows there by now.
-  if (pending && !busy) {
-    setPending(null)
-    const error = scenarios.error
-    if (pending.kind === 'save') {
-      if (error) setMessage({ at: 'save', kind: 'error', text: error })
-      else if (list.some((saved) => saved.name === pending.name)) {
-        setMessage({ at: 'save', kind: 'done', text: `Saved "${pending.name}".` })
-        setName(suggestName(state, list))
-      } else setMessage({ at: 'save', kind: 'error', text: NO_ANSWER })
-    } else if (pending.kind === 'load') {
-      if (error) setMessage({ at: { id: pending.id }, kind: 'error', text: error })
-      // Loaded: close, so the table it brought back is in view.
-      else if (state !== pending.table) setClosing(true)
-      else setMessage({ at: { id: pending.id }, kind: 'error', text: NO_ANSWER })
-    } else if (pending.kind === 'rename') {
-      if (error) setMessage({ at: { id: pending.id }, kind: 'error', text: error })
-      else if (list.some((saved) => saved.id === pending.id && saved.name === pending.name)) setRenaming(null)
-      else setMessage({ at: { id: pending.id }, kind: 'error', text: NO_ANSWER })
-    } else if (pending.kind === 'delete') {
-      if (error) setMessage({ at: { id: pending.id }, kind: 'error', text: error })
-      else if (list.some((saved) => saved.id === pending.id)) setMessage({ at: { id: pending.id }, kind: 'error', text: NO_ANSWER })
-    } else if (pending.kind === 'download') {
+  if (confirm && confirm.kind !== 'file') {
+    const row = list.find((saved) => saved.id === confirm.id)
+    if (!row || row.name !== confirm.name) {
+      setConfirm(null)
       setMessage(
-        error
-          ? { at: { id: pending.id }, kind: 'error', text: error }
-          : { at: { id: pending.id }, kind: 'done', text: `Downloaded as ${pending.file}.` },
+        row
+          ? { at: { id: row.id }, kind: 'error', text: `"${confirm.name}" was renamed meanwhile. Tap ${confirm.kind === 'load' ? 'Load' : 'Delete'} again if you still want to.` }
+          : { at: 'list', kind: 'error', text: `"${confirm.name}" was deleted meanwhile.` },
       )
-    } else if (error) setMessage({ at: 'file', kind: 'error', text: error })
-    else setClosing(true)
+    }
   }
+
+  // Ends what the sheet waits for, only on the hook's result for it.
+  if (pending) {
+    const outcome = outcomeOf(pending.waiting, result)
+    if (outcome) {
+      const settled = settle(pending.asked, outcome)
+      setPending(null)
+      setMessage(settled.message)
+      if (settled.newName) setName(suggestName(state, list))
+      if (settled.endRename) setRenaming(null)
+      if (settled.close) setClosing(true)
+    }
+  }
+
+  // After every commit, not on a change of `pending`: one that settles in the render it starts in
+  // goes from null to null.
+  useEffect(() => {
+    if (!pending) inFlight.current = false
+  })
 
   useEffect(() => {
     if (closing) onClose()
@@ -101,54 +89,65 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  /** Starts a request. Nothing else is sent until it is answered. */
-  const start = (next: Pending, send: () => void) => {
+  /** Sends one request and waits for its own result. Nothing else is sent until it ends. */
+  const start = (asked: Asked, send: () => number | null | void) => {
+    if (inFlight.current || busy) return
+    inFlight.current = true
+    pickCount.current++
     setMessage(null)
     setConfirm(null)
-    setPending(next)
-    send()
+    const before = result
+    const id = send()
+    // A void call (a file load, a download) has no number: it is done by the next render.
+    setPending({ asked, waiting: id === undefined ? { kind: 'now', after: before?.id ?? null } : waitingFor(id, before) })
+  }
+
+  /** Opens a second step, which a file read still under way may no longer replace. */
+  const ask = (next: Confirm) => {
+    pickCount.current++
+    setMessage(null)
+    setRenaming(null)
+    setConfirm(next)
   }
 
   const save = (event: FormEvent) => {
     event.preventDefault()
-    if (busy || pending) return
-    // Under the cleaned name, which is what the list will show.
-    start({ kind: 'save', name: cleanScenarioName(name) ?? '' }, () => scenarios.save(name))
+    start({ what: 'save' }, () => scenarios.save(name))
   }
 
   const rename = (event: FormEvent) => {
     event.preventDefault()
-    if (!renaming || busy || pending) return
+    if (!renaming) return
     const current = list.find((saved) => saved.id === renaming.id)
-    const clean = cleanScenarioName(renaming.name)
-    if (clean && clean === current?.name) return setRenaming(null)
-    start({ kind: 'rename', id: renaming.id, name: clean ?? '' }, () => scenarios.rename(renaming.id, renaming.name))
+    if (cleanScenarioName(renaming.name) === current?.name) return setRenaming(null)
+    start({ what: 'rename', id: renaming.id }, () => scenarios.rename(renaming.id, renaming.name))
   }
 
   const pickFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.target
-    setConfirm(null)
+    const pick = ++pickCount.current
+    // A later pick or a confirmation opened meanwhile wins: this read then shows nothing.
+    const show = (next: () => void) => pick === pickCount.current && next()
+    setConfirm((open) => (open?.kind === 'file' ? null : open))
     setMessage(null)
     try {
       const file = input.files?.[0]
       if (!file) return
       if (file.size > MAX_FILE_BYTES) {
-        setMessage({ at: 'file', kind: 'error', text: 'This file is too big to be a scenario.' })
-        return
+        return show(() => setMessage({ at: 'file', kind: 'error', text: 'This file is too big to be a scenario.' }))
       }
       let text: string
       try {
         text = await file.text()
       } catch {
-        setMessage({ at: 'file', kind: 'error', text: 'This file could not be read.' })
-        return
+        return show(() => setMessage({ at: 'file', kind: 'error', text: 'This file could not be read.' }))
       }
-      const result = parseScenarioFile(text)
-      if (!result.ok) {
-        setMessage({ at: 'file', kind: 'error', text: `${result.error}.` })
-        return
-      }
-      setConfirm({ kind: 'file', scenario: result.scenario })
+      const read = parseScenarioFile(text)
+      if (!read.ok) return show(() => setMessage({ at: 'file', kind: 'error', text: `${read.error}.` }))
+      show(() => {
+        setRenaming(null)
+        setConfirm({ kind: 'file', scenario: read.scenario })
+      })
     } finally {
       // Cleared only after reading (iOS Safari can lose the file if it is cleared sooner), so
       // choosing the same file again still counts as a change.
@@ -160,7 +159,9 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
   const savedWhere = inRoom ? 'this room' : 'this browser'
   const messageAt = (at: Where) => {
     if (!message) return null
-    const same = typeof at === 'string' ? message.at === at : typeof message.at !== 'string' && message.at.id === at.id
+    // A row's message whose row is gone (deleted meanwhile) shows under the list instead.
+    const shownAt = typeof message.at !== 'string' && !list.some((saved) => saved.id === (message.at as { id: string }).id) ? 'list' : message.at
+    const same = typeof at === 'string' ? shownAt === at : typeof shownAt !== 'string' && shownAt.id === at.id
     if (!same) return null
     return (
       <p className={`sheet-note set-notice scenarios-notice is-${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
@@ -168,6 +169,9 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
       </p>
     )
   }
+  const doing = (what: Asked['what'], id?: string) =>
+    pending?.asked.what === what && (id === undefined || ('id' in pending.asked && pending.asked.id === id))
+
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
@@ -186,11 +190,10 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
           {busy && (
             <p className="scenarios-busy" role="status">
               <span className="ai-dots" aria-hidden="true" />
-              {slow
-                ? 'Still waiting for the room. If nothing changes, check the connection or reload the page: what was saved stays in the room.'
-                : 'Waiting for the room…'}
+              Waiting for the room…
             </p>
           )}
+          {messageAt('top')}
 
           <section>
             <h3 className="sheet-subheading">Save the table now</h3>
@@ -210,7 +213,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                 />
               </label>
               <button type="submit" className="btn btn-primary set-save" disabled={waiting || full || !name.trim()}>
-                {pending?.kind === 'save' ? 'Saving…' : 'Save'}
+                {doing('save') ? 'Saving…' : 'Save'}
               </button>
             </form>
             {full && (
@@ -248,7 +251,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                         }}
                       />
                       <button type="submit" className="btn btn-primary" disabled={waiting || !renaming.name.trim()}>
-                        {pending?.kind === 'rename' ? 'Saving…' : 'Save'}
+                        {doing('rename') ? 'Saving…' : 'Save'}
                       </button>
                       <button type="button" className="btn btn-ghost" onClick={() => setRenaming(null)}>
                         Cancel
@@ -265,18 +268,17 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                           type="button"
                           className="btn"
                           disabled={waiting}
-                          onClick={() => {
-                            setMessage(null)
-                            setConfirm({ kind: 'load', id: saved.id })
-                          }}
+                          onClick={() => ask({ kind: 'load', id: saved.id, name: saved.name })}
                         >
-                          {pending?.kind === 'load' && pending.id === saved.id ? 'Loading…' : 'Load'}
+                          {doing('load', saved.id) ? 'Loading…' : 'Load'}
                         </button>
                         <button
                           type="button"
                           className="btn"
                           disabled={waiting}
                           onClick={() => {
+                            // A file read still under way may no longer open its confirmation over this.
+                            pickCount.current++
                             setConfirm(null)
                             setMessage(null)
                             setRenaming({ id: saved.id, name: saved.name })
@@ -292,7 +294,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                             onClick={() => {
                               const exportFile = scenarios.exportFile
                               if (exportFile) {
-                                start({ kind: 'download', id: saved.id, file: scenarioFileName(saved.name) }, () => exportFile(saved.id))
+                                start({ what: 'download', id: saved.id, file: scenarioFileName(saved.name) }, () => exportFile(saved.id))
                               }
                             }}
                           >
@@ -303,12 +305,9 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                           type="button"
                           className="btn btn-ghost"
                           disabled={waiting}
-                          onClick={() => {
-                            setMessage(null)
-                            setConfirm({ kind: 'delete', id: saved.id })
-                          }}
+                          onClick={() => ask({ kind: 'delete', id: saved.id, name: saved.name })}
                         >
-                          {pending?.kind === 'delete' && pending.id === saved.id ? 'Deleting…' : 'Delete'}
+                          {doing('delete', saved.id) ? 'Deleting…' : 'Delete'}
                         </button>
                       </div>
                     </>
@@ -318,7 +317,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                       name={saved.name}
                       inRoom={inRoom}
                       disabled={waiting}
-                      onLoad={() => start({ kind: 'load', id: saved.id, table: state }, () => scenarios.load(saved.id))}
+                      onLoad={() => start({ what: 'load', id: confirm.id }, () => scenarios.load(confirm.id))}
                       onCancel={() => setConfirm(null)}
                     />
                   )}
@@ -336,7 +335,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                           type="button"
                           className="btn btn-danger"
                           disabled={waiting}
-                          onClick={() => start({ kind: 'delete', id: saved.id }, () => scenarios.remove(saved.id))}
+                          onClick={() => start({ what: 'delete', id: confirm.id }, () => scenarios.remove(confirm.id))}
                         >
                           Delete
                         </button>
@@ -347,6 +346,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                 </li>
               ))}
             </ul>
+            {messageAt('list')}
           </section>
 
           <section>
@@ -366,7 +366,7 @@ export function ScenariosSheet({ scenarios, state, seat, onClose }: Props) {
                 disabled={waiting}
                 onLoad={() => {
                   const scenario = confirm.scenario
-                  start({ kind: 'file' }, () => scenarios.loadFile(scenario))
+                  start({ what: 'file' }, () => scenarios.loadFile(scenario))
                 }}
                 onCancel={() => setConfirm(null)}
               />
@@ -420,21 +420,6 @@ function useNow() {
     return () => clearInterval(timer)
   }, [])
   return now
-}
-
-/**
- * True once a request has waited 8 seconds. The hook clears `busy` when the socket drops, but an
- * open socket that never answers would wait forever, so say so instead of spinning quietly.
- */
-function useSlow(busy: boolean) {
-  const [slow, setSlow] = useState(false)
-  if (!busy && slow) setSlow(false)
-  useEffect(() => {
-    if (!busy) return
-    const timer = setTimeout(() => setSlow(true), 8000)
-    return () => clearTimeout(timer)
-  }, [busy])
-  return slow
 }
 
 const timeOfDay = (date: Date) => date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })

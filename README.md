@@ -125,7 +125,7 @@ A scenario is the whole table saved once ("turn 5, both boards full, Mage at 2 H
 - The list shows the newest first, with when each was saved and, in a room, who saved it, and how many there are ("7 of 10"). When it is full, it says to delete one first.
 - **Load** asks first, as it replaces the whole table for both players; **Undo** in the top bar brings the old table back. The screen closes after loading, so the table is in view. **Rename** edits the name in place. **Delete** asks first.
 - **Load from a file** reads a scenario file, says what is wrong with one that isn't a scenario or is too big, and asks before replacing the table. In practice mode each saved scenario also has **Download**; a room says why it has none.
-- In a room, one change to the list is sent at a time: the buttons wait while the room answers, and if the connection drops before the answer comes, the screen says so, so you can check the list and try again.
+- In a room, one change to the list is sent at a time: the buttons wait while the room answers, and if no answer comes within 10 seconds or the connection drops first, the screen says so, so you can check the list and try again. Closed and opened again while a change still waits, the screen shows how it ends.
 
 Card ids never go back, not on undo, a new game, a card set or a scenario: a move the other browser sent just before can't land on a different card that took an old id.
 
