@@ -36,6 +36,16 @@ export function MarkersSheet({ state, dispatch, onClose }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null)
   if (renaming && !types.some((t) => t.id === renaming.id)) setRenaming(null)
   if (confirming && !types.some((t) => t.id === confirming)) setConfirming(null)
+  // A refusal ("There is already a marker called Shield") may stop being true once a name in the list
+  // changes, say the other player renames or removes Shield: clear it rather than leave it wrong.
+  // By names, not by the list itself: a room sends a new list with every move.
+  const names = types.map((t) => `${t.id}:${t.name}`).join('\n')
+  const [namesSeen, setNamesSeen] = useState(names)
+  if (namesSeen !== names) {
+    setNamesSeen(names)
+    setError(null)
+    if (renaming?.error) setRenaming({ ...renaming, error: null })
+  }
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
