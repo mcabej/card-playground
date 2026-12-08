@@ -168,31 +168,9 @@ button {
   grid-column: 1 / -1;
 }
 
-/* With the panel beside it, a row of 5 or 6 slots is wider than the field: its cards shrink until it
-   fits, rather than spill over the side column. The field takes the table's size under another name,
-   since a variable can't be worked out from itself. The width left is the screen less the panel, the
-   side column, and the field's and row's padding and borders (34px); the slots have 8px gaps.
-   The panel sits beside the board only from 980px wide: 6 slots then get (980 - 320 - 250 - 34 - 40) / 6
-   = 56px, the smallest card that still reads. Narrower, it goes under the board (see below). */
-@media (min-width: 980px) {
-  .board.has-ai .battle {
-    --table-card-h: var(--card-h);
-  }
-
-  .board.has-ai:has(.slot:nth-child(5)) .field {
-    --card-h: min(var(--table-card-h), (100vw - var(--ai-w, 320px) - var(--side-w) - 34px - 32px) / 5 / 0.72);
-  }
-
-  .board.has-ai:has(.slot:nth-child(6)) .field {
-    --card-h: min(var(--table-card-h), (100vw - var(--ai-w, 320px) - var(--side-w) - 34px - 40px) / 6 / 0.72);
-  }
-
-  .board.has-ai:has(.slot:nth-child(5)) .field {
-    --card-w: calc(var(--card-h) * 0.72);
-    --card-sm-h: calc(var(--card-h) * 0.7);
-    --card-sm-w: calc(var(--card-sm-h) * 0.72);
-  }
-}
+/* With the panel beside it (from 980px wide), the battle is narrower. The board's cards are sized from
+   the room the battle really has (see the layout block at the end), so a row of 5 or 6 slots shrinks
+   to fit rather than spill over the side column. Narrower, the panel goes under the board (see below). */
 
 .ai-panel {
   display: flex;
@@ -3123,3 +3101,255 @@ button {
 }
 
 /* --- end results --- */
+
+/* --- layout --- */
+
+/* The battle measures its own box (cqw, cqh), so the board's cards fit whatever is around it: the top
+   bar and tracker strip, the AI panel beside or under it, the side column. */
+.battle {
+  container-type: size;
+}
+
+/* The board's cards are sized here from that box and the layout: --rows (rows on screen, both sides)
+   and --slots (slots per row) come from the battle screen. A card is as tall as the rows and the team
+   let it be, as narrow as a row of slots needs, never wider than the field (nothing scrolls sideways),
+   and no smaller than 78px tall (56px wide) unless the width forces it: then the field scrolls down
+   instead. Up: a row's padding, border and label (--row-chrome) and the gap after it. Across: the
+   field's and a row's padding and border (--row-side), and 8px between slots. Fixed: the field's
+   padding (16px), the band between the sides (18px) and the team's padding and label (34px). The
+   team's cards are 0.7 of a row's, but never under 78px tall either: --fit-h takes whichever of the
+   two leaves the rows less. */
+.field {
+  --row-chrome: 34px;
+  --field-gap: 6px;
+  --row-side: 34px;
+  --budget-h: 100cqh;
+  --budget-w: calc(100cqw - var(--side-w));
+  --fixed: calc(16px + 18px + 34px + 2 * var(--field-gap));
+  --rows-h: calc(var(--budget-h) - var(--fixed) - var(--rows, 4) * (var(--row-chrome) + var(--field-gap)));
+  --fit-h: min((var(--rows-h) - 78px) / var(--rows, 4), var(--rows-h) / (var(--rows, 4) + 0.7));
+  --fit-w: calc((var(--budget-w) - var(--row-side) - (var(--slots, 5) - 1) * 8px) / var(--slots, 5) / 0.72);
+  --card-h: max(40px, min(var(--fit-w), 180px, max(var(--fit-h), 78px)));
+  --card-w: calc(var(--card-h) * 0.72);
+  --card-sm-h: max(var(--card-h) * 0.7, 78px);
+  --card-sm-w: calc(var(--card-sm-h) * 0.72);
+  gap: var(--field-gap);
+  overflow-y: auto;
+}
+
+/* Three rows a side: each row's name goes up its left edge instead of above it, which leaves the
+   cards most of the height. The row's title attribute keeps the whole name. */
+.field.is-tight {
+  --row-chrome: 8px;
+  --field-gap: 4px;
+  --row-side: 50px;
+}
+
+.field.is-tight .zone-row {
+  display: flex;
+  align-items: center;
+  padding: 3px 6px 3px 4px;
+}
+
+.field.is-tight .zone-row > .zone-label {
+  display: block;
+  flex: none;
+  max-height: var(--card-h);
+  margin: 0 4px 0 0;
+  overflow: hidden;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The line between the two sides, with how many characters each has on the board. */
+.divider-band {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 18px;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.divider-band > span:not(.divider) {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.divider-band > .divider {
+  flex: 1 1 24px;
+  margin: 0;
+}
+
+.divider-band .is-full {
+  color: var(--accent);
+}
+
+/* Small cards in the side areas and piles keep a readable size too: they have the room. */
+.side {
+  --card-sm-h: max(var(--card-h) * 0.7, 78px);
+  --card-sm-w: calc(var(--card-sm-h) * 0.72);
+}
+
+/* A big number on a card goes to a line of its own (the art gives up the height), and past the card's
+   width is cut short rather than pushed out of it; the card's sheet has it whole. The stats' type and
+   padding shrink a little with the card, so everyday numbers still fit side by side. */
+.card-stats {
+  flex-wrap: wrap;
+  gap: 0 2px;
+  padding-inline: 3px;
+  font-size: min(11px, var(--card-w) * 0.18);
+}
+
+.card-sm .card-stats {
+  font-size: min(10px, var(--card-sm-w) * 0.18);
+}
+
+.card-stats .stat {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Extra piles: small stacks side by side in the side column, each opening to the full width. */
+.piles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+}
+
+.pile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 2px 6px 6px;
+}
+
+.pile.is-open {
+  grid-column: 1 / -1;
+}
+
+/* The name gets a line of its own, so "Player 2's Hand" still reads in a narrow tile. */
+.pile-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 2px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-align: left;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.pile-head:disabled {
+  cursor: default;
+}
+
+.pile-name {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pile-secret {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.pile-stack {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  min-width: 44px;
+  min-height: 44px;
+  /* Room for the cards drawn under the top one. */
+  padding: 0 6px 6px 0;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+}
+
+.pile-stack:disabled {
+  cursor: default;
+}
+
+.pile-stack.is-stacked > .card {
+  box-shadow:
+    3px 3px 0 -1px var(--surface-2),
+    3px 3px 0 0 var(--border),
+    6px 6px 0 -1px var(--surface-2),
+    6px 6px 0 0 var(--border);
+}
+
+.pile-empty {
+  display: grid;
+  place-items: center;
+  width: var(--card-sm-w);
+  height: var(--card-sm-h);
+  border: 2px dashed var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pile-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+/* A card this player may not see: the back only. */
+.card-back {
+  --role: var(--border);
+  background: repeating-linear-gradient(45deg, #343a4d 0 6px, #2a2e3d 6px 12px);
+}
+
+@media (max-width: 860px) {
+  /* The side areas sit under the board here, with at least some height, so the board gets about two
+     thirds of the screen; where it needs more for readable cards, the battle scrolls down. */
+  .field {
+    --budget-h: 66cqh;
+    --budget-w: 100cqw;
+  }
+
+  .battle {
+    grid-template-rows: auto minmax(160px, 1fr);
+    overflow-y: auto;
+  }
+
+  .side .piles {
+    grid-column: 1 / -1;
+  }
+
+  /* With the AI panel under the board too, the side areas already scroll below it: the board has the whole box. */
+  .board.has-ai .field {
+    --budget-h: 100cqh;
+  }
+}
+
+/* --- end layout --- */

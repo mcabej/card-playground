@@ -1,5 +1,5 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   boardFull,
   canMoveCard,
@@ -73,11 +73,12 @@ interface RowProps {
   className?: string
 }
 
-/** A Vanguard or Rearguard row: a fixed number of slots that cards lock into. */
+/** A board row (named by the layout): a fixed number of slots that cards lock into. */
 export function Row({ id, state, label, note, dragFrom, onSelect, className = '' }: RowProps) {
   const slots = Array.from({ length: state.slotsPerRow }, (_, slot) => slot)
   return (
-    <section className={`zone zone-md zone-row ${className}`}>
+    // The title keeps the whole name in reach where a tight board cuts the label short.
+    <section className={`zone zone-md zone-row ${className}`} title={label}>
       {/* No count badge: the slots already show how full the row is. */}
       <ZoneLabel label={label} count={0} note={note} />
       <div className="slots">
@@ -154,6 +155,8 @@ function DraggableCard({ cardId, state, size, readOnly = false, onSelect, onQuic
   const { setNodeRef, listeners, attributes, isDragging } = useDraggable({ id: cardId, disabled: locked })
   const card = state.cards[cardId]
   const def = state.defs[card.defId]
+  // A face-down card has no face to draw or move: only its back.
+  if (card.hidden || !def) return <CardBack />
   return (
     <button
       ref={setNodeRef}
@@ -173,5 +176,78 @@ function DraggableCard({ cardId, state, size, readOnly = false, onSelect, onQuic
     >
       <CharacterCard def={def} card={card} size={size} markerTypes={state.markerTypes} />
     </button>
+  )
+}
+
+/** The back of a card, for a card this player may not see. */
+export function CardBack() {
+  return <div className="card card-sm card-back" aria-hidden />
+}
+
+interface PileProps {
+  id: ZoneId
+  state: GameState
+  label: string
+  /** Secret from the other player (a secret pile): marked so its owner knows what the other player sees. */
+  secret: boolean
+  onSelect: (cardId: string) => void
+  className?: string
+}
+
+/**
+ * An extra pile, kept small: a stack showing the top card and a count, which a tap opens to show
+ * every card. Cards are dropped on the stack, and dragged out (or tapped to read) once it is open.
+ * A pile secret from this player shows only the back and the count, as the room sends nothing more.
+ */
+export function Pile({ id, state, label, secret, onSelect, className = '' }: PileProps) {
+  const seat = useSeat()
+  const [open, setOpen] = useState(false)
+  const { setNodeRef, isOver } = useDroppable({ id, disabled: !canUseZone(state, id, seat) })
+  const cards = state.zones[id]
+  // Practice can show a secret pile's faces, but they stay look-only, as in any secret zone.
+  const readOnly = isSecretFrom(state, id, seat)
+  const faceDown = cards.some((cardId) => state.cards[cardId].hidden)
+  const canOpen = !faceDown && cards.length > 0
+  const isOpen = open && canOpen
+  const top = cards.at(-1)
+  const count = cards.length === 1 ? '1 card' : `${cards.length} cards`
+  const toggle = () => setOpen(!isOpen)
+  return (
+    <section
+      ref={setNodeRef}
+      className={`zone pile${isOpen ? ' is-open' : ''}${isOver ? ' is-over' : ''} ${className}`}
+      aria-label={`${label}: ${count}${faceDown ? ', face down to you' : ''}`}
+    >
+      <button type="button" className="pile-head" disabled={!canOpen} aria-expanded={canOpen ? isOpen : undefined} onClick={toggle}>
+        <span className="pile-name" title={label}>
+          {label}
+        </span>
+        {secret && <span className="pile-secret">{readOnly || faceDown ? 'Face down' : 'Secret'}</span>}
+        <span className="zone-count">{cards.length}</span>
+      </button>
+      {isOpen ? (
+        <div className="pile-cards">
+          {cards.map((cardId) => (
+            <DraggableCard key={cardId} cardId={cardId} state={state} size="sm" readOnly={readOnly} onSelect={onSelect} />
+          ))}
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={`pile-stack${cards.length > 1 ? ' is-stacked' : ''}`}
+          disabled={!canOpen}
+          aria-label={canOpen ? `Open ${label}` : undefined}
+          onClick={toggle}
+        >
+          {top === undefined ? (
+            <span className="pile-empty">Empty</span>
+          ) : state.cards[top].hidden ? (
+            <CardBack />
+          ) : (
+            <CharacterCard def={state.defs[state.cards[top].defId]} card={state.cards[top]} size="sm" markerTypes={state.markerTypes} />
+          )}
+        </button>
+      )}
+    </section>
   )
 }
