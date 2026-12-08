@@ -11,26 +11,26 @@ import {
 import { useCallback, useRef, useState, type ReactNode } from 'react'
 import {
   BOARD_LIMIT_CHOICES,
-  boardCount,
   DRAFT_MODE_INFO,
   DRAFT_MODES,
   findZone,
   otherSeat,
+  SCREEN_SYNC_INFO,
+  SCREEN_SYNCS,
   SLOT_CHOICES,
-  reserveName,
-  reserveZone,
-  zoneId,
   type DraftMode,
+  type Screen,
+  type ScreenSync,
   type Seat,
 } from '../../shared/game.ts'
 import { parseDropId } from '../game/dropIds.ts'
 import { navigate } from '../game/router.ts'
 import { SeatContext } from '../game/seatContext.ts'
 import type { GameApi } from '../game/useLocalGame.ts'
+import { BattleScreen } from './BattleScreen.tsx'
 import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
-import { DraftPanel } from './DraftPanel.tsx'
-import { Row, Zone } from './Zone.tsx'
+import { DraftScreen } from './DraftScreen.tsx'
 
 interface Props {
   game: GameApi
@@ -39,6 +39,9 @@ interface Props {
   toolbar?: ReactNode
 }
 
+const SCREEN_NAMES: Record<Screen, string> = { draft: 'Draft', battle: 'Battle' }
+
+/** The table: a top bar, then the draft or the battle screen, whichever this player is on. */
 export function Board({ game, seat, toolbar }: Props) {
   const { state, dispatch } = game
   const opponent = otherSeat(seat)
@@ -68,14 +71,10 @@ export function Board({ game, seat, toolbar }: Props) {
   }, [])
   const closeSheet = useCallback(() => setSelected(null), [])
 
-  const me = state.players[seat].name
-  const them = state.players[opponent].name
+  const screen = state.players[seat].screen
   const draggedCard = dragging ? state.cards[dragging] : null
   const dragFrom = dragging ? findZone(state, dragging) : null
-
-  // Right-click on a team card undoes the draft: back to the shared pool, or the owner's own pool or deck.
-  const undraft = (cardId: string, owner: Seat) => dispatch({ type: 'move', cardId, to: reserveZone(state.mode, owner) })
-  const undraftHint = `Right-click a card to put it back in the ${reserveName(state.mode)}`
+  const together = state.screenSync === 'together'
 
   return (
     <SeatContext.Provider value={seat}>
@@ -87,13 +86,33 @@ export function Board({ game, seat, toolbar }: Props) {
         onDragEnd={onDragEnd}
         onDragCancel={() => setDragging(null)}
       >
-        <div className="board">
+        <div className={`board is-${screen}`}>
           <header className="topbar">
-            <h1 className="title">
-              <button type="button" className="title-button" onClick={() => navigate('/')}>
-                Playground
-              </button>
-            </h1>
+            <div className="topbar-start">
+              <h1 className="title">
+                <button type="button" className="title-button" onClick={() => navigate('/')}>
+                  Playground
+                </button>
+              </h1>
+              <div
+                className="segmented screen-switch"
+                role="group"
+                aria-label={together ? 'Screen for both players' : 'My screen'}
+                title={together ? 'Switches the screen for both players' : 'Switches only your own screen'}
+              >
+                {(['draft', 'battle'] as const).map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    className={option === screen ? 'is-active' : ''}
+                    aria-pressed={option === screen}
+                    onClick={() => dispatch({ type: 'setScreen', screen: option })}
+                  >
+                    {SCREEN_NAMES[option]}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="topbar-actions">
               {toolbar}
               <button type="button" className="btn" onClick={game.undo} disabled={!game.canUndo}>
@@ -105,59 +124,11 @@ export function Board({ game, seat, toolbar }: Props) {
             </div>
           </header>
 
-          <main className="field">
-            <Row id={zoneId(opponent, 'rearguard')} state={state} label={`${them} · Rearguard`} dragFrom={dragFrom} onSelect={select} className="zone-theirs" />
-            <Row id={zoneId(opponent, 'vanguard')} state={state} label={`${them} · Vanguard`} dragFrom={dragFrom} onSelect={select} className="zone-theirs" />
-            <div className="divider">
-              <span>
-                {them}: {boardCount(state, opponent)} / {state.boardLimit} on the board
-              </span>
-              <span className="divider-line" aria-hidden />
-              <span className={boardCount(state, seat) >= state.boardLimit ? 'is-full' : ''}>
-                Me: {boardCount(state, seat)} / {state.boardLimit} on the board
-              </span>
-            </div>
-            <Row id={zoneId(seat, 'vanguard')} state={state} label="My Vanguard" dragFrom={dragFrom} onSelect={select} />
-            <Row id={zoneId(seat, 'rearguard')} state={state} label="My Rearguard" dragFrom={dragFrom} onSelect={select} />
-            <Zone
-              id={zoneId(seat, 'team')}
-              state={state}
-              label="My Team (not placed yet)"
-              size="sm"
-              empty="Your drafted characters land here"
-              onSelect={select}
-              onQuickAction={(cardId) => undraft(cardId, seat)}
-              mouseHint={undraftHint}
-              className="zone-team"
-            />
-          </main>
-
-          <aside className="side">
-            <DraftPanel game={game} seat={seat} opponent={opponent} onSelect={select} />
-            <Zone
-              id={zoneId(opponent, 'team')}
-              state={state}
-              label={`${them}'s Team`}
-              size="sm"
-              empty="Nothing drafted yet"
-              onSelect={select}
-            />
-            <Zone id={zoneId(seat, 'defeated')} state={state} label="My Defeated" size="sm" empty="None" onSelect={select} />
-            <Zone id={zoneId(opponent, 'defeated')} state={state} label={`${them}'s Defeated`} size="sm" empty="None" onSelect={select} />
-            <section className="log">
-              <h3 className="zone-label">Game log</h3>
-              <ol>
-                {state.log
-                  .slice()
-                  .reverse()
-                  .map((entry) => (
-                    <li key={entry.id}>
-                      <strong>{entry.seat === seat ? me : them}</strong> {entry.text}
-                    </li>
-                  ))}
-              </ol>
-            </section>
-          </aside>
+          {screen === 'draft' ? (
+            <DraftScreen game={game} seat={seat} opponent={opponent} onSelect={select} />
+          ) : (
+            <BattleScreen game={game} seat={seat} opponent={opponent} dragFrom={dragFrom} onSelect={select} />
+          )}
         </div>
 
         <DragOverlay dropAnimation={null}>
@@ -169,8 +140,9 @@ export function Board({ game, seat, toolbar }: Props) {
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}
             boardLimit={state.boardLimit}
-            onPick={(mode, slotsPerRow, boardLimit) => {
-              dispatch({ type: 'newGame', mode, slotsPerRow, boardLimit })
+            screenSync={state.screenSync}
+            onPick={(mode, slotsPerRow, boardLimit, screenSync) => {
+              dispatch({ type: 'newGame', mode, slotsPerRow, boardLimit, screenSync })
               setNewGameOpen(false)
             }}
             onClose={() => setNewGameOpen(false)}
@@ -184,13 +156,15 @@ export function Board({ game, seat, toolbar }: Props) {
 interface NewGameSheetProps {
   slotsPerRow: number
   boardLimit: number
-  onPick: (mode: DraftMode, slotsPerRow: number, boardLimit: number) => void
+  screenSync: ScreenSync
+  onPick: (mode: DraftMode, slotsPerRow: number, boardLimit: number, screenSync: ScreenSync) => void
   onClose: () => void
 }
 
-function NewGameSheet({ slotsPerRow, boardLimit, onPick, onClose }: NewGameSheetProps) {
+function NewGameSheet({ slotsPerRow, boardLimit, screenSync, onPick, onClose }: NewGameSheetProps) {
   const [slots, setSlots] = useState(slotsPerRow)
   const [limit, setLimit] = useState(boardLimit)
+  const [sync, setSync] = useState(screenSync)
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet sheet-small" role="dialog" aria-label="New game" onClick={(event) => event.stopPropagation()}>
@@ -204,10 +178,25 @@ function NewGameSheet({ slotsPerRow, boardLimit, onPick, onClose }: NewGameSheet
           <p>This clears the table for both players.</p>
           <NumberChoice label="Characters on the board" options={BOARD_LIMIT_CHOICES} value={limit} onChange={setLimit} />
           <NumberChoice label="Slots per row" options={SLOT_CHOICES} value={slots} onChange={setSlots} />
+          <h3 className="sheet-subheading">Moving from the draft to the battle</h3>
+          <div className="segmented segmented-wide" role="group" aria-label="Moving from the draft to the battle">
+            {SCREEN_SYNCS.map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={option === sync ? 'is-active' : ''}
+                aria-pressed={option === sync}
+                onClick={() => setSync(option)}
+              >
+                {SCREEN_SYNC_INFO[option].name}
+              </button>
+            ))}
+          </div>
+          <p className="sheet-note">{SCREEN_SYNC_INFO[sync].description}</p>
           <h3 className="sheet-subheading">How should the draft work?</h3>
           <div className="choice-list">
             {DRAFT_MODES.map((mode) => (
-              <button key={mode} type="button" className="choice" onClick={() => onPick(mode, slots, limit)}>
+              <button key={mode} type="button" className="choice" onClick={() => onPick(mode, slots, limit, sync)}>
                 <strong>{DRAFT_MODE_INFO[mode].name}</strong>
                 <span>{DRAFT_MODE_INFO[mode].description}</span>
               </button>

@@ -18,6 +18,7 @@
   --card-sm-h: calc(var(--card-h) * 0.7);
   --card-sm-w: calc(var(--card-sm-h) * 0.72);
   --side-w: 300px;
+  --draft-side-w: 340px;
 
   color-scheme: dark;
   font: 15px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -57,25 +58,30 @@ button {
 
 /* ---------- Layout ---------- */
 
+/* The top bar, then one screen (draft or battle) filling the rest. */
 .board {
   display: grid;
-  grid-template-columns: 1fr var(--side-w);
-  grid-template-rows: auto 1fr;
-  grid-template-areas:
-    'top top'
-    'field side';
+  /* minmax(0, …) so a wide row or toolbar can't stretch the page past the screen. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100dvh;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 .topbar {
-  grid-area: top;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
+}
+
+.topbar-start {
+  display: flex;
+  align-items: center;
+  gap: 14px;
 }
 
 .title {
@@ -87,8 +93,22 @@ button {
 
 .topbar-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+
+.screen-switch button {
+  min-width: 76px;
+}
+
+/* ---------- Battle screen ---------- */
+
+.battle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--side-w);
+  grid-template-areas: 'field side';
+  min-height: 0;
 }
 
 .field {
@@ -102,25 +122,11 @@ button {
 }
 
 .divider {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0 8px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-}
-
-.divider-line {
-  flex: 1;
+  flex: none;
   height: 2px;
+  margin: 2px 8px;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
   opacity: 0.5;
-}
-
-.divider .is-full {
-  color: var(--accent);
 }
 
 .side {
@@ -134,15 +140,87 @@ button {
   min-height: 0;
 }
 
-@media (orientation: portrait), (max-width: 860px) {
+.side-draw {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ---------- Draft screen ---------- */
+
+.draft-screen {
+  /* No board rows to fit here, so cards can be bigger and easier to read. */
+  --card-h: clamp(100px, min(20dvh, 28vw), 160px);
+  /* The sizes derived from --card-h must be restated, or they keep the board's values. */
+  --card-w: calc(var(--card-h) * 0.72);
+  --card-sm-h: calc(var(--card-h) * 0.7);
+  --card-sm-w: calc(var(--card-sm-h) * 0.72);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--draft-side-w);
+  min-height: 0;
+}
+
+.draft-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.draft-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 560px;
+}
+
+.zone-pool .zone-cards {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.draft-action {
+  align-self: flex-start;
+  min-width: 260px;
+}
+
+.draft-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-left: 1px solid var(--border);
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.draft-side .zone-cards {
+  flex-wrap: wrap;
+}
+
+.screen-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.screen-settings .btn-block {
+  margin-top: 0;
+}
+
+/* Narrow screens: one column. The battle keeps the board on top; the draft scrolls as one page. */
+@media (max-width: 860px) {
   :root {
     --card-h: clamp(76px, calc((66dvh - 285px) / 4.7), 140px);
   }
 
-  .board {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto 1fr;
-    grid-template-areas: 'top' 'field' 'side';
+  .battle {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: 'field' 'side';
   }
 
   .side {
@@ -153,9 +231,26 @@ button {
     border-top: 1px solid var(--border);
   }
 
-  .side .draft,
+  .side > .draft-turn,
+  .side .side-draw,
   .side .log {
     grid-column: 1 / -1;
+  }
+
+  .draft-screen {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    overflow-y: auto;
+  }
+
+  .draft-main,
+  .draft-side {
+    overflow: visible;
+  }
+
+  .draft-side {
+    border-left: none;
+    border-top: 1px solid var(--border);
   }
 }
 
@@ -221,14 +316,18 @@ button {
 }
 
 /* Empty side areas shrink to a slim drop target. */
-.side .zone-cards:has(> .zone-empty) {
+.side .zone-cards:has(> .zone-empty),
+.draft-side .zone-cards:has(> .zone-empty) {
   min-height: 32px;
 }
 
-/* Rows: fixed slots that line up in columns, so Vanguard slot 2 sits in front of Rearguard slot 2. */
+/* Rows: fixed slots that line up in columns, so Vanguard slot 2 sits in front of Rearguard slot 2.
+   Auto margins centre the slots, and fall back to the left edge if the row is too narrow. */
 .slots {
   display: flex;
   gap: 8px;
+  width: max-content;
+  margin-inline: auto;
 }
 
 .slot {
@@ -283,6 +382,24 @@ button {
   .mouse-hint {
     display: block;
   }
+
+  /* The hint already takes the free space, so the note just follows it. */
+  .mouse-hint + .zone-note {
+    margin-left: 12px;
+  }
+}
+
+.zone-note {
+  margin-left: auto;
+  color: var(--text);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-align: right;
+  text-transform: none;
+}
+
+.zone-note .is-full {
+  color: var(--accent);
 }
 
 .zone-empty {
@@ -418,12 +535,6 @@ button {
 
 /* ---------- Side panel ---------- */
 
-.draft {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .draft-buttons {
   display: flex;
   gap: 8px;
@@ -453,6 +564,11 @@ button {
   font-size: 14px;
   font-weight: 600;
   color: var(--muted);
+}
+
+.draft-turn.is-done {
+  background: color-mix(in srgb, #4caf7a 18%, transparent);
+  color: #7fd3a2;
 }
 
 .draft-turn.is-mine {
