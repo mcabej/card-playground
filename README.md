@@ -18,6 +18,7 @@ npm test           # game model tests
 1. On the start page, enter your name and press **Create game room**.
 2. Press **Copy invite link** and send it to the other player, or tell them the room code.
 3. Each browser gets its own seat and keeps it after a refresh. A third browser is told the room is full.
+4. A room nobody connects to or plays in for 3 hours is deleted. Its code then opens a new game with both seats free.
 
 To try both seats on one computer, use two different browsers, or one normal window and one private window. Two tabs in the same browser count as the same player.
 

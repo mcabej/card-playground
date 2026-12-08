@@ -30,6 +30,8 @@ interface HistoryEntry {
 }
 
 const MAX_HISTORY = 30
+/** A room nobody has connected to or played in for this long is deleted. */
+const ROOM_IDLE_MS = 3 * 60 * 60 * 1000
 
 /**
  * One game room. It owns the game state: browsers send actions, the room applies them
@@ -45,9 +47,7 @@ export class GameRoom extends DurableObject<Env> {
     super(ctx, env)
     ctx.blockConcurrencyWhile(async () => {
       const stored = await ctx.storage.get(['game', 'history', 'seats'])
-      this.game =
-        (stored.get('game') as GameState | undefined) ??
-        createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, Math.random)
+      this.game = (stored.get('game') as GameState | undefined) ?? newGame()
       this.history = (stored.get('history') as HistoryEntry[] | undefined) ?? []
       this.seats = (stored.get('seats') as Record<Seat, string | null> | undefined) ?? { p1: null, p2: null }
     })
@@ -58,7 +58,21 @@ export class GameRoom extends DurableObject<Env> {
     // Hibernatable socket: the room can sleep between moves without dropping players.
     this.ctx.acceptWebSocket(server)
     server.serializeAttachment({ token: null, seat: null } satisfies SocketInfo)
+    await this.keepAlive()
     return new Response(null, { status: 101, webSocket: client })
+  }
+
+  /** Runs once the room has been idle for ROOM_IDLE_MS. Deletes it unless someone is still connected. */
+  async alarm() {
+    if (this.ctx.getWebSockets().length > 0) {
+      await this.keepAlive()
+      return
+    }
+    // Removes the game, history and seats. The room code then opens a fresh game.
+    await this.ctx.storage.deleteAll()
+    this.game = newGame()
+    this.history = []
+    this.seats = { p1: null, p2: null }
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
@@ -112,10 +126,12 @@ export class GameRoom extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket) {
     this.broadcast(ws)
+    await this.keepAlive()
   }
 
   async webSocketError(ws: WebSocket) {
     this.broadcast(ws)
+    await this.keepAlive()
   }
 
   /** The seat this browser already holds, else the first free one, else null (room full). */
@@ -135,6 +151,12 @@ export class GameRoom extends DurableObject<Env> {
 
   private async save() {
     await this.ctx.storage.put({ game: this.game, history: this.history })
+    await this.keepAlive()
+  }
+
+  /** Pushes the room's deletion back to ROOM_IDLE_MS from now. */
+  private async keepAlive() {
+    await this.ctx.storage.setAlarm(Date.now() + ROOM_IDLE_MS)
   }
 
   /** Sends the current state to every connected browser, skipping one that is closing. */
@@ -169,4 +191,8 @@ export class GameRoom extends DurableObject<Env> {
       // The socket closed in the meantime; it will be cleaned up.
     }
   }
+}
+
+function newGame(): GameState {
+  return createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, Math.random)
 }
