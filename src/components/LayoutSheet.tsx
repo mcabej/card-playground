@@ -37,8 +37,11 @@ type PileChange = { on: boolean } | { secret: boolean }
 type Pending =
   | { kind: 'rows'; value: number; seen: SeenRowChange }
   | { kind: 'pile'; pile: SeatPileKind; change: PileChange; seen: SeenPileChange }
-type LayoutControl = 'rows' | PileKind
-const LAYOUT_CONTROLS: readonly LayoutControl[] = ['rows', ...PILE_KINDS]
+type PileVisibility = `${SeatPileKind}-secret`
+type LayoutControl = 'rows' | PileKind | PileVisibility
+const visibilityControl = (pile: SeatPileKind): PileVisibility => `${pile}-secret`
+const pileControl = (pile: SeatPileKind, change: PileChange): LayoutControl => 'secret' in change ? visibilityControl(pile) : pile
+const LAYOUT_CONTROLS: readonly LayoutControl[] = ['rows', ...PILE_KINDS, ...SEAT_PILE_KINDS.map(visibilityControl)]
 type LayoutFeedback = { kind: 'waiting'; id: number } | { kind: 'notice'; text: string }
 
 /** What each zone is for, beside its name field. The extra piles are named in their own section. */
@@ -71,7 +74,7 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
   }
   if (pending && !stillApplies(state, pending)) {
     setPending(null)
-    const where = pending.kind === 'rows' ? 'rows' : pending.pile
+    const where = pending.kind === 'rows' ? 'rows' : pileControl(pending.pile, pending.change)
     settled ??= { ...feedback }
     settled[where] = { kind: 'notice', text: 'The table changed before you confirmed. Choose again to see what would move now.' }
   }
@@ -103,18 +106,24 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
   }
 
   const setSeatPile = (pile: SeatPileKind, change: PileChange) => {
-    clearNotice(pile)
+    const where = pileControl(pile, change)
+    clearNotice(where)
+    const { on, secret } = state.piles[pile]
+    if ('on' in change ? change.on === on : change.secret === secret) {
+      if (pending?.kind === 'pile' && pileControl(pending.pile, pending.change) === where) setPending(null)
+      return
+    }
     // Switching on or making secret cannot move cards. Both controls preserve the other setting.
-    if ('on' in change ? change.on : change.secret) return send(pile, { type: 'setPile', pile, ...change })
+    if ('on' in change ? change.on : change.secret) return send(where, { type: 'setPile', pile, ...change })
     const seen = seenPileChange(state, pile, change)
     if (seen.p1 + seen.p2 > 0) return setPending({ kind: 'pile', pile, change, seen })
-    send(pile, { type: 'setPile', pile, ...change, seen })
+    send(where, { type: 'setPile', pile, ...change, seen })
   }
 
   const confirm = () => {
     if (!pending || !stillApplies(state, pending)) return
     if (pending.kind === 'rows') send('rows', { type: 'setSetting', setting: 'rowCount', value: pending.value, seen: pending.seen })
-    else send(pending.pile, { type: 'setPile', pile: pending.pile, ...pending.change, seen: pending.seen })
+    else send(pileControl(pending.pile, pending.change), { type: 'setPile', pile: pending.pile, ...pending.change, seen: pending.seen })
   }
 
   const rowNames = ROW_KINDS.slice(0, state.rowCount).map((kind) => state.zoneNames[kind])
@@ -181,6 +190,7 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
                 <li key={pile} className="layout-pile">
                   <NameField state={state} kind={pile} label={`Pile ${SEAT_PILE_KINDS.indexOf(pile) + 1}`} dispatch={dispatch} />
                   <OnOff name={name} on={on} onChange={(next) => setSeatPile(pile, { on: next })} />
+                  {noticeFor(pile)}
                   <div className="segmented segmented-wide" role="group" aria-label={`Who sees ${name}`}>
                     {[false, true].map((option) => (
                       <button
@@ -188,7 +198,7 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
                         type="button"
                         className={option === secret ? 'is-active' : ''}
                         aria-pressed={option === secret}
-                        onClick={() => option !== secret && setSeatPile(pile, { secret: option })}
+                        onClick={() => setSeatPile(pile, { secret: option })}
                       >
                         {option ? 'Secret' : 'Open'}
                       </button>
@@ -199,7 +209,7 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
                       ? 'Secret: only its owner sees the cards. The other player sees how many there are.'
                       : 'Open: both players see the cards.'}
                   </p>
-                  {noticeFor(pile)}
+                  {noticeFor(visibilityControl(pile))}
                   {pending?.kind === 'pile' && pending.pile === pile && (
                     <Confirm
                       text={pileWarning(state, pile, 'secret' in pending.change, team, pending.seen)}
@@ -260,7 +270,7 @@ function SharedPile({ state, pile, dispatch, onToggle, notice }: {
   return (
     <li className="layout-pile">
       <NameField state={state} kind={pile} label={`Shared pile ${SHARED_PILE_KINDS.indexOf(pile) + 1}`} dispatch={dispatch} />
-      <OnOff name={name} on={on} offDisabled={stuck} onChange={onToggle} />
+      <OnOff name={name} on={on} offDisabled={stuck} onChange={(next) => next !== on && onToggle(next)} />
       {notice}
       {stuck && (
         <p className="sheet-hint layout-hint">
@@ -282,7 +292,7 @@ function OnOff({ name, on, offDisabled = false, onChange }: { name: string; on: 
           className={option === on ? 'is-active' : ''}
           aria-pressed={option === on}
           disabled={!option && offDisabled}
-          onClick={() => option !== on && onChange(option)}
+          onClick={() => onChange(option)}
         >
           {option ? 'On' : 'Off'}
         </button>
