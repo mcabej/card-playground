@@ -100,7 +100,7 @@ export const MAX_TURN = 999
 export const MAX_DICE = 10
 export const DIE_SIDES = [4, 6, 8, 10, 12, 20, 100] as const
 
-/** Where a random pick looks: one player's board (Vanguard + Rearguard), or both. */
+/** Where a random pick looks: one player's board (every row in use), or both. */
 export type PickFrom = Seat | 'both'
 
 /**
@@ -139,50 +139,161 @@ export interface CardInstance {
   hidden?: true
 }
 
-export const SEAT_ZONE_KINDS = ['deck', 'offer', 'team', 'vanguard', 'rearguard', 'defeated'] as const
+/**
+ * A player's board rows, front (nearest the other player) to back. Only the first `rowCount` are in
+ * use; the rest stay empty.
+ */
+export const ROW_KINDS = ['vanguard', 'rearguard', 'support'] as const
+export type RowKind = (typeof ROW_KINDS)[number]
+
+/**
+ * Extra loose piles the players can switch on (a hand, a discard pile): each player's own, and ones on
+ * the table for both. All are off in a new room.
+ */
+export const SEAT_PILE_KINDS = ['pile1', 'pile2'] as const
+export const SHARED_PILE_KINDS = ['sharedPile1', 'sharedPile2'] as const
+export type SeatPileKind = (typeof SEAT_PILE_KINDS)[number]
+export type SharedPileKind = (typeof SHARED_PILE_KINDS)[number]
+export type PileKind = SeatPileKind | SharedPileKind
+export const PILE_KINDS: readonly PileKind[] = [...SEAT_PILE_KINDS, ...SHARED_PILE_KINDS]
+
+/** Whether an extra pile is in use, and for a player's own pile whether only its owner sees its cards. A shared pile is never secret. */
+export interface PileSetup {
+  on: boolean
+  secret: boolean
+}
+
+export const SEAT_ZONE_KINDS = ['deck', 'offer', 'team', ...ROW_KINDS, 'defeated', ...SEAT_PILE_KINDS] as const
 export type SeatZoneKind = (typeof SEAT_ZONE_KINDS)[number]
-export type ZoneId = 'pool' | `${Seat}.${SeatZoneKind}`
+export type SharedZoneKind = 'pool' | SharedPileKind
+export type ZoneKind = SharedZoneKind | SeatZoneKind
+export type ZoneId = SharedZoneKind | `${Seat}.${SeatZoneKind}`
+
+/** Every kind of zone, each with a name the players can change. */
+export const ZONE_KINDS: readonly ZoneKind[] = ['pool', ...SHARED_PILE_KINDS, ...SEAT_ZONE_KINDS]
 
 export const ALL_ZONES: readonly ZoneId[] = [
   'pool',
+  ...SHARED_PILE_KINDS,
   ...SEATS.flatMap((seat) => SEAT_ZONE_KINDS.map((kind) => zoneId(seat, kind))),
 ]
 
-const ZONE_NAMES: Record<SeatZoneKind | 'pool', string> = {
+/** What each zone is called in a new room. */
+export const DEFAULT_ZONE_NAMES: Readonly<Record<ZoneKind, string>> = {
   pool: 'Pool',
+  sharedPile1: 'Shared pile 1',
+  sharedPile2: 'Shared pile 2',
   deck: 'Deck',
   offer: 'Choices',
   team: 'Team',
   vanguard: 'Vanguard',
   rearguard: 'Rearguard',
+  support: 'Support',
   defeated: 'Defeated',
+  pile1: 'Pile 1',
+  pile2: 'Pile 2',
 }
+
+/** Every extra pile off and open: the table as it has always been. */
+export const DEFAULT_PILES: Readonly<Record<PileKind, PileSetup>> = {
+  pile1: { on: false, secret: false },
+  pile2: { on: false, secret: false },
+  sharedPile1: { on: false, secret: false },
+  sharedPile2: { on: false, secret: false },
+}
+
+/** The longest zone name, and how many rows and extra piles there can be. */
+export const LAYOUT_LIMITS = {
+  name: 20,
+  rows: ROW_KINDS.length,
+  seatPiles: SEAT_PILE_KINDS.length,
+  sharedPiles: SHARED_PILE_KINDS.length,
+} as const
 
 export function zoneId(seat: Seat, kind: SeatZoneKind): ZoneId {
   return `${seat}.${kind}`
 }
 
 export function zoneOwner(zone: ZoneId): Seat | null {
-  return zone === 'pool' ? null : (zone.split('.')[0] as Seat)
+  return zone.includes('.') ? (zone.split('.')[0] as Seat) : null
 }
 
-export function zoneKind(zone: ZoneId): SeatZoneKind | 'pool' {
-  return zone === 'pool' ? 'pool' : (zone.split('.')[1] as SeatZoneKind)
+export function zoneKind(zone: ZoneId): ZoneKind {
+  return zone.includes('.') ? (zone.split('.')[1] as SeatZoneKind) : (zone as SharedZoneKind)
 }
 
-export function zoneName(zone: ZoneId): string {
-  return ZONE_NAMES[zoneKind(zone)]
+/** What the players call this zone ("Rearguard", or "Bench" once renamed). */
+export function zoneName(state: GameState, zone: ZoneId): string {
+  return state.zoneNames[zoneKind(zone)]
 }
 
-/** Vanguard and Rearguard rows have fixed slots; every other zone is a loose pile. */
+/**
+ * A zone's name inside a log line: a default name in lower case, as the log has always written it
+ * ("their team", "the pool"), and a name the players chose as they wrote it.
+ */
+export function zoneWord(state: GameState, kind: ZoneKind): string {
+  const name = state.zoneNames[kind]
+  return name === DEFAULT_ZONE_NAMES[kind] ? name.toLowerCase() : name
+}
+
+/** Board rows have fixed slots; every other zone is a loose pile. True for a row kind even while it is not in use. */
 export function isRowZone(zone: ZoneId): boolean {
+  return (ROW_KINDS as readonly ZoneKind[]).includes(zoneKind(zone))
+}
+
+const isPileKind = (kind: ZoneKind): kind is PileKind => (PILE_KINDS as readonly ZoneKind[]).includes(kind)
+
+/** Whether this zone is on the table now: a row within the row count, a pile switched on, or any other zone. */
+export function zoneInUse(state: GameState, zone: ZoneId): boolean {
   const kind = zoneKind(zone)
-  return kind === 'vanguard' || kind === 'rearguard'
+  if (isRowZone(zone)) return ROW_KINDS.indexOf(kind as RowKind) < state.rowCount
+  return isPileKind(kind) ? state.piles[kind].on : true
+}
+
+/** One zone for the UI to draw: its id, kind, name, and whether only its owner sees its cards. */
+export interface ZoneInfo {
+  id: ZoneId
+  kind: ZoneKind
+  name: string
+  /** Secret from the other player: their team, or a secret pile. Decks and choices are not listed here. */
+  secret: boolean
+}
+
+function zoneInfo(state: GameState, zone: ZoneId): ZoneInfo {
+  const kind = zoneKind(zone)
+  return { id: zone, kind, name: state.zoneNames[kind], secret: isPileKind(kind) && state.piles[kind].secret }
+}
+
+/** A player's rows in use, front to back, and their extra piles in use, in order. */
+export function seatLayout(state: GameState, seat: Seat): { rows: ZoneInfo[]; piles: ZoneInfo[] } {
+  const inUse = (kinds: readonly SeatZoneKind[]) =>
+    kinds.map((kind) => zoneId(seat, kind)).filter((zone) => zoneInUse(state, zone)).map((zone) => zoneInfo(state, zone))
+  return { rows: inUse(ROW_KINDS), piles: inUse(SEAT_PILE_KINDS) }
+}
+
+/** The shared piles in use, in order. */
+export function sharedPiles(state: GameState): ZoneInfo[] {
+  return SHARED_PILE_KINDS.filter((kind) => state.piles[kind].on).map((kind) => zoneInfo(state, kind))
+}
+
+/** The rows of `seat`'s board in use. */
+function rowsInUse(state: GameState, seat: Seat): ZoneId[] {
+  return ROW_KINDS.slice(0, state.rowCount).map((kind) => zoneId(seat, kind))
+}
+
+/** A zone name, trimmed. Null when it is not text, empty or too long. */
+export function cleanZoneName(value: unknown): string | null {
+  return cleanText(value, LAYOUT_LIMITS.name) || null
+}
+
+/** Whether another zone already has this name (in any case), which would make the log ambiguous. */
+function zoneNameTaken(state: GameState, name: string, exceptKind: ZoneKind): boolean {
+  return ZONE_KINDS.some((kind) => kind !== exceptKind && state.zoneNames[kind].toLowerCase() === name.toLowerCase())
 }
 
 /** Numbers a designer can turn without code. Each can be set for a new game, or mid-game by `setSetting`. */
-export type GameSetting = 'slotsPerRow' | 'boardLimit' | 'teamSize' | 'startEnergy'
-export const GAME_SETTINGS: readonly GameSetting[] = ['slotsPerRow', 'boardLimit', 'teamSize', 'startEnergy']
+export type GameSetting = 'slotsPerRow' | 'boardLimit' | 'teamSize' | 'startEnergy' | 'rowCount'
+export const GAME_SETTINGS: readonly GameSetting[] = ['slotsPerRow', 'boardLimit', 'teamSize', 'startEnergy', 'rowCount']
 
 /**
  * What each setting is called, what it does, and its range. The model has no reason to limit the
@@ -191,7 +302,7 @@ export const GAME_SETTINGS: readonly GameSetting[] = ['slotsPerRow', 'boardLimit
 export const GAME_SETTING_INFO: Record<GameSetting, { name: string; description: string; min: number; max: number }> = {
   slotsPerRow: {
     name: 'Slots per row',
-    description: 'How many slots each Vanguard and Rearguard row has.',
+    description: 'How many slots each row on the board has.',
     min: 1,
     max: 6,
   },
@@ -213,6 +324,12 @@ export const GAME_SETTING_INFO: Record<GameSetting, { name: string; description:
     min: 0,
     max: 10,
   },
+  rowCount: {
+    name: 'Rows',
+    description: "How many rows each player's board has. Cards in a row that is taken away go to their owner's team.",
+    min: 1,
+    max: LAYOUT_LIMITS.rows,
+  },
 }
 
 /** Every whole number a setting can take, for a picker. */
@@ -230,6 +347,10 @@ export const DEFAULT_BOARD_LIMIT = 5
 
 export const TEAM_SIZE_CHOICES = settingChoices('teamSize')
 export const START_ENERGY_CHOICES = settingChoices('startEnergy')
+
+/** How many rows each player's board has: the Vanguard and Rearguard, as the table has always had. */
+export const ROW_COUNT_CHOICES = settingChoices('rowCount')
+export const DEFAULT_ROW_COUNT = 2
 
 /** Whether `value` is a value `setting` can take. A team size may also be null: the same as the board limit. */
 export function isSettingValue(setting: GameSetting, value: unknown): value is number | null {
@@ -350,6 +471,12 @@ export interface GameState {
   teamSize: number | null
   /** The energy every card starts with, and goes back to in a pool or deck. */
   startEnergy: number
+  /** How many of `ROW_KINDS` each player's board uses, from the front. */
+  rowCount: number
+  /** What each zone is called. A new game or card set keeps them. */
+  zoneNames: Record<ZoneKind, string>
+  /** Which extra piles are in use, and which are secret. A new game or card set keeps them (empty). */
+  piles: Record<PileKind, PileSetup>
   /** Whose pick it is in a "Take turns" draft. Only that player can take a card from the pool. */
   draftTurn: Seat
   screenSync: ScreenSync
@@ -387,8 +514,16 @@ export type Action =
       boardLimit?: number
       teamSize?: number | null
       startEnergy?: number
+      rowCount?: number
       screenSync?: ScreenSync
     }
+  /** Rename a kind of zone, on both sides of the table. */
+  | { type: 'renameZone'; kind: ZoneKind; name: string }
+  /**
+   * Switch an extra pile on or off, and change whether it is secret (a player's own pile only) or its
+   * name. Left out, `secret` and `name` stay as they are.
+   */
+  | { type: 'setPile'; pile: PileKind; on: boolean; secret?: boolean; name?: string }
   /** Change one setting mid-game, keeping the table. `value` null is only for a team size: the same as the board limit. */
   | { type: 'setSetting'; setting: GameSetting; value: number | null }
   | { type: 'setName'; seat: Seat; name: string }
@@ -449,6 +584,9 @@ export interface GameOptions {
   boardLimit?: number
   teamSize?: number | null
   startEnergy?: number
+  rowCount?: number
+  zoneNames?: Record<ZoneKind, string>
+  piles?: Record<PileKind, PileSetup>
   screenSync?: ScreenSync
   rules?: TableRules
   markerTypes?: MarkerType[]
@@ -459,7 +597,7 @@ export interface GameOptions {
 
 export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
   const { mode, slotsPerRow = DEFAULT_SLOTS_PER_ROW, boardLimit = DEFAULT_BOARD_LIMIT, screenSync = 'together' } = options
-  const { teamSize = null, startEnergy = 0 } = options
+  const { teamSize = null, startEnergy = 0, rowCount = DEFAULT_ROW_COUNT } = options
   const names = options.names ?? { p1: { name: 'Player 1' }, p2: { name: 'Player 2' } }
   const state: GameState = {
     mode,
@@ -467,6 +605,9 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     boardLimit,
     teamSize,
     startEnergy,
+    rowCount,
+    zoneNames: { ...(options.zoneNames ?? DEFAULT_ZONE_NAMES) },
+    piles: structuredClone(options.piles ?? DEFAULT_PILES),
     draftTurn: 'p1',
     screenSync,
     rules: { ...(options.rules ?? DEFAULT_RULES) },
@@ -511,10 +652,19 @@ export function upgradeGame(state: GameState): GameState {
     old.turnMarker !== undefined &&
     old.lastRandom !== undefined &&
     old.teamSize !== undefined &&
-    old.startEnergy !== undefined
+    old.startEnergy !== undefined &&
+    old.rowCount !== undefined &&
+    ZONE_KINDS.every((kind) => typeof old.zoneNames?.[kind] === 'string') &&
+    PILE_KINDS.every((kind) => old.piles?.[kind]) &&
+    ALL_ZONES.every((zone) => Array.isArray(old.zones?.[zone]))
   if (current && SEATS.every((seat) => old.players[seat].screen)) return state
   const next = structuredClone(state)
   next.screenSync ??= 'together'
+  // Older games had the Vanguard and Rearguard, the zones' first names and no extra piles.
+  next.rowCount ??= DEFAULT_ROW_COUNT
+  next.zoneNames = { ...DEFAULT_ZONE_NAMES, ...next.zoneNames }
+  next.piles = { ...structuredClone(DEFAULT_PILES), ...next.piles }
+  for (const zone of ALL_ZONES) next.zones[zone] ??= []
   // Older games drafted as many as the board limit, and every card started with no energy.
   next.teamSize ??= null
   next.startEnergy ??= 0
@@ -561,6 +711,9 @@ const NOT_DRAFT_MOVES = new Set<Action['type']>([
   'addCharacter',
   'removeCharacter',
   'loadCharacters',
+  // Taking a pile away can put cards in a team, which is a change of layout, not the last pick.
+  'renameZone',
+  'setPile',
 ])
 
 /**
@@ -601,7 +754,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const drafting = isDraftSource(from) && !isDraftSource(to)
       // The other player learns the card only if they could see it before or after the move.
       const other = otherSeat(ctx.seat)
-      const unseen = isSecretFrom(from, other) && isSecretFrom(to, other)
+      const unseen = isSecretFrom(state, from, other) && isSecretFrom(state, to, other)
 
       if (!isRowZone(to)) {
         if (from === to) return false
@@ -660,7 +813,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const card = ownValue(state.cards, action.cardId)
       if (!card || action.delta === 0) return false
       // A card you can't see can't be edited: the log would name it.
-      if (isSecretFrom(findZone(state, card.id)!, ctx.seat)) return false
+      if (isSecretFrom(state, findZone(state, card.id)!, ctx.seat)) return false
       // Anyone can change HP (attacks hit the other side); energy belongs to the card's owner.
       if (action.type === 'adjustEnergy' && !canChangeEnergy(state, card.id, ctx.seat)) return false
       const field = action.type === 'adjustHp' ? 'hp' : 'energy'
@@ -679,7 +832,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       if (!card || !type || type.kind !== (action.type === 'adjustMarker' ? 'counter' : 'tag')) return false
       // Like HP: either player, on any card they can see. A hidden card's log line would name it.
       const zone = findZone(state, card.id)!
-      if (isSecretFrom(zone, ctx.seat)) return false
+      if (isSecretFrom(state, zone, ctx.seat)) return false
       const before = card.markers?.[type.id] ?? 0
       let after: number
       if (action.type === 'adjustMarker') {
@@ -699,7 +852,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         return true
       }
       const name = cardName(state, card.id)
-      const secret = isSecretFrom(zone, otherSeat(ctx.seat))
+      const secret = isSecretFrom(state, zone, otherSeat(ctx.seat))
       const text = action.on ? `${name} is ${type.name}` : `${name} is no longer ${type.name}`
       const publicText = action.on ? `a hidden character is ${type.name}` : `a hidden character is no longer ${type.name}`
       log(state, ctx, text, secret ? { publicText } : {})
@@ -834,7 +987,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       if (from !== 'both' && !SEATS.includes(from)) return false
       // Only cards on a board: they are face up for both players, so the result names nothing secret.
       const seats = from === 'both' ? SEATS : [from]
-      const zones = seats.flatMap((seat) => [zoneId(seat, 'vanguard'), zoneId(seat, 'rearguard')])
+      const zones = seats.flatMap((seat) => rowsInUse(state, seat))
       const candidates = zones.flatMap((zone) => state.zones[zone])
       if (candidates.length === 0) return false
       const cardId = candidates[Math.floor(ctx.random() * candidates.length)]
@@ -895,6 +1048,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       // Left out or out of range keeps the current value, like the others. Null is a team size of "same as the board limit".
       const teamSize = action.teamSize !== undefined && isSettingValue('teamSize', action.teamSize) ? action.teamSize : state.teamSize
       const startEnergy = isSettingValue('startEnergy', action.startEnergy) ? (action.startEnergy as number) : state.startEnergy
+      const rowCount = isSettingValue('rowCount', action.rowCount) ? (action.rowCount as number) : state.rowCount
       const fresh = createGame(
         Object.values(state.defs),
         {
@@ -903,6 +1057,9 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
           boardLimit,
           teamSize,
           startEnergy,
+          rowCount,
+          zoneNames: state.zoneNames,
+          piles: state.piles,
           screenSync,
           rules: state.rules,
           markerTypes: state.markerTypes,
@@ -915,6 +1072,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const modeName = DRAFT_MODE_INFO[action.mode].name.toLowerCase()
       // Settings still at their defaults go unmentioned, so the usual line stays short.
       const extras = [
+        ...(rowCount !== DEFAULT_ROW_COUNT ? [rowCount === 1 ? '1 row' : `${rowCount} rows`] : []),
         ...(teamSize !== null ? [`teams of ${teamSize}`] : []),
         ...(startEnergy > 0 ? [`${startEnergy} starting energy`] : []),
       ]
@@ -950,6 +1108,12 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         }
         state.startEnergy = number
         log(state, ctx, `set the starting energy to ${number}`)
+      } else if (setting === 'rowCount') {
+        const benched = setRowCount(state, number)
+        // Like slots: cards in a row are face up to both players, so naming them gives nothing away.
+        const moved = benched.map((id) => `${cardName(state, id)} to ${zoneLabel(state, findZone(state, id)!)}`)
+        const rows = number === 1 ? '1 row' : `${number} rows`
+        log(state, ctx, `set the board to ${rows}${moved.length > 0 ? ` (row taken away: moved ${moved.join(', ')})` : ''}`)
       } else {
         const benched = setSlotsPerRow(state, number)
         // Cards in a row are face up to both players, so naming them gives nothing away.
@@ -995,7 +1159,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const toTeam = action.to === 'team'
       if (usesPool(state.mode)) {
         addCard(state, def, toTeam ? team : 'pool')
-        log(state, ctx, `added ${def.name} to ${toTeam ? 'their team' : 'the pool'}`)
+        log(state, ctx, `added ${def.name} to ${toTeam ? `their ${zoneWord(state, 'team')}` : `the ${zoneWord(state, 'pool')}`}`)
         return true
       }
       for (const seat of SEATS) {
@@ -1003,11 +1167,10 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         else addFaceDown(state, def, zoneId(seat, 'deck'), ctx.random)
       }
       const other = zoneLabel(state, zoneId(otherSeat(ctx.seat), 'deck'))
-      log(
-        state,
-        ctx,
-        toTeam ? `added ${def.name} to their team, and one to ${other}` : `added ${def.name} to both players' ${reserveName(state.mode)}s`,
-      )
+      const kind = reserveKind(state.mode)
+      // "both players' decks" for the first names; a name the players chose isn't made plural by guesswork.
+      const both = state.zoneNames[kind] === DEFAULT_ZONE_NAMES[kind] ? `both players' ${zoneWord(state, kind)}s` : `each player's ${state.zoneNames[kind]}`
+      log(state, ctx, toTeam ? `added ${def.name} to their ${zoneWord(state, 'team')}, and one to ${other}` : `added ${def.name} to ${both}`)
       return true
     }
 
@@ -1038,8 +1201,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         taken[def.id] = def
         defs.push(def)
       }
-      const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, screenSync, rules, markerTypes, trackers } = state
-      const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, screenSync, rules, markerTypes, trackers }
+      const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, zoneNames, piles, screenSync, rules, markerTypes, trackers } = state
+      const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, zoneNames, piles, screenSync, rules, markerTypes, trackers }
       const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
@@ -1071,6 +1234,57 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       } else {
         log(state, ctx, 'let each player switch screens on their own')
       }
+      return true
+    }
+
+    case 'renameZone': {
+      const { kind } = action
+      const name = cleanZoneName(action.name)
+      if (!ZONE_KINDS.includes(kind) || !name || name === state.zoneNames[kind] || zoneNameTaken(state, name, kind)) return false
+      log(state, ctx, `renamed ${state.zoneNames[kind]} to ${name}`)
+      state.zoneNames[kind] = name
+      return true
+    }
+
+    case 'setPile': {
+      const { pile, on } = action
+      if (!PILE_KINDS.includes(pile) || typeof on !== 'boolean') return false
+      const shared = !(SEAT_PILE_KINDS as readonly PileKind[]).includes(pile)
+      const before = state.piles[pile]
+      const secret = action.secret ?? before.secret
+      // Only a player's own pile can be secret: a shared one would hide cards from both players.
+      if (typeof secret !== 'boolean' || (shared && secret)) return false
+      const oldName = state.zoneNames[pile]
+      const name = action.name === undefined ? oldName : cleanZoneName(action.name)
+      if (!name || zoneNameTaken(state, name, pile)) return false
+      if (on === before.on && secret === before.secret && name === oldName) return false
+      // A shared pile has no owner to give its cards back to, so it is taken away only once it is empty.
+      if (shared && before.on && !on && state.zones[pile as SharedPileKind].length > 0) return false
+      // Cards leave a pile that is taken away, and a secret pile made open, which would otherwise turn
+      // them face up. They go to their owner's team, still secret, as cards in a row taken away do.
+      const emptying = !shared && before.on && (!on || (before.secret && !secret))
+      const moved: string[] = []
+      for (const seat of emptying ? SEATS : []) {
+        const zone = zoneId(seat, pile as SeatPileKind)
+        const ids = state.zones[zone].splice(0)
+        if (ids.length === 0) continue
+        state.zones[zoneId(seat, 'team')].push(...ids)
+        const team = zoneLabel(state, zoneId(seat, 'team'))
+        // Only a pile both players could see has its cards named, so nothing secret is named to anyone.
+        const what = before.secret ? (ids.length === 1 ? '1 character' : `${ids.length} characters`) : ids.map((id) => cardName(state, id)).join(', ')
+        moved.push(`${what} to ${team}`)
+      }
+      state.piles[pile] = { on, secret }
+      state.zoneNames[pile] = name
+      const parts: string[] = []
+      if (name !== oldName) parts.push(`renamed ${oldName} to ${name}`)
+      const visibility = secret ? 'secret' : 'open'
+      if (on !== before.on) {
+        if (!on) parts.push(`took away ${name}`)
+        else parts.push(shared ? `added the shared pile ${name}` : `added ${name} for each player (${visibility})`)
+      }
+      if (secret !== before.secret && !(on && !before.on)) parts.push(`made ${name} ${visibility}`)
+      log(state, ctx, `${parts.join(', ')}${moved.length > 0 ? ` (moved ${moved.join(', ')})` : ''}`)
       return true
     }
 
@@ -1222,24 +1436,30 @@ function finishDraft(state: GameState, ctx: ActionContext, cardId: string, from:
     to === zoneId(ctx.seat, 'team') ? '' : ` into ${zoneLabel(state, to)}${card.slot !== undefined ? ` slot ${card.slot + 1}` : ''}`
   const verb = from === 'pool' ? 'drafted' : 'kept'
   // A pick that goes straight onto the board is face up; one that goes where the other player can't see stays secret.
-  const publicText = isSecretFrom(to, otherSeat(ctx.seat)) ? `${verb} a character${rest}` : undefined
+  const publicText = isSecretFrom(state, to, otherSeat(ctx.seat)) ? `${verb} a character${rest}` : undefined
   log(state, ctx, `${verb} ${cardName(state, cardId)}${where}${rest}`, publicText ? { publicText } : {})
   if (hasTurns(state)) state.draftTurn = otherSeat(ctx.seat)
 }
 
 /** "the pool", or "their pool" / "their deck" for a player's own one (the log already names who did it). */
 function reserveLabel(state: GameState, zone: ZoneId): string {
-  return zone === 'pool' ? 'the pool' : `their ${reserveName(state.mode)}`
+  return zone === 'pool' ? `the ${zoneWord(state, 'pool')}` : `their ${zoneWord(state, reserveKind(state.mode))}`
 }
+
+/** Which zone's name a player's own reserve goes by: their deck in an "Own deck" game, otherwise a pool. */
+const reserveKind = (mode: DraftMode): ZoneKind => (mode === 'ownDecks' ? 'deck' : 'pool')
 
 /**
  * Whether `viewer` must not see which characters are in this zone. Decks (and "Draw & keep"
- * pools) are face down for everyone; a player's team and choices are secret from the other player.
+ * pools) are face down for everyone; a player's team, choices and secret piles are secret from the
+ * other player. Shared piles are open to both.
  */
-export function isSecretFrom(zone: ZoneId, viewer: Seat): boolean {
+export function isSecretFrom(state: GameState, zone: ZoneId, viewer: Seat): boolean {
   const kind = zoneKind(zone)
   if (kind === 'deck') return true
-  return (kind === 'team' || kind === 'offer') && zoneOwner(zone) !== viewer
+  const owner = zoneOwner(zone)
+  if (owner === null || owner === viewer) return false
+  return kind === 'team' || kind === 'offer' || (isPileKind(kind) && state.piles[kind].secret)
 }
 
 /**
@@ -1249,7 +1469,7 @@ export function isSecretFrom(zone: ZoneId, viewer: Seat): boolean {
 export function viewFor(state: GameState, viewer: Seat): GameState {
   const view = structuredClone(state)
   for (const zone of ALL_ZONES) {
-    if (!isSecretFrom(zone, viewer)) continue
+    if (!isSecretFrom(state, zone, viewer)) continue
     for (const id of view.zones[zone]) view.cards[id] = { id, defId: '', hp: 0, energy: 0, hidden: true }
   }
   // `merge` is only for the room's own bookkeeping, and names the card by id.
@@ -1260,10 +1480,11 @@ export function viewFor(state: GameState, viewer: Seat): GameState {
 }
 
 /**
- * Whether `seat` may drop cards into this zone. The shared pool is open to everyone and every other
- * zone belongs to one player, unless the own-side rule is off.
+ * Whether `seat` may drop cards into this zone. Only a zone in use takes cards. The shared pool and
+ * shared piles are open to everyone and every other zone belongs to one player, unless the own-side rule is off.
  */
 export function canUseZone(state: GameState, zone: ZoneId, seat: Seat): boolean {
+  if (!zoneInUse(state, zone)) return false
   const owner = zoneOwner(zone)
   return owner === null || owner === seat || !state.rules.ownSideOnly
 }
@@ -1273,7 +1494,7 @@ export function canUseZone(state: GameState, zone: ZoneId, seat: Seat): boolean 
  * them, not even from their own deck. Cards leave a deck only by Draw or Draw & keep.
  */
 function canTakeFrom(state: GameState, zone: ZoneId, seat: Seat): boolean {
-  return canUseZone(state, zone, seat) && !isSecretFrom(zone, seat)
+  return canUseZone(state, zone, seat) && !isSecretFrom(state, zone, seat)
 }
 
 /**
@@ -1289,7 +1510,7 @@ export function canMoveCard(state: GameState, cardId: string, seat: Seat): boole
 /** Whether `seat` may change this card's energy: a card they can move, or any card they can see with the own-side rule off. */
 export function canChangeEnergy(state: GameState, cardId: string, seat: Seat): boolean {
   const zone = findZone(state, cardId)
-  if (zone === null || isSecretFrom(zone, seat)) return false
+  if (zone === null || isSecretFrom(state, zone, seat)) return false
   return !state.rules.ownSideOnly || canMoveCard(state, cardId, seat)
 }
 
@@ -1300,9 +1521,9 @@ export function findZone(state: GameState, cardId: string): ZoneId | null {
   return null
 }
 
-/** How many characters `seat` has in their Vanguard and Rearguard. */
+/** How many characters `seat` has in the rows of their board in use. */
 export function boardCount(state: GameState, seat: Seat): number {
-  return state.zones[zoneId(seat, 'vanguard')].length + state.zones[zoneId(seat, 'rearguard')].length
+  return rowsInUse(state, seat).reduce((sum, zone) => sum + state.zones[zone].length, 0)
 }
 
 /** Whether `seat` can't put another character on the board. Never, with the board limit rule off. */
@@ -1310,7 +1531,10 @@ export function boardFull(state: GameState, seat: Seat): boolean {
   return state.rules.boardLimit && boardCount(state, seat) >= state.boardLimit
 }
 
-/** Characters `seat` has drafted so far and not lost: their team plus the board. */
+/**
+ * Characters `seat` has drafted so far and not lost: their team plus the board. Like the Defeated
+ * pile, an extra pile doesn't count: it may be a discard pile as well as a hand.
+ */
 export function draftedCount(state: GameState, seat: Seat): number {
   return boardCount(state, seat) + state.zones[zoneId(seat, 'team')].length
 }
@@ -1341,6 +1565,26 @@ export function firstFreeSlot(state: GameState, zone: ZoneId): number | null {
     if (!cardInSlot(state, zone, slot)) return slot
   }
   return null
+}
+
+/**
+ * Uses the first `count` rows of each board. More rows just adds empty ones. Cards in a row taken away
+ * go to their owner's team, front row first and in slot order, where they can play them again.
+ * Returns the cards that went to a team.
+ */
+function setRowCount(state: GameState, count: number): string[] {
+  state.rowCount = count
+  const benched: string[] = []
+  for (const seat of SEATS) {
+    for (const kind of ROW_KINDS.slice(count)) {
+      const zone = zoneId(seat, kind)
+      const ids = state.zones[zone].splice(0).sort((a, b) => state.cards[a].slot! - state.cards[b].slot!)
+      for (const id of ids) delete state.cards[id].slot
+      state.zones[zoneId(seat, 'team')].push(...ids)
+      benched.push(...ids)
+    }
+  }
+  return benched
 }
 
 /**
@@ -1378,7 +1622,7 @@ export function cardName(state: GameState, cardId: string): string {
 export function zoneLabel(state: GameState, zone: ZoneId): string {
   const owner = zoneOwner(zone)
   // In "Draw & keep" each player's deck is their own hidden pool.
-  const name = zoneKind(zone) === 'deck' && state.mode === 'drawKeep' ? 'pool' : zoneName(zone)
+  const name = zoneKind(zone) === 'deck' && state.mode === 'drawKeep' ? zoneWord(state, 'pool') : zoneName(state, zone)
   return owner ? `${state.players[owner].name}'s ${name}` : name
 }
 
@@ -1442,7 +1686,7 @@ function ownValue<T>(record: Record<string, T>, id: string): T | undefined {
  * repeated taps. The other player gets no name for a card hidden from them.
  */
 function logCount(state: GameState, ctx: ActionContext, cardId: string, field: string, label: string, before: number, after: number) {
-  const secret = isSecretFrom(findZone(state, cardId)!, otherSeat(ctx.seat))
+  const secret = isSecretFrom(state, findZone(state, cardId)!, otherSeat(ctx.seat))
   const publicText = secret ? `changed a hidden character's ${label}` : undefined
   logChange(state, ctx, `${field}:${cardId}`, `${cardName(state, cardId)} ${label}`, before, after, publicText)
 }

@@ -6,6 +6,7 @@ import {
   cleanMarkerName,
   cleanSetName,
   cleanTrackerName,
+  cleanZoneName,
   DIE_SIDES,
   DRAFT_MODES,
   GAME_SETTINGS,
@@ -16,12 +17,15 @@ import {
   MAX_DICE,
   MAX_TURN,
   NEW_CHARACTER_PLACES,
+  PILE_KINDS,
   SCREEN_SYNCS,
   SCREENS,
   SEATS,
+  SHARED_PILE_KINDS,
   TABLE_RULES,
   TRACKER_LIMITS,
   TRACKER_SCOPES,
+  ZONE_KINDS,
   type Action,
   type CharacterEdit,
   type GameSetting,
@@ -185,6 +189,27 @@ function parseAction(value: unknown): Action | null {
     case 'setRule': {
       const rule = TABLE_RULES.find((r) => r === value.rule)
       return rule && typeof value.on === 'boolean' ? { type: 'setRule', rule, on: value.on } : null
+    }
+    case 'renameZone': {
+      const kind = ZONE_KINDS.find((k) => k === value.kind)
+      const name = cleanZoneName(value.name)
+      return kind && name ? { type: 'renameZone', kind, name } : null
+    }
+    case 'setPile': {
+      const pile = PILE_KINDS.find((p) => p === value.pile)
+      if (!pile || typeof value.on !== 'boolean') return null
+      if (value.secret !== undefined && typeof value.secret !== 'boolean') return null
+      // A shared pile is never secret.
+      if (value.secret === true && SHARED_PILE_KINDS.some((p) => p === pile)) return null
+      const name = value.name === undefined ? undefined : cleanZoneName(value.name)
+      if (name === null) return null
+      return {
+        type: 'setPile',
+        pile,
+        on: value.on,
+        ...(value.secret !== undefined ? { secret: value.secret } : {}),
+        ...(name !== undefined ? { name } : {}),
+      }
     }
     case 'addMarkerType': {
       const name = cleanMarkerName(value.name)

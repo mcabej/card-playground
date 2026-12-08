@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
-import { CHARACTER_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, TRACKER_LIMITS } from './game.ts'
+import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, TRACKER_LIMITS } from './game.ts'
 
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
@@ -64,6 +64,58 @@ describe('parseClientMessage', () => {
     expect(action({ type: 'setSetting', setting: 'slotsPerRow' })).toBeNull()
     expect(action({ type: 'setSetting', setting: 'gravity', value: 1 })).toBeNull()
     expect(action({ type: 'setSetting', setting: 'toString', value: 1 })).toBeNull()
+  })
+
+  it('accepts the layout actions, tidied, and rejects loose ones', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    expect(action({ type: 'setSetting', setting: 'rowCount', value: 3 })).toEqual({ type: 'action', action: { type: 'setSetting', setting: 'rowCount', value: 3 } })
+    expect(action({ type: 'newGame', mode: 'sharedPool', rowCount: 1 })).toEqual({ type: 'action', action: { type: 'newGame', mode: 'sharedPool', rowCount: 1 } })
+    for (const value of [0, LAYOUT_LIMITS.rows + 1, null, '2']) {
+      expect(action({ type: 'setSetting', setting: 'rowCount', value })).toBeNull()
+      expect(action({ type: 'newGame', mode: 'sharedPool', rowCount: value })).toBeNull()
+    }
+    expect(action({ type: 'renameZone', kind: 'rearguard', name: ' Bench ', extra: 1 })).toEqual({
+      type: 'action',
+      action: { type: 'renameZone', kind: 'rearguard', name: 'Bench' },
+    })
+    expect(action({ type: 'renameZone', kind: 'sharedPile2', name: 'Graveyard' })).not.toBeNull()
+    for (const bad of [
+      { kind: 'board', name: 'Bench' },
+      { kind: 'toString', name: 'Bench' },
+      { kind: 'rearguard', name: '  ' },
+      { kind: 'rearguard', name: 'x'.repeat(LAYOUT_LIMITS.name + 1) },
+      { kind: 'rearguard' },
+      { name: 'Bench' },
+    ]) {
+      expect(action({ type: 'renameZone', ...bad })).toBeNull()
+    }
+    expect(action({ type: 'setPile', pile: 'pile1', on: true, secret: true, name: ' Hand ', extra: 1 })).toEqual({
+      type: 'action',
+      action: { type: 'setPile', pile: 'pile1', on: true, secret: true, name: 'Hand' },
+    })
+    expect(action({ type: 'setPile', pile: 'sharedPile1', on: false })).toEqual({ type: 'action', action: { type: 'setPile', pile: 'sharedPile1', on: false } })
+    expect(action({ type: 'setPile', pile: 'sharedPile1', on: true, secret: false })).not.toBeNull()
+    for (const bad of [
+      { pile: 'sharedPile1', on: true, secret: true },
+      { pile: 'pile3', on: true },
+      { pile: 'team', on: true },
+      { pile: 'pile1', on: 'true' },
+      { pile: 'pile1' },
+      { pile: 'pile1', on: true, secret: 'yes' },
+      { pile: 'pile1', on: true, name: '' },
+      { pile: 'pile1', on: true, name: 7 },
+    ]) {
+      expect(action({ type: 'setPile', ...bad })).toBeNull()
+    }
+  })
+
+  it('accepts a move to a new zone, and not to a made-up one', () => {
+    for (const to of ['p1.support', 'p2.pile2', 'sharedPile1']) {
+      expect(parse({ type: 'action', action: { type: 'move', cardId: 'c1', to } })).toEqual({ type: 'action', action: { type: 'move', cardId: 'c1', to } })
+    }
+    for (const to of ['p1.pile3', 'sharedPile3', 'p1.sharedPile1', 'pile1']) {
+      expect(parse({ type: 'action', action: { type: 'move', cardId: 'c1', to } })).toBeNull()
+    }
   })
 
   it('accepts a table rule switch, and nothing loose', () => {

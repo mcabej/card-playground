@@ -47,7 +47,7 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onClose }: 
   const myPick = canPick(state, mySeat)
   const otherSide = side !== mySeat
   // A card secret from this player is only open because practice shows hidden cards: read it, don't change it.
-  const revealed = isSecretFrom(zone, mySeat)
+  const revealed = isSecretFrom(state, zone, mySeat)
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>

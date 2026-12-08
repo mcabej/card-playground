@@ -81,6 +81,7 @@ const SETTING_FIELDS: Record<GameSetting, string> = {
   boardLimit: 'board_limit',
   teamSize: 'team_size',
   startEnergy: 'start_energy',
+  rowCount: 'row_count',
 }
 
 /** A setting's range in words, from the game's own limits so it can't drift. Only a team size may be null. */

@@ -30,6 +30,15 @@ import {
   mergeCharacterEdit,
   upgradeGame,
   viewFor,
+  DEFAULT_PILES,
+  DEFAULT_ZONE_NAMES,
+  draftedCount,
+  LAYOUT_LIMITS,
+  ROW_COUNT_CHOICES,
+  seatLayout,
+  sharedPiles,
+  zoneInUse,
+  zoneLabel,
   type Action,
   type ActionContext,
   type CharacterEdit,
@@ -2046,5 +2055,444 @@ describe('mergeCharacterEdit', () => {
     const current = { ...original, name: 'Sir Aldric' }
     const edit = { ...original, name: 'Aldric the Bold', abilities: [{ name: 'Cleave', cost: 1, text: 'Hit two.' }] }
     expect(mergeCharacterEdit(original, edit, current)).toEqual(edit)
+  })
+})
+
+describe('layout', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  const run = (state: GameState, at: ActionContext, ...actions: Action[]) =>
+    actions.reduce((current, action) => applyAction(current, action, at), state)
+  /** Josh and Sam, with the turn order off so either can draft at any time. */
+  const named = (mode: 'sharedPool' | 'drawKeep' | 'ownDecks' = 'sharedPool') => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode }, () => 0)
+    state = applyAction(state, { type: 'setName', seat: 'p1', name: 'Josh' }, ctx())
+    state = applyAction(state, { type: 'setName', seat: 'p2', name: 'Sam' }, asP2)
+    return applyAction(state, { type: 'setRule', rule: 'turnOrder', on: false }, ctx())
+  }
+  const setRows = (state: GameState, value: number, at = ctx()) => applyAction(state, { type: 'setSetting', setting: 'rowCount', value }, at)
+  const pileOn = (state: GameState, secret: boolean, name = 'Hand', at = ctx()) =>
+    applyAction(state, { type: 'setPile', pile: 'pile1', on: true, secret, name }, at)
+  const hidden = (state: GameState, viewer: 'p1' | 'p2', cardId: string) => viewFor(state, viewer).cards[cardId].hidden === true
+  const lastText = (state: GameState, viewer: 'p1' | 'p2') => viewFor(state, viewer).log.at(-1)?.text
+
+  it('starts as the table always was: two rows, the first names and no extra piles', () => {
+    const state = sharedGame()
+    expect(state).toMatchObject({ rowCount: 2, zoneNames: DEFAULT_ZONE_NAMES, piles: DEFAULT_PILES })
+    expect(seatLayout(state, 'p1')).toEqual({
+      rows: [
+        { id: 'p1.vanguard', kind: 'vanguard', name: 'Vanguard', secret: false },
+        { id: 'p1.rearguard', kind: 'rearguard', name: 'Rearguard', secret: false },
+      ],
+      piles: [],
+    })
+    expect(sharedPiles(state)).toEqual([])
+    expect(ROW_COUNT_CHOICES).toEqual([1, 2, 3])
+    expect(LAYOUT_LIMITS).toMatchObject({ rows: 3, seatPiles: 2, sharedPiles: 2 })
+    for (const zone of ['p1.support', 'p1.pile1', 'p2.pile2', 'sharedPile1'] as const) {
+      expect(zoneInUse(state, zone)).toBe(false)
+      expect(canUseZone(state, zone, 'p1')).toBe(false)
+      expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: zone }, ctx())).toBe(state)
+    }
+  })
+
+  describe('names', () => {
+    it('renames a zone everywhere it is printed, on both sides', () => {
+      let state = applyAction(named(), { type: 'renameZone', kind: 'rearguard', name: ' Bench ' }, asP2)
+      expect(state.log.at(-1)).toMatchObject({ seat: 'p2', text: 'renamed Rearguard to Bench' })
+      expect(seatLayout(state, 'p2').rows.map((row) => row.name)).toEqual(['Vanguard', 'Bench'])
+      const cardId = firstPoolCard(state)
+      state = applyAction(state, { type: 'move', cardId, to: 'p1.rearguard' }, ctx())
+      expect(state.log.at(-1)?.text).toBe(`drafted ${cardName(state, cardId)} into Josh's Bench slot 1`)
+      state = applyAction(state, { type: 'pickAtRandom', from: 'p1' }, ctx())
+      expect(state.log.at(-1)?.text).toBe(`picked at random: ${cardName(state, cardId)} (Josh's Bench)`)
+      expect(zoneLabel(state, 'p2.rearguard')).toBe("Sam's Bench")
+    })
+
+    it('uses a chosen name as written in running text, and keeps the first names in lower case', () => {
+      let state = run(named(), ctx(), { type: 'renameZone', kind: 'pool', name: 'Market' }, { type: 'renameZone', kind: 'team', name: 'Squad' })
+      const cardId = firstPoolCard(state)
+      state = applyAction(state, { type: 'move', cardId, to: 'p1.team' }, ctx())
+      state = applyAction(state, { type: 'move', cardId, to: 'pool' }, ctx())
+      expect(state.log.at(-1)?.text).toBe(`put ${cardName(state, cardId)} back in the Market`)
+      const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+      expect(applyAction(state, { type: 'addCharacter', def: quill, to: 'team' }, ctx()).log.at(-1)?.text).toBe('added Quill to their Squad')
+      expect(applyAction(state, { type: 'addCharacter', def: quill, to: 'reserve' }, ctx()).log.at(-1)?.text).toBe('added Quill to the Market')
+      let decks = applyAction(named('ownDecks'), { type: 'renameZone', kind: 'deck', name: 'Library' }, ctx())
+      expect(applyAction(decks, { type: 'addCharacter', def: quill, to: 'reserve' }, ctx()).log.at(-1)?.text).toBe("added Quill to each player's Library")
+      expect(applyAction(decks, { type: 'addCharacter', def: quill, to: 'team' }, ctx()).log.at(-1)?.text).toBe(
+        "added Quill to their team, and one to Sam's Library",
+      )
+      decks = applyAction(decks, { type: 'draw', seat: 'p1', count: 1 }, ctx())
+      decks = applyAction(decks, { type: 'move', cardId: decks.zones['p1.team'][0], to: 'p1.deck' }, ctx())
+      expect(decks.log.at(-1)?.text).toMatch(/^put .+ back in their Library$/)
+      // In draw & keep a player's deck is their own pool, by the pool's name.
+      const keep = applyAction(named('drawKeep'), { type: 'renameZone', kind: 'pool', name: 'Market' }, ctx())
+      expect(zoneLabel(keep, 'p2.deck')).toBe("Sam's Market")
+      expect(zoneLabel(named('drawKeep'), 'p2.deck')).toBe("Sam's pool")
+    })
+
+    it('refuses a bad, taken (in any case) or unchanged name, or an unknown kind, and allows a change of case', () => {
+      const state = named()
+      const rename = (kind: string, name: unknown) => applyAction(state, { type: 'renameZone', kind, name } as unknown as Action, ctx())
+      for (const [kind, name] of [
+        ['rearguard', '  '],
+        ['rearguard', 'x'.repeat(LAYOUT_LIMITS.name + 1)],
+        ['rearguard', 'vanguard'],
+        ['pile1', 'TEAM'],
+        ['rearguard', 'Rearguard'],
+        ['board', 'Bench'],
+        ['toString', 'Bench'],
+        ['rearguard', 7],
+      ]) {
+        expect(rename(kind as string, name)).toBe(state)
+      }
+      expect(rename('rearguard', 'REARGUARD').zoneNames.rearguard).toBe('REARGUARD')
+      expect(rename('rearguard', 'x'.repeat(LAYOUT_LIMITS.name)).zoneNames.rearguard).toHaveLength(LAYOUT_LIMITS.name)
+    })
+  })
+
+  describe('rows', () => {
+    it('uses a third row like the others: slots, the limit, swaps and the random pick', () => {
+      let state = setRows(named(), 3)
+      expect(state.log.at(-1)?.text).toBe('set the board to 3 rows')
+      expect(seatLayout(state, 'p1').rows.map((row) => row.id)).toEqual(['p1.vanguard', 'p1.rearguard', 'p1.support'])
+      const [a, b] = state.zones.pool
+      state = applyAction(state, { type: 'move', cardId: a, to: 'p1.support', slot: 2 }, ctx())
+      expect(state.log.at(-1)?.text).toBe(`drafted ${cardName(state, a)} into Josh's Support slot 3`)
+      state = applyAction(state, { type: 'move', cardId: b, to: 'p1.rearguard', slot: 0 }, ctx())
+      expect(boardCount(state, 'p1')).toBe(2)
+      expect(applyAction(state, { type: 'pickAtRandom', from: 'p1' }, ctx({ random: () => 0.99 })).lastRandom?.cardId).toBe(a)
+      state = applyAction(state, { type: 'move', cardId: a, to: 'p1.rearguard', slot: 0 }, ctx())
+      expect(cardInSlot(state, 'p1.rearguard', 0)).toBe(a)
+      expect(cardInSlot(state, 'p1.support', 2)).toBe(b)
+      state = applyAction(state, { type: 'setSetting', setting: 'boardLimit', value: 2 }, ctx())
+      expect(boardFull(state, 'p1')).toBe(true)
+      expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.support' }, ctx())).toBe(state)
+      // A smaller row count still packs and benches by slot inside the rows in use.
+      expect(applyAction(state, { type: 'setSetting', setting: 'slotsPerRow', value: 1 }, ctx()).zones['p1.team']).toEqual([])
+    })
+
+    it('with one row, refuses the Rearguard, even straight from the draft, and counts and picks only the one row', () => {
+      let state = setRows(named(), 1)
+      expect(state.log.at(-1)?.text).toBe('set the board to 1 row')
+      expect(seatLayout(state, 'p1').rows.map((row) => row.kind)).toEqual(['vanguard'])
+      const cardId = firstPoolCard(state)
+      expect(applyAction(state, { type: 'move', cardId, to: 'p1.rearguard' }, ctx())).toBe(state)
+      state = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard', slot: 0 }, ctx())
+      expect(applyAction(state, { type: 'move', cardId, to: 'p1.rearguard', slot: 0 }, ctx())).toBe(state)
+      expect(boardCount(state, 'p1')).toBe(1)
+      expect(applyAction(state, { type: 'pickAtRandom', from: 'both' }, ctx()).lastRandom?.cardId).toBe(cardId)
+    })
+
+    it("mid-game, sends cards in a row taken away to their owner's team in slot order, named to both", () => {
+      let state = setRows(named(), 3)
+      const [a, b, c, d] = state.zones.pool
+      state = run(
+        state,
+        ctx(),
+        { type: 'move', cardId: a, to: 'p1.vanguard', slot: 0 },
+        { type: 'move', cardId: b, to: 'p1.rearguard', slot: 3 },
+        { type: 'move', cardId: c, to: 'p1.rearguard', slot: 1 },
+        { type: 'move', cardId: d, to: 'p1.support', slot: 0 },
+      )
+      state = setRows(state, 1, asP2)
+      expect(state.zones['p1.vanguard']).toEqual([a])
+      expect(state.zones['p1.rearguard']).toEqual([])
+      expect(state.zones['p1.support']).toEqual([])
+      expect(state.zones['p1.team']).toEqual([c, b, d])
+      expect([b, c, d].every((id) => state.cards[id].slot === undefined)).toBe(true)
+      expect(boardCount(state, 'p1')).toBe(1)
+      const names = [c, b, d].map((id) => `${cardName(state, id)} to Josh's Team`).join(', ')
+      const text = `set the board to 1 row (row taken away: moved ${names})`
+      expect(lastText(state, 'p1')).toBe(text)
+      expect(lastText(state, 'p2')).toBe(text)
+      expect(hidden(state, 'p2', b)).toBe(true)
+      // Not a draft pick: nobody is moved to the battle.
+      expect(state.players.p1.screen).toBe('draft')
+      // Back to two rows: an empty Rearguard.
+      expect(setRows(state, 2).zones['p1.rearguard']).toEqual([])
+    })
+
+    it('is kept by a new game and a card set, set by a new game, and refused out of range', () => {
+      let state = setRows(named(), 3)
+      state = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx())
+      expect(state.rowCount).toBe(3)
+      expect(state.log.at(-1)?.text).toBe('started a new game (take turns, 5 slots per row, 5 on the board, 3 rows)')
+      state = applyAction(state, { type: 'newGame', mode: 'sharedPool', rowCount: 1 }, ctx())
+      expect(state.rowCount).toBe(1)
+      const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+      expect(applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx()).rowCount).toBe(1)
+      for (const value of [0, 4, 1.5, null]) expect(setRows(state, value as number)).toBe(state)
+      expect(applyAction(state, { type: 'newGame', mode: 'sharedPool', rowCount: 4 }, ctx()).rowCount).toBe(1)
+    })
+  })
+
+  describe('extra piles', () => {
+    it('switches a pile on for each player, with a name and visibility, and lists it for the UI', () => {
+      const state = pileOn(named(), true, ' Hand ')
+      expect(state.piles.pile1).toEqual({ on: true, secret: true })
+      expect(state.log.at(-1)?.text).toBe('renamed Pile 1 to Hand, added Hand for each player (secret)')
+      for (const seat of SEATS) {
+        expect(seatLayout(state, seat).piles).toEqual([{ id: `${seat}.pile1`, kind: 'pile1', name: 'Hand', secret: true }])
+      }
+      const open = applyAction(named(), { type: 'setPile', pile: 'pile2', on: true, secret: false }, ctx())
+      expect(open.log.at(-1)?.text).toBe('added Pile 2 for each player (open)')
+      const shared = applyAction(named(), { type: 'setPile', pile: 'sharedPile1', on: true, name: 'Graveyard' }, ctx())
+      expect(shared.log.at(-1)?.text).toBe('renamed Shared pile 1 to Graveyard, added the shared pile Graveyard')
+      expect(sharedPiles(shared)).toEqual([{ id: 'sharedPile1', kind: 'sharedPile1', name: 'Graveyard', secret: false }])
+    })
+
+    it('refuses a shared secret pile, a taken or bad name, an unknown pile or a change that changes nothing', () => {
+      const state = pileOn(named(), true)
+      const set = (action: object) => applyAction(state, { type: 'setPile', ...action } as unknown as Action, ctx())
+      expect(set({ pile: 'sharedPile1', on: true, secret: true })).toBe(state)
+      expect(set({ pile: 'pile2', on: true, name: 'hand' })).toBe(state)
+      expect(set({ pile: 'pile2', on: true, name: 'Team' })).toBe(state)
+      expect(set({ pile: 'pile2', on: true, name: '' })).toBe(state)
+      expect(set({ pile: 'pile3', on: true })).toBe(state)
+      expect(set({ pile: 'pile2', on: 'yes' })).toBe(state)
+      expect(set({ pile: 'pile2', on: true, secret: 'yes' })).toBe(state)
+      expect(set({ pile: 'pile1', on: true })).toBe(state)
+      expect(set({ pile: 'pile1', on: true, secret: true, name: 'Hand' })).toBe(state)
+      // While off, it can still be named and made secret, ready for later.
+      const ready = set({ pile: 'pile2', on: false, secret: true, name: 'Vault' })
+      expect(ready.piles.pile2).toEqual({ on: false, secret: true })
+      expect(ready.log.at(-1)?.text).toBe('renamed Pile 2 to Vault, made Vault secret')
+    })
+
+    describe('a secret pile', () => {
+      // Josh has Aldric on his board and Marla in his secret Hand; Sam has Grull in his team.
+      const setup = (mode: 'sharedPool' | 'drawKeep' | 'ownDecks' = 'sharedPool') => {
+        let state = pileOn(named(mode), true)
+        if (mode !== 'sharedPool') return { state }
+        const [onBoard, inHand] = state.zones.pool
+        state = applyAction(state, { type: 'move', cardId: onBoard, to: 'p1.vanguard' }, ctx())
+        state = applyAction(state, { type: 'move', cardId: inHand, to: 'p1.team' }, ctx())
+        state = applyAction(state, { type: 'move', cardId: inHand, to: 'p1.pile1' }, ctx())
+        return { state, onBoard, inHand }
+      }
+
+      it('is face down to the other player only, and its moves name no card to them', () => {
+        const { state, inHand } = setup()
+        expect(hidden(state, 'p2', inHand!)).toBe(true)
+        expect(hidden(state, 'p1', inHand!)).toBe(false)
+        expect(lastText(state, 'p1')).toBe(`moved ${cardName(state, inHand!)} to Josh's Hand`)
+        expect(lastText(state, 'p2')).toBe("moved a character to Josh's Hand")
+        // Back into the team: still unseen.
+        const back = applyAction(state, { type: 'move', cardId: inHand!, to: 'p1.team' }, ctx())
+        expect(lastText(back, 'p2')).toBe("moved a character to Josh's Team")
+        // Out onto the board: now face up, so named.
+        const played = applyAction(state, { type: 'move', cardId: inHand!, to: 'p1.rearguard' }, ctx())
+        expect(lastText(played, 'p2')).toBe(`moved ${cardName(state, inHand!)} to Josh's Rearguard slot 1`)
+        expect(hidden(played, 'p2', inHand!)).toBe(false)
+      })
+
+      it('names a card the other player saw go in, and keeps it secret afterwards', () => {
+        const { state, onBoard } = setup()
+        const next = applyAction(state, { type: 'move', cardId: onBoard!, to: 'p1.pile1' }, ctx())
+        expect(lastText(next, 'p2')).toBe(`moved ${cardName(state, onBoard!)} to Josh's Hand`)
+        expect(hidden(next, 'p2', onBoard!)).toBe(true)
+      })
+
+      it("never lets the other player touch it, even with own side only off, and lets its owner", () => {
+        let { state, inHand } = setup()
+        const markers = run(state, ctx(), { type: 'addMarkerType', name: 'Shield', kind: 'counter' }, { type: 'addMarkerType', name: 'Stunned', kind: 'tag' })
+        const [shield, stunned] = markers.markerTypes.map((t) => t.id)
+        for (const own of [true, false]) {
+          state = applyAction(markers, { type: 'setRule', rule: 'ownSideOnly', on: own }, ctx())
+          expect(canMoveCard(state, inHand!, 'p2')).toBe(false)
+          expect(canChangeEnergy(state, inHand!, 'p2')).toBe(false)
+          for (const to of ['p2.team', 'p2.pile1', 'p1.defeated', 'pool'] as const) {
+            expect(applyAction(state, { type: 'move', cardId: inHand!, to }, asP2)).toBe(state)
+          }
+          for (const action of [
+            { type: 'adjustHp', cardId: inHand!, delta: -1 },
+            { type: 'adjustEnergy', cardId: inHand!, delta: 1 },
+            { type: 'adjustMarker', cardId: inHand!, markerId: shield, delta: 1 },
+            { type: 'setTag', cardId: inHand!, markerId: stunned, on: true },
+          ] as Action[]) {
+            expect(applyAction(state, action, asP2)).toBe(state)
+            const mine = applyAction(state, action, ctx())
+            expect(mine).not.toBe(state)
+            expect(lastText(mine, 'p2')).toMatch(/hidden character/)
+          }
+          expect(canMoveCard(state, inHand!, 'p1')).toBe(true)
+        }
+        // Own side only: the other player can't drop into it either; with it off, they can, like into a team.
+        expect(canUseZone(markers, 'p1.pile1', 'p2')).toBe(false)
+        const open = applyAction(markers, { type: 'setRule', rule: 'ownSideOnly', on: false }, ctx())
+        expect(canUseZone(open, 'p1.pile1', 'p2')).toBe(true)
+        const grull = open.zones.pool.at(-1)!
+        const given = run(open, asP2, { type: 'move', cardId: grull, to: 'p2.team' }, { type: 'move', cardId: grull, to: 'p1.pile1' })
+        expect(lastText(given, 'p1')).toBe(`moved ${cardName(given, grull)} to Josh's Hand`)
+        expect(hidden(given, 'p2', grull)).toBe(true)
+      })
+
+      it('keeps a draft pick into it secret in every draft mode, without counting it as drafted', () => {
+        // Take turns: from the pool.
+        let state = pileOn(createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0), true)
+        const cardId = firstPoolCard(state)
+        state = applyAction(state, { type: 'move', cardId, to: 'p1.pile1' }, ctx())
+        expect(lastText(state, 'p1')).toBe(`drafted ${cardName(state, cardId)} into Player 1's Hand`)
+        expect(lastText(state, 'p2')).toBe('drafted a character')
+        expect(state.draftTurn).toBe('p2')
+        expect(draftedCount(state, 'p1')).toBe(0)
+        // Draw & keep: from your choices.
+        let keep = setup('drawKeep').state
+        keep = applyAction(keep, { type: 'offer', seat: 'p1', count: 3 }, ctx())
+        const kept = keep.zones['p1.offer'][0]
+        keep = applyAction(keep, { type: 'move', cardId: kept, to: 'p1.pile1' }, ctx())
+        expect(lastText(keep, 'p1')).toBe(`kept ${cardName(keep, kept)} into Josh's Hand (2 went back to their pool)`)
+        expect(lastText(keep, 'p2')).toBe('kept a character (2 went back to their pool)')
+        expect(hidden(keep, 'p2', kept)).toBe(true)
+        expect(draftDone(keep, 'p1')).toBe(false)
+        // Own deck: drawn into the team, then put in the pile.
+        let decks = setup('ownDecks').state
+        decks = applyAction(decks, { type: 'draw', seat: 'p1', count: 1 }, ctx())
+        const drawn = decks.zones['p1.team'][0]
+        decks = applyAction(decks, { type: 'move', cardId: drawn, to: 'p1.pile1' }, ctx())
+        expect(lastText(decks, 'p2')).toBe("moved a character to Josh's Hand")
+        expect(hidden(decks, 'p2', drawn)).toBe(true)
+        // Back into the deck: still named to nobody but its owner, and as good as new.
+        decks = applyAction(decks, { type: 'move', cardId: drawn, to: 'p1.deck' }, ctx())
+        expect(lastText(decks, 'p2')).toBe("moved a character to Josh's Deck")
+      })
+
+      it("with own side only off, names a choice kept into the other player's pile to both, and only they see it after", () => {
+        let state = setup('drawKeep').state
+        state = applyAction(state, { type: 'setRule', rule: 'ownSideOnly', on: false }, ctx())
+        state = applyAction(state, { type: 'offer', seat: 'p1', count: 2 }, ctx())
+        const kept = state.zones['p1.offer'][0]
+        state = applyAction(state, { type: 'move', cardId: kept, to: 'p2.pile1' }, ctx())
+        const text = `kept ${cardName(state, kept)} into Sam's Hand (1 went back to their pool)`
+        expect(lastText(state, 'p1')).toBe(text)
+        expect(lastText(state, 'p2')).toBe(text)
+        expect(hidden(state, 'p1', kept)).toBe(true)
+        expect(hidden(state, 'p2', kept)).toBe(false)
+      })
+
+      it("taken away mid-game, sends its cards to their owner's team without naming them", () => {
+        let { state, inHand } = setup()
+        state = applyAction(state, { type: 'setScreen', screen: 'battle' }, ctx())
+        state = applyAction(state, { type: 'setPile', pile: 'pile1', on: false }, asP2)
+        expect(state.zones['p1.pile1']).toEqual([])
+        expect(state.zones['p1.team']).toEqual([inHand])
+        expect(hidden(state, 'p2', inHand!)).toBe(true)
+        const text = "took away Hand (moved 1 character to Josh's Team)"
+        expect(lastText(state, 'p1')).toBe(text)
+        expect(lastText(state, 'p2')).toBe(text)
+        expect(seatLayout(state, 'p1').piles).toEqual([])
+        expect(applyAction(state, { type: 'move', cardId: inHand!, to: 'p1.pile1' }, ctx())).toBe(state)
+      })
+
+      it("made open mid-game, sends its cards to their owner's team first, so none turns face up", () => {
+        let { state, inHand } = setup()
+        state = applyAction(state, { type: 'setPile', pile: 'pile1', on: true, secret: false }, asP2)
+        expect(state.piles.pile1).toEqual({ on: true, secret: false })
+        expect(state.zones['p1.team']).toEqual([inHand])
+        expect(hidden(state, 'p2', inHand!)).toBe(true)
+        expect(lastText(state, 'p2')).toBe("made Hand open (moved 1 character to Josh's Team)")
+        expect(viewFor(state, 'p2').log.every((entry) => !entry.text.includes(cardName(state, inHand!)))).toBe(true)
+      })
+    })
+
+    describe('an open pile', () => {
+      const setup = () => {
+        let state = pileOn(named(), false, 'Discard')
+        const [a, b] = state.zones.pool
+        state = run(state, ctx(), { type: 'move', cardId: a, to: 'p1.vanguard' }, { type: 'move', cardId: a, to: 'p1.pile1' })
+        return { state, a, b }
+      }
+
+      it('is face up to both, follows the own-side rule and keeps HP, energy and markers like the Defeated pile', () => {
+        let { state, a } = setup()
+        expect(hidden(state, 'p2', a)).toBe(false)
+        expect(lastText(state, 'p2')).toBe(`moved ${cardName(state, a)} to Josh's Discard`)
+        expect(canMoveCard(state, a, 'p2')).toBe(false)
+        expect(applyAction(state, { type: 'adjustHp', cardId: a, delta: -2 }, asP2).cards[a].hp).toBe(state.cards[a].hp - 2)
+        state = applyAction(state, { type: 'adjustEnergy', cardId: a, delta: 2 }, ctx())
+        state = applyAction(state, { type: 'setSetting', setting: 'startEnergy', value: 4 }, ctx())
+        expect(state.cards[a].energy).toBe(2)
+        state = applyAction(state, { type: 'setRule', rule: 'ownSideOnly', on: false }, ctx())
+        expect(findZone(applyAction(state, { type: 'move', cardId: a, to: 'p2.pile1' }, asP2), a)).toBe('p2.pile1')
+      })
+
+      it('made secret mid-game, keeps its cards and hides them from the other player', () => {
+        let { state, a } = setup()
+        state = applyAction(state, { type: 'setPile', pile: 'pile1', on: true, secret: true }, ctx())
+        expect(state.zones['p1.pile1']).toEqual([a])
+        expect(hidden(state, 'p2', a)).toBe(true)
+        expect(state.log.at(-1)?.text).toBe('made Discard secret')
+      })
+
+      it('taken away mid-game, sends its cards to their owner\'s team, named since both saw them', () => {
+        let { state, a } = setup()
+        state = applyAction(state, { type: 'setPile', pile: 'pile1', on: false }, ctx())
+        expect(state.zones['p1.team']).toEqual([a])
+        expect(lastText(state, 'p2')).toBe(`took away Discard (moved ${cardName(state, a)} to Josh's Team)`)
+      })
+    })
+
+    describe('a shared pile', () => {
+      const setup = () => {
+        let state = applyAction(named(), { type: 'setPile', pile: 'sharedPile1', on: true, name: 'Graveyard' }, ctx())
+        const a = firstPoolCard(state)
+        state = run(state, ctx(), { type: 'move', cardId: a, to: 'p1.vanguard' }, { type: 'move', cardId: a, to: 'sharedPile1' })
+        return { state, a }
+      }
+
+      it('is open to both and either player can take from it, whatever the turn order, with own side only on', () => {
+        let { state, a } = setup()
+        expect(lastText(state, 'p2')).toBe(`moved ${cardName(state, a)} to Graveyard`)
+        expect(hidden(state, 'p2', a)).toBe(false)
+        state = applyAction(state, { type: 'setRule', rule: 'turnOrder', on: true }, ctx())
+        expect(canMoveCard(state, a, 'p2')).toBe(true)
+        expect(canChangeEnergy(state, a, 'p2')).toBe(true)
+        const taken = applyAction(state, { type: 'move', cardId: a, to: 'p2.team' }, asP2)
+        expect(findZone(taken, a)).toBe('p2.team')
+        expect(taken.draftTurn).toBe(state.draftTurn)
+        expect(lastText(taken, 'p1')).toBe(`moved ${cardName(state, a)} to Sam's Team`)
+      })
+
+      it('is taken away only once empty', () => {
+        const { state, a } = setup()
+        expect(applyAction(state, { type: 'setPile', pile: 'sharedPile1', on: false }, ctx())).toBe(state)
+        const emptied = applyAction(state, { type: 'move', cardId: a, to: 'p1.defeated' }, ctx())
+        const off = applyAction(emptied, { type: 'setPile', pile: 'sharedPile1', on: false }, ctx())
+        expect(off.piles.sharedPile1.on).toBe(false)
+        expect(off.log.at(-1)?.text).toBe('took away Graveyard')
+      })
+    })
+
+    it('is kept, empty, by a new game and a card set, with the names', () => {
+      let state = pileOn(named(), true)
+      state = applyAction(state, { type: 'renameZone', kind: 'rearguard', name: 'Bench' }, ctx())
+      state = applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.pile1' }, ctx())
+      const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+      for (const action of [{ type: 'newGame', mode: 'drawKeep' }, { type: 'loadCharacters', name: 'Set', characters: [quill] }] as Action[]) {
+        const fresh = applyAction(state, action, ctx())
+        expect(fresh.piles).toEqual(state.piles)
+        expect(fresh.zoneNames).toEqual(state.zoneNames)
+        expect(fresh.zones['p1.pile1']).toEqual([])
+      }
+    })
+  })
+
+  it('fills in the layout and its zones for a game or undo snapshot saved before it existed', () => {
+    const old = structuredClone(sharedGame()) as unknown as Record<string, unknown> & { zones: Record<string, unknown> }
+    delete old.rowCount
+    delete old.zoneNames
+    delete old.piles
+    for (const zone of ['p1.support', 'p2.support', 'p1.pile1', 'p1.pile2', 'p2.pile1', 'p2.pile2', 'sharedPile1', 'sharedPile2']) delete old.zones[zone]
+    const state = upgradeGame(old as unknown as GameState)
+    expect(state).toMatchObject({ rowCount: 2, zoneNames: DEFAULT_ZONE_NAMES, piles: DEFAULT_PILES })
+    expect(state.zones['p1.support']).toEqual([])
+    expect(state.zones.sharedPile2).toEqual([])
+    expect(state.zones.pool).toEqual(sharedGame().zones.pool)
+    const partly = structuredClone(sharedGame()) as unknown as { zoneNames: Record<string, string> }
+    partly.zoneNames = { rearguard: 'Bench' }
+    expect(upgradeGame(partly as unknown as GameState).zoneNames).toEqual({ ...DEFAULT_ZONE_NAMES, rearguard: 'Bench' })
+    const current = pileOn(sharedGame(), true)
+    expect(upgradeGame(current)).toBe(current)
   })
 })

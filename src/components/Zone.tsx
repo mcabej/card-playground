@@ -35,7 +35,7 @@ interface ZoneProps {
 export function Zone({ id, state, label, size, empty, onSelect, onQuickAction, mouseHint, note, className = '' }: ZoneProps) {
   const seat = useSeat()
   // A zone secret from this player is only drawn when practice shows hidden cards: look, don't touch.
-  const readOnly = isSecretFrom(id, seat)
+  const readOnly = isSecretFrom(state, id, seat)
   const { setNodeRef, isOver } = useDroppable({ id, disabled: readOnly || !canUseZone(state, id, seat) })
   const cards = state.zones[id]
   return (
