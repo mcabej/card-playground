@@ -38,6 +38,7 @@ import { CharacterCard } from './CharacterCard.tsx'
 import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
 import { MarkersSheet } from './MarkersSheet.tsx'
+import { LogDispatchContext } from './logDispatch.ts'
 import { RandomBanner, RandomControl } from './RandomTools.tsx'
 import { RulesSheet } from './RulesSheet.tsx'
 import { ScenariosSheet } from './ScenariosSheet.tsx'
@@ -200,6 +201,8 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
 
   return (
     <SeatContext.Provider value={seat}>
+      {/* The game log's note box sends through this. */}
+      <LogDispatchContext.Provider value={dispatch}>
       <DndContext
         sensors={sensors}
         // Drop onto whatever is under the finger, so a taken slot never redirects the card next door.
@@ -330,6 +333,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
           />
         )}
       </DndContext>
+      </LogDispatchContext.Provider>
     </SeatContext.Provider>
   )
 }

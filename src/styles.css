@@ -2703,3 +2703,138 @@ button {
 }
 
 /* --- end settings --- */
+
+/* --- notes --- */
+
+/* The log's title with Copy and Download beside it; they wrap under it in a narrow side column. */
+.log-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 8px;
+}
+
+.log-head .zone-label {
+  margin: 0;
+}
+
+.log-tools {
+  display: flex;
+  gap: 2px;
+  margin-right: -8px;
+}
+
+.log-tools .btn {
+  min-width: 44px;
+  padding: 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Only for screen readers: the Copy button's own label already says "Copied" on screen. */
+.log-copied {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.note-form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 8px;
+  /* Room above it when it is scrolled into sight over the iPad's keyboard. */
+  scroll-margin: 12px;
+}
+
+.note-row {
+  display: flex;
+  gap: 6px;
+}
+
+.note-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.note-row > .btn {
+  flex: none;
+  min-height: 44px;
+}
+
+.note-count {
+  align-self: flex-end;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.note-count.is-full {
+  color: #f0a39b;
+}
+
+.note-slow {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(208, 87, 75, 0.16);
+  color: #f0a39b;
+  font-size: 13px;
+}
+
+/* A note stands out from the moves around it, in its place in time: an accent edge and the full text colour. */
+.log li.is-note {
+  margin: 2px 0;
+  padding: 6px 8px;
+  border-bottom: none;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  background: var(--accent-soft);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.log-note-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #1b1408;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
+
+/* The fallback when the browser won't let the page copy: the text to select by hand. */
+.log-manual-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.log-manual-copy p {
+  margin: 0;
+}
+
+.log-manual-copy textarea {
+  padding: 8px 10px;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.log-manual-copy .btn {
+  align-self: flex-end;
+  background: var(--bg);
+}
+
+/* --- end notes --- */

@@ -64,6 +64,15 @@ The dice button in the top bar rolls dice for both players to see. The room roll
 - Every result shows to both players in a banner at the bottom of the screen: who did it, each die and the total, heads or tails, or the picked character's name and row, with that card ringed wherever it is, even if it moves. It goes away after a few seconds, or as soon as anyone taps the screen, and taps go straight through it to the table.
 - Every result is also a line in the game log, and Undo takes a roll back like any move. A result shows only once, when it happens: not on opening or reloading the table or after the connection comes back, and not when an undo brings an older one back.
 
+## Notes
+
+Write down what you notice while you play, without leaving the table. The **Write a note** box is at the top of the game log, on the draft and the battle screen.
+
+- Type a line and press Enter or **Send**. A note can be up to 200 characters; a counter shows near the end. It goes into the log for both players, in time order with the moves, marked **Note** with who wrote it.
+- The box clears only once the note is in the log. If the connection is down, it keeps what you typed and says so: tap **Send** again when it is back.
+- A full log drops the oldest moves first, so notes stay. Undo takes back your last note like a move.
+- **Copy** puts the whole log on the clipboard as plain text, one line per entry with the time. Where the browser won't allow that, the text shows in a box to select and copy by hand. **Download** saves the same text as a `.txt` file named with the date. Either way you only get your own view: the other player's hidden cards are never named.
+
 ## AI helper
 
 Players can ask an AI (Claude) to change the game in plain words, for example "make it 3 on the board with 4 slots per row", "give every Mage 2 less HP", "add a healer with 5 HP and one cheap heal" or "replace the cards with 8 pirate-themed characters". The change shows up for both players at once.
@@ -160,6 +169,6 @@ The deploy uses two repo secrets, `CLOUDFLARE_API_TOKEN` (an "Edit Cloudflare Wo
 | `shared/aiTools.ts`, `shared/aiHelper.ts` | The AI helper's tools (one entry per tool, each turned into an action) and its tool loop. |
 | `worker/` | The Cloudflare Worker. Each game room is a Durable Object that holds the game, applies every action with the shared rules and sends the new state to both players. |
 
-Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`, `editCharacter`, `addCharacter`, `removeCharacter`, `loadCharacters`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
+Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`, `editCharacter`, `addCharacter`, `removeCharacter`, `loadCharacters`, `addNote`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
 
 To add a new kind of change, add an action to `shared/game.ts`, handle it in `reduce`, and add a test in `shared/game.test.ts`.
