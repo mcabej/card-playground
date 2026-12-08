@@ -115,6 +115,10 @@ function NoteBox({ notes }: { notes: LogNotes }) {
           aria-label="Write a note"
           value={draft}
           onChange={(event) => notes.type(event.target.value)}
+          // A paste of the same words, or a composition not yet in the text, is still the player at work.
+          onPaste={notes.touch}
+          onCompositionStart={notes.touch}
+          onBeforeInput={notes.touch}
           onFocus={keepInSight}
         />
         <button type="submit" className="btn btn-primary" disabled={!cleanNote(draft) || waiting}>

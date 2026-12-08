@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Action } from '../../shared/game.ts'
-import { NO_NOTES, sendNote, settleNotes, typeNote, type Notes } from './noteDraft.ts'
+import { NO_NOTES, sendNote, settleNotes, touchNote, typeNote, type Notes } from './noteDraft.ts'
 import type { ActionOutcome } from './useLocalGame.ts'
 
 /** A dispatch that numbers what it sends, or sends nothing when `up` is false. */
@@ -51,6 +51,23 @@ describe('a note being sent', () => {
     // A trailing space typed while waiting: the player is still writing.
     const typedOn = typeNote(notes, 'p1', 'Check turn ')
     expect(settleNotes(typedOn, answers({ 1: 'changed' })).p1).toEqual({ text: 'Check turn ', sending: null, problem: null })
+  })
+
+  it('keeps a box whose text was replaced with the same words since sending (select all, paste)', () => {
+    const { notes } = typedAndSent('Check turn')
+    const pasted = typeNote(touchNote(notes, 'p1'), 'p1', 'Check turn')
+    expect(settleNotes(pasted, answers({ 1: 'changed' })).p1).toEqual({ text: 'Check turn', sending: null, problem: null })
+  })
+
+  it('keeps a box the player has started writing in without changing the text yet (an IME composition)', () => {
+    const { notes } = typedAndSent('Check turn')
+    expect(settleNotes(touchNote(notes, 'p1'), answers({ 1: 'changed' })).p1.text).toBe('Check turn')
+  })
+
+  it('marks only a send that is waiting: a touch before sending does not keep the box', () => {
+    const { send } = sender()
+    const notes = sendNote(touchNote(typeNote(NO_NOTES, 'p1', 'hello'), 'p1'), 'p1', send)
+    expect(settleNotes(notes, answers({ 1: 'changed' })).p1.text).toBe('')
   })
 
   it('clears a box sent with extra spaces once it lands, when nothing was typed since', () => {
