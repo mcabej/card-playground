@@ -640,6 +640,25 @@ describe('Undo with tracker taps', () => {
     expect(room.labels()).toEqual([])
   })
 
+  it('keeps Undo held while a later action or unsent taps arrive', () => {
+    const room = new FakeRoom()
+    const strip = new Browser(room)
+    strip.dispatch(roll)
+    strip.undo()
+    strip.dispatch(move)
+    expect(strip.available()).toBe(false)
+    strip.undo()
+    expect(strip.undos()).toEqual([1])
+    strip.tap(life, 1)
+    expect(strip.available()).toBe(false)
+    strip.undo()
+    room.deliverAll()
+    strip.settle()
+    strip.flush()
+    room.deliverAll()
+    expect(room.labels()).toEqual(['move', 'taps life'])
+  })
+
   it('S1: a bare Undo on its way holds a second press too', () => {
     const room = new FakeRoom()
     const strip = new Browser(room)

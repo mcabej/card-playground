@@ -220,12 +220,11 @@ export function settleTaps(taps: Taps, outcomeOf: OutcomeOf, state: TapState): T
 export type UndoKind = 'taps' | 'named' | 'held' | 'bare'
 
 function undoKind(taps: Taps, outcomeOf: OutcomeOf): { kind: UndoKind; latest: number } {
+  // A later move or unsent tap must not re-enable Undo before the room answers the previous one.
+  if (taps.undos.some((undo) => outcomeOf(undo.id) === 'waiting')) return { kind: 'held', latest: 0 }
   if (taps.unsent.length > 0) return { kind: 'taps', latest: 0 }
   const latest = Math.max(taps.sent.at(-1)?.id ?? 0, taps.lastOther)
   if (latest > taps.lastUndone && outcomeOf(latest) === 'waiting') return { kind: 'named', latest }
-  // One undo at a time: a bare one sent now would take whatever is on top when it lands, which may
-  // be the very move that made the first one refused (another tab's), or an older move by surprise.
-  if (taps.undos.some((undo) => outcomeOf(undo.id) === 'waiting')) return { kind: 'held', latest }
   return { kind: 'bare', latest }
 }
 
