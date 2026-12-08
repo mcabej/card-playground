@@ -1,14 +1,15 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import {
   CHARACTER_LIMITS,
+  DEFAULT_ZONE_NAMES,
   DRAFT_MODE_INFO,
   MAX_CHARACTERS,
   mergeCharacterEdit,
-  reserveName,
+  reserveWord,
   usesPool,
+  zoneWord,
   type Action,
   type CharacterEdit,
-  type DraftMode,
   type GameState,
 } from '../../shared/game.ts'
 import { roleColor } from '../roles.ts'
@@ -44,7 +45,7 @@ export function CharacterEditor({ editor, state, dispatch, onClose }: EditorProp
           def={editor.kind === 'edit' ? editor.original : editor.def}
           label={current ? 'Edit card' : 'New card'}
           roles={roles}
-          places={current ? undefined : placeOptions(state.mode)}
+          places={current ? undefined : placeOptions(state)}
           onCancel={onClose}
           onSave={(def, to) => {
             dispatch(
@@ -200,23 +201,30 @@ export function CharacterList({ state, dispatch, onOpenEditor, onClose }: Props)
   )
 }
 
-/** "Pool" or "deck", and team, in the words of the current draft mode. */
-function placeOptions(mode: DraftMode): PlaceOption[] {
-  const reserve = reserveName(mode)
+/** Pool or deck, and team, in the words of the current draft mode and the names the players gave them. */
+function placeOptions(state: GameState): PlaceOption[] {
+  const { mode } = state
+  const reserve = reserveWord(state)
+  const team = zoneWord(state, 'team')
   const modeName = DRAFT_MODE_INFO[mode].name
-  return usesPool(mode)
-    ? [
-        { value: 'reserve', label: 'The pool', note: `${modeName}: one card goes in the shared pool.` },
-        { value: 'team', label: 'My team', note: 'One card goes straight into your team. Your pick stays the same.' },
-      ]
-    : [
-        { value: 'reserve', label: `Both ${reserve}s`, note: `${modeName}: each player gets one, shuffled into their ${reserve}.` },
-        {
-          value: 'team',
-          label: 'My team',
-          note: `One goes straight into your team. The other player gets one shuffled into their ${reserve}.`,
-        },
-      ]
+  if (usesPool(mode)) {
+    const pool = zoneWord(state, 'pool')
+    return [
+      { value: 'reserve', label: `The ${pool}`, note: `${modeName}: one card goes in the shared ${pool}.` },
+      { value: 'team', label: `My ${team}`, note: `One card goes straight into your ${team}. Your pick stays the same.` },
+    ]
+  }
+  // As the log says it: "both decks" for the first name, but a name the players chose isn't made plural by guesswork.
+  const kind = mode === 'ownDecks' ? 'deck' : 'pool'
+  const both = state.zoneNames[kind] === DEFAULT_ZONE_NAMES[kind] ? `Both ${reserve}s` : `Each player's ${reserve}`
+  return [
+    { value: 'reserve', label: both, note: `${modeName}: each player gets one, shuffled into their ${reserve}.` },
+    {
+      value: 'team',
+      label: `My ${team}`,
+      note: `One goes straight into your ${team}. The other player gets one shuffled into their ${reserve}.`,
+    },
+  ]
 }
 
 /** A copy's name, cut short so " (copy)" still fits under the name limit. */

@@ -7,6 +7,7 @@ import {
   isSecretFrom,
   zoneId,
   zoneOwner,
+  zoneWord,
   type Action,
   type CharacterDef,
   type GameState,
@@ -121,7 +122,7 @@ export function CardSheet({ cardId, state, mySeat, dispatch, taps, onEdit, onMan
                 onClose()
               }}
             >
-              {zone === 'pool' ? 'Draft to my team' : 'Keep this one'}
+              {zone === 'pool' ? `Draft to my ${zoneWord(state, 'team')}` : 'Keep this one'}
             </button>
           )}
 
