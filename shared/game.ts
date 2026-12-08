@@ -60,6 +60,42 @@ export const MARKER_LIMITS = { types: 20, name: 20, max: 99 } as const
 /** How many colours the marker palette has. The model hands them out so players never pick one. */
 export const MARKER_COLORS = 8
 
+/** A tracker keeps one value for each player (Life, Mana) or one for the table (Round). */
+export type TrackerScope = 'perPlayer' | 'shared'
+export const TRACKER_SCOPES: readonly TrackerScope[] = ['perPlayer', 'shared']
+
+/** Which value of a tracker: a player's, or the one shared value. */
+export type TrackerSide = Seat | 'shared'
+
+/** The values a tracker of this scope has. */
+export const trackerSides = (scope: TrackerScope): TrackerSide[] => (scope === 'shared' ? ['shared'] : [...SEATS])
+
+/** A number the players track that lives on no card: a score, life, mana, the round. Nothing about it is secret. */
+export interface Tracker {
+  id: string
+  name: string
+  scope: TrackerScope
+  /** What the values start at, and go back to for a new game. */
+  start: number
+  /** The value now, under 'p1' and 'p2' for a per-player tracker, or under 'shared'. */
+  values: Partial<Record<TrackerSide, number>>
+}
+
+/**
+ * Most trackers, the longest name, and the range of a value. Negatives are allowed: a life total
+ * that goes below zero shows by how much, and some scores (debt, penalties) start or dip below zero.
+ */
+export const TRACKER_LIMITS = { trackers: 10, name: 20, min: -999, max: 999 } as const
+
+/** Whose turn it is and the turn number, while the players have the turn marker on. Only a marker: nothing checks it. */
+export interface TurnMarker {
+  seat: Seat
+  number: number
+}
+
+/** The highest turn number. */
+export const MAX_TURN = 999
+
 export interface CardInstance {
   id: string
   defId: string
@@ -236,6 +272,10 @@ export interface GameState {
   rules: TableRules
   /** Markers players can put on cards, in the order they were added. A new game or card set keeps them. */
   markerTypes: MarkerType[]
+  /** Numbers off the cards, in the order they were added. A new game or card set keeps them at their start values. */
+  trackers: Tracker[]
+  /** Whose turn it is, or null while nobody has started the turn marker. A new game or card set turns it off. */
+  turnMarker: TurnMarker | null
   defs: Record<string, CharacterDef>
   cards: Record<string, CardInstance>
   zones: Record<ZoneId, string[]>
@@ -275,6 +315,21 @@ export type Action =
   | { type: 'adjustMarker'; cardId: string; markerId: string; delta: number }
   /** Put a tag marker on a card or take it off. */
   | { type: 'setTag'; cardId: string; markerId: string; on: boolean }
+  | { type: 'addTracker'; name: string; scope: TrackerScope; start: number }
+  | { type: 'renameTracker'; trackerId: string; name: string }
+  | { type: 'removeTracker'; trackerId: string }
+  /** Change one value of a tracker: either player may change any, including the other player's. */
+  | { type: 'adjustTracker'; trackerId: string; side: TrackerSide; delta: number }
+  /** Turn the turn marker on at turn 1 (or start it over), for `first` or a player picked at random. */
+  | { type: 'startTurns'; first: Seat | 'random' }
+  /**
+   * Pass the turn to the other player and count up. `turn` is the number the player saw, so two
+   * quick presses (or both players at once) end that turn only once.
+   */
+  | { type: 'endTurn'; turn: number }
+  /** Put the marker on any player and turn number, turning it on if it was off. */
+  | { type: 'setTurn'; seat: Seat; number: number }
+  | { type: 'stopTurns' }
 
 export interface ActionContext {
   /** Who did it. */
@@ -294,6 +349,8 @@ export interface GameOptions {
   screenSync?: ScreenSync
   rules?: TableRules
   markerTypes?: MarkerType[]
+  /** Kept, but with every value back at its start. */
+  trackers?: Tracker[]
   names?: Record<Seat, { name: string }>
 }
 
@@ -308,6 +365,8 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     screenSync,
     rules: { ...(options.rules ?? DEFAULT_RULES) },
     markerTypes: structuredClone(options.markerTypes ?? []),
+    trackers: (options.trackers ?? []).map((tracker) => freshTracker(tracker)),
+    turnMarker: null,
     defs: Object.fromEntries(defs.map((def) => [def.id, def])),
     cards: {},
     zones: Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>,
@@ -337,11 +396,13 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
 export function upgradeGame(state: GameState): GameState {
   const old = state as Partial<GameState> & Pick<GameState, 'players'>
   const hasRules = old.rules && TABLE_RULES.every((rule) => typeof old.rules![rule] === 'boolean')
-  const current = old.screenSync && hasRules && Array.isArray(old.markerTypes)
+  const current = old.screenSync && hasRules && Array.isArray(old.markerTypes) && Array.isArray(old.trackers) && old.turnMarker !== undefined
   if (current && SEATS.every((seat) => old.players[seat].screen)) return state
   const next = structuredClone(state)
   next.screenSync ??= 'together'
   next.markerTypes ??= []
+  next.trackers ??= []
+  next.turnMarker ??= null
   // Rooms saved before table rules played with every rule on.
   next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
@@ -415,6 +476,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       // Taking a card out of the pool or your choices is a draft pick, and only allowed on your pick,
       // wherever it goes: even into choices, where it would be hidden without the pick passing.
       if (isDraftSource(from) && !canPick(state, ctx.seat)) return false
+      // Choices are dealt only by Draw & keep. A pool card parked in choices would be hidden without the pick passing.
+      if (from === 'pool' && zoneKind(to) === 'offer') return false
       const drafting = isDraftSource(from) && !isDraftSource(to)
       // The other player learns the card only if they could see it before or after the move.
       const other = otherSeat(ctx.seat)
@@ -559,6 +622,82 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       return true
     }
 
+    case 'addTracker': {
+      const name = cleanTrackerName(action.name)
+      const { scope, start } = action
+      if (!name || !TRACKER_SCOPES.includes(scope) || !isIntBetween(start, TRACKER_LIMITS.min, TRACKER_LIMITS.max)) return false
+      if (state.trackers.length >= TRACKER_LIMITS.trackers || trackerNameTaken(state, name)) return false
+      const taken = Object.fromEntries(state.trackers.map((t) => [t.id, t]))
+      state.trackers.push(freshTracker({ id: newRandomId('tr', taken, ctx.random), name, scope, start, values: {} }))
+      log(state, ctx, `added the tracker ${name} (${scope === 'shared' ? 'shared' : 'each player'}, starts at ${start})`)
+      return true
+    }
+
+    case 'renameTracker': {
+      const tracker = state.trackers.find((t) => t.id === action.trackerId)
+      const name = cleanTrackerName(action.name)
+      if (!tracker || !name || name === tracker.name || trackerNameTaken(state, name, tracker.id)) return false
+      log(state, ctx, `renamed the tracker ${tracker.name} to ${name}`)
+      tracker.name = name
+      return true
+    }
+
+    case 'removeTracker': {
+      const tracker = state.trackers.find((t) => t.id === action.trackerId)
+      if (!tracker) return false
+      state.trackers = state.trackers.filter((t) => t !== tracker)
+      log(state, ctx, `removed the tracker ${tracker.name}`)
+      return true
+    }
+
+    case 'adjustTracker': {
+      const tracker = state.trackers.find((t) => t.id === action.trackerId)
+      if (!tracker || !trackerSides(tracker.scope).includes(action.side) || !Number.isInteger(action.delta)) return false
+      const before = tracker.values[action.side] ?? tracker.start
+      const after = Math.min(TRACKER_LIMITS.max, Math.max(TRACKER_LIMITS.min, before + action.delta))
+      if (after === before) return false
+      tracker.values[action.side] = after
+      const subject = action.side === 'shared' ? tracker.name : `${state.players[action.side].name}'s ${tracker.name}`
+      logChange(state, ctx, `tracker:${tracker.id}:${action.side}`, subject, before, after)
+      return true
+    }
+
+    case 'startTurns': {
+      const { first } = action
+      if (first !== 'random' && !SEATS.includes(first)) return false
+      const seat = first === 'random' ? (ctx.random() < 0.5 ? 'p1' : 'p2') : first
+      state.turnMarker = { seat, number: 1 }
+      const how = first === 'random' ? 'picked who goes first at random' : 'started counting turns'
+      log(state, ctx, `${how}. ${turnLabel(state)}`)
+      return true
+    }
+
+    case 'endTurn': {
+      const marker = state.turnMarker
+      // Only the turn the player saw: a second press of the same button must not skip the next player.
+      if (!marker || action.turn !== marker.number || marker.number >= MAX_TURN) return false
+      marker.seat = otherSeat(marker.seat)
+      marker.number++
+      log(state, ctx, `ended their turn. ${turnLabel(state)}`)
+      return true
+    }
+
+    case 'setTurn': {
+      const { seat, number } = action
+      if (!SEATS.includes(seat) || !isIntBetween(number, 1, MAX_TURN)) return false
+      if (state.turnMarker?.seat === seat && state.turnMarker.number === number) return false
+      state.turnMarker = { seat, number }
+      log(state, ctx, `set the turn marker. ${turnLabel(state)}`)
+      return true
+    }
+
+    case 'stopTurns': {
+      if (!state.turnMarker) return false
+      state.turnMarker = null
+      log(state, ctx, 'stopped counting turns')
+      return true
+    }
+
     case 'randomPick': {
       const pool = state.zones.pool
       if (pool.length === 0 || action.seat !== ctx.seat || !canPick(state, ctx.seat)) return false
@@ -603,7 +742,16 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const screenSync = SCREEN_SYNCS.find((sync) => sync === action.screenSync) ?? state.screenSync
       const fresh = createGame(
         Object.values(state.defs),
-        { mode: action.mode, slotsPerRow, boardLimit, screenSync, rules: state.rules, markerTypes: state.markerTypes, names: state.players },
+        {
+          mode: action.mode,
+          slotsPerRow,
+          boardLimit,
+          screenSync,
+          rules: state.rules,
+          markerTypes: state.markerTypes,
+          trackers: state.trackers,
+          names: state.players,
+        },
         ctx.random,
       )
       Object.assign(state, fresh, { log: state.log })
@@ -691,8 +839,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         taken[def.id] = def
         defs.push(def)
       }
-      const { mode, slotsPerRow, boardLimit, screenSync, rules, markerTypes } = state
-      const options = { mode, slotsPerRow, boardLimit, screenSync, rules, markerTypes }
+      const { mode, slotsPerRow, boardLimit, screenSync, rules, markerTypes, trackers } = state
+      const options = { mode, slotsPerRow, boardLimit, screenSync, rules, markerTypes, trackers }
       const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
@@ -778,6 +926,28 @@ export function cleanMarkerName(value: unknown): string | null {
 /** Whether another marker type already has this name (in any case), which would make the log ambiguous. */
 function markerNameTaken(state: GameState, name: string, exceptId?: string): boolean {
   return state.markerTypes.some((t) => t.id !== exceptId && t.name.toLowerCase() === name.toLowerCase())
+}
+
+/** A tracker's name, trimmed. Null when it is not text, empty or too long. */
+export function cleanTrackerName(value: unknown): string | null {
+  return cleanText(value, TRACKER_LIMITS.name) || null
+}
+
+/** Whether another tracker already has this name (in any case), which would make the log ambiguous. */
+function trackerNameTaken(state: GameState, name: string, exceptId?: string): boolean {
+  return state.trackers.some((t) => t.id !== exceptId && t.name.toLowerCase() === name.toLowerCase())
+}
+
+/** A copy of the tracker with every value at its start. */
+function freshTracker(tracker: Tracker): Tracker {
+  const values = Object.fromEntries(trackerSides(tracker.scope).map((side) => [side, tracker.start]))
+  return { ...structuredClone(tracker), values }
+}
+
+/** "Turn 3: Josh". */
+function turnLabel(state: GameState): string {
+  const marker = state.turnMarker!
+  return `Turn ${marker.number}: ${state.players[marker.seat].name}`
 }
 
 /** A card set's name, trimmed and cut to fit. Any text goes, including none. */
@@ -1026,22 +1196,27 @@ function ownValue<T>(record: Record<string, T>, id: string): T | undefined {
 }
 
 /**
- * Logs a number on a card going from `before` to `after` ("Aldric HP 12 → 9"). Quick repeated taps
- * by the same player merge into one line, and the other player gets no name for a card hidden from them.
+ * Logs a number on a card going from `before` to `after` ("Aldric HP 12 → 9"), merging quick
+ * repeated taps. The other player gets no name for a card hidden from them.
  */
 function logCount(state: GameState, ctx: ActionContext, cardId: string, field: string, label: string, before: number, after: number) {
-  const key = `${field}:${cardId}`
+  const secret = isSecretFrom(findZone(state, cardId)!, otherSeat(ctx.seat))
+  const publicText = secret ? `changed a hidden character's ${label}` : undefined
+  logChange(state, ctx, `${field}:${cardId}`, `${cardName(state, cardId)} ${label}`, before, after, publicText)
+}
+
+/**
+ * Logs a number going from `before` to `after` ("Josh's Life 20 → 17"). Quick repeated taps on the
+ * same `key` by the same player merge into one line, so -1, -1, -1 reads as one change.
+ */
+function logChange(state: GameState, ctx: ActionContext, key: string, subject: string, before: number, after: number, publicText?: string) {
   const last = state.log.at(-1)
   if (last?.merge?.key === key && last.seat === ctx.seat && ctx.now - last.at < MERGE_WINDOW_MS) {
-    last.text = `${cardName(state, cardId)} ${label} ${last.merge.from} → ${after}`
+    last.text = `${subject} ${last.merge.from} → ${after}`
     last.at = ctx.now
     return
   }
-  const secret = isSecretFrom(findZone(state, cardId)!, otherSeat(ctx.seat))
-  log(state, ctx, `${cardName(state, cardId)} ${label} ${before} → ${after}`, {
-    merge: { key, from: before },
-    ...(secret ? { publicText: `changed a hidden character's ${label}` } : {}),
-  })
+  log(state, ctx, `${subject} ${before} → ${after}`, { merge: { key, from: before }, ...(publicText ? { publicText } : {}) })
 }
 
 /** The game with one more log line, by `ctx.seat`. For a note that is not an action of its own, like a request to the AI helper. */

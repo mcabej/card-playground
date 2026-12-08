@@ -5,15 +5,19 @@ import {
   cleanCharacterEdit,
   cleanMarkerName,
   cleanSetName,
+  cleanTrackerName,
   DRAFT_MODES,
   MARKER_KINDS,
   MARKER_LIMITS,
   MAX_CHARACTERS,
+  MAX_TURN,
   NEW_CHARACTER_PLACES,
   SCREEN_SYNCS,
   SCREENS,
   SEATS,
   TABLE_RULES,
+  TRACKER_LIMITS,
+  TRACKER_SCOPES,
   type Action,
   type CharacterEdit,
   type GameState,
@@ -189,6 +193,37 @@ function parseAction(value: unknown): Action | null {
       return isShortString(value.cardId, 32) && isShortString(value.markerId, 64) && typeof value.on === 'boolean'
         ? { type: 'setTag', cardId: value.cardId, markerId: value.markerId, on: value.on }
         : null
+    case 'addTracker': {
+      const name = cleanTrackerName(value.name)
+      const scope = TRACKER_SCOPES.find((s) => s === value.scope)
+      return name && scope && isInt(value.start, TRACKER_LIMITS.min, TRACKER_LIMITS.max)
+        ? { type: 'addTracker', name, scope, start: value.start as number }
+        : null
+    }
+    case 'renameTracker': {
+      const name = cleanTrackerName(value.name)
+      return isShortString(value.trackerId, 64) && name ? { type: 'renameTracker', trackerId: value.trackerId, name } : null
+    }
+    case 'removeTracker':
+      return isShortString(value.trackerId, 64) ? { type: 'removeTracker', trackerId: value.trackerId } : null
+    case 'adjustTracker': {
+      const side = (['p1', 'p2', 'shared'] as const).find((s) => s === value.side)
+      // Enough to go from one end of the range to the other in one step.
+      const most = TRACKER_LIMITS.max - TRACKER_LIMITS.min
+      return isShortString(value.trackerId, 64) && side && isInt(value.delta, -most, most)
+        ? { type: 'adjustTracker', trackerId: value.trackerId, side, delta: value.delta as number }
+        : null
+    }
+    case 'startTurns':
+      return isSeat(value.first) || value.first === 'random' ? { type: 'startTurns', first: value.first } : null
+    case 'endTurn':
+      return isInt(value.turn, 1, MAX_TURN) ? { type: 'endTurn', turn: value.turn as number } : null
+    case 'setTurn':
+      return isSeat(value.seat) && isInt(value.number, 1, MAX_TURN)
+        ? { type: 'setTurn', seat: value.seat, number: value.number as number }
+        : null
+    case 'stopTurns':
+      return { type: 'stopTurns' }
     case 'setName':
       return isSeat(value.seat) && typeof value.name === 'string'
         ? { type: 'setName', seat: value.seat, name: value.name.slice(0, 40) }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
-import { CHARACTER_LIMITS, MARKER_LIMITS, MAX_CHARACTERS } from './game.ts'
+import { CHARACTER_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_TURN, TRACKER_LIMITS } from './game.ts'
 
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
@@ -86,6 +86,54 @@ describe('parseClientMessage', () => {
     })
     expect(action({ type: 'setTag', cardId: 'c1', markerId: 'mk-1', on: 1 })).toBeNull()
     expect(action({ type: 'setTag', cardId: '', markerId: 'mk-1', on: false })).toBeNull()
+  })
+
+  it('accepts tracker actions, tidied, and rejects loose ones', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    const most = TRACKER_LIMITS.max - TRACKER_LIMITS.min
+    expect(action({ type: 'addTracker', name: ' Life ', scope: 'perPlayer', start: 20, id: 'x' })).toEqual({
+      type: 'action',
+      action: { type: 'addTracker', name: 'Life', scope: 'perPlayer', start: 20 },
+    })
+    expect(action({ type: 'addTracker', name: 'Debt', scope: 'shared', start: TRACKER_LIMITS.min })).not.toBeNull()
+    expect(action({ type: 'addTracker', name: 'Life', scope: 'team', start: 20 })).toBeNull()
+    expect(action({ type: 'addTracker', name: 'Life', scope: 'toString', start: 20 })).toBeNull()
+    expect(action({ type: 'addTracker', name: 'Life', scope: 'shared', start: TRACKER_LIMITS.max + 1 })).toBeNull()
+    expect(action({ type: 'addTracker', name: 'Life', scope: 'shared', start: '20' })).toBeNull()
+    expect(action({ type: 'addTracker', name: 'Life', scope: 'shared' })).toBeNull()
+    expect(action({ type: 'addTracker', name: 'x'.repeat(TRACKER_LIMITS.name + 1), scope: 'shared', start: 0 })).toBeNull()
+    expect(action({ type: 'renameTracker', trackerId: 'tr-1', name: ' Health ' })).toEqual({
+      type: 'action',
+      action: { type: 'renameTracker', trackerId: 'tr-1', name: 'Health' },
+    })
+    expect(action({ type: 'renameTracker', trackerId: 'tr-1', name: ' ' })).toBeNull()
+    expect(action({ type: 'removeTracker', trackerId: 'tr-1', sneaky: 1 })).toEqual({ type: 'action', action: { type: 'removeTracker', trackerId: 'tr-1' } })
+    expect(action({ type: 'removeTracker', trackerId: '' })).toBeNull()
+    expect(action({ type: 'adjustTracker', trackerId: 'tr-1', side: 'p2', delta: -3 })).toEqual({
+      type: 'action',
+      action: { type: 'adjustTracker', trackerId: 'tr-1', side: 'p2', delta: -3 },
+    })
+    expect(action({ type: 'adjustTracker', trackerId: 'tr-1', side: 'shared', delta: most })).not.toBeNull()
+    expect(action({ type: 'adjustTracker', trackerId: 'tr-1', side: 'shared', delta: most + 1 })).toBeNull()
+    expect(action({ type: 'adjustTracker', trackerId: 'tr-1', side: 'p3', delta: 1 })).toBeNull()
+    expect(action({ type: 'adjustTracker', trackerId: 'tr-1', side: 'p1', delta: 0.5 })).toBeNull()
+    expect(action({ type: 'adjustTracker', trackerId: 7, side: 'p1', delta: 1 })).toBeNull()
+  })
+
+  it('accepts turn marker actions and rejects loose ones', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    expect(action({ type: 'startTurns', first: 'random' })).toEqual({ type: 'action', action: { type: 'startTurns', first: 'random' } })
+    expect(action({ type: 'startTurns', first: 'p2', extra: 1 })).toEqual({ type: 'action', action: { type: 'startTurns', first: 'p2' } })
+    expect(action({ type: 'startTurns', first: 'p3' })).toBeNull()
+    expect(action({ type: 'startTurns' })).toBeNull()
+    expect(action({ type: 'endTurn', turn: 3 })).toEqual({ type: 'action', action: { type: 'endTurn', turn: 3 } })
+    expect(action({ type: 'endTurn' })).toBeNull()
+    expect(action({ type: 'endTurn', turn: 0 })).toBeNull()
+    expect(action({ type: 'setTurn', seat: 'p1', number: MAX_TURN })).toEqual({ type: 'action', action: { type: 'setTurn', seat: 'p1', number: MAX_TURN } })
+    expect(action({ type: 'setTurn', seat: 'p1', number: MAX_TURN + 1 })).toBeNull()
+    expect(action({ type: 'setTurn', seat: 'p1', number: 1.5 })).toBeNull()
+    expect(action({ type: 'setTurn', number: 2 })).toBeNull()
+    expect(action({ type: 'stopTurns', sneaky: 1 })).toEqual({ type: 'action', action: { type: 'stopTurns' } })
   })
 
   it('accepts an edited character and tidies it', () => {

@@ -15,6 +15,8 @@ import {
   MARKER_COLORS,
   MARKER_LIMITS,
   MAX_CHARACTERS,
+  MAX_TURN,
+  TRACKER_LIMITS,
   mergeCharacterEdit,
   upgradeGame,
   viewFor,
@@ -388,6 +390,15 @@ describe('draft turns', () => {
     const state = sharedGame()
     expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p2.offer' }, asP2)).toBe(state)
     expect(applyAction(state, { type: 'offer', seat: 'p2', count: 3 }, asP2)).toBe(state)
+  })
+
+  it('never moves a pool card into choices, even on your pick or with turns and own side off', () => {
+    let state = sharedGame()
+    expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to: 'p1.offer' }, ctx())).toBe(state)
+    for (const rule of ['turnOrder', 'ownSideOnly'] as const) state = applyAction(state, { type: 'setRule', rule, on: false }, ctx())
+    for (const to of ['p1.offer', 'p2.offer'] as const) {
+      expect(applyAction(state, { type: 'move', cardId: firstPoolCard(state), to }, asP2)).toBe(state)
+    }
   })
 
   it('has no turns in draw & keep: both players draw and keep whenever they like', () => {
@@ -1434,6 +1445,188 @@ describe('markers', () => {
   })
 })
 
+describe('trackers', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  const add = (state: GameState, name: string, scope: 'perPlayer' | 'shared' = 'perPlayer', start = 20, at = ctx()) =>
+    applyAction(state, { type: 'addTracker', name, scope, start }, at)
+  const adjust = (state: GameState, trackerId: string, side: 'p1' | 'p2' | 'shared', delta: number, at = ctx()) =>
+    applyAction(state, { type: 'adjustTracker', trackerId, side, delta }, at)
+  // Josh and Sam with Life (20 each) and a shared Round (starts at 1).
+  const setup = () => {
+    let state = applyAction(sharedGame(), { type: 'setName', seat: 'p1', name: 'Josh' }, ctx())
+    state = applyAction(state, { type: 'setName', seat: 'p2', name: 'Sam' }, asP2)
+    state = add(add(state, 'Life'), 'Round', 'shared', 1, asP2)
+    return { state, life: state.trackers[0].id, round: state.trackers[1].id }
+  }
+
+  it('starts with none, and adds trackers with their own ids, start values and log lines', () => {
+    expect(sharedGame().trackers).toEqual([])
+    const { state, life, round } = setup()
+    expect(state.trackers).toEqual([
+      { id: life, name: 'Life', scope: 'perPlayer', start: 20, values: { p1: 20, p2: 20 } },
+      { id: round, name: 'Round', scope: 'shared', start: 1, values: { shared: 1 } },
+    ])
+    expect(life).toMatch(/^tr-/)
+    expect(life).not.toBe(round)
+    expect(state.log.slice(-2).map((entry) => entry.text)).toEqual([
+      'added the tracker Life (each player, starts at 20)',
+      'added the tracker Round (shared, starts at 1)',
+    ])
+  })
+
+  it("lets either player change any value, the other player's too, and merges quick taps like HP", () => {
+    let { state, life, round } = setup()
+    state = adjust(state, life, 'p2', -1, ctx({ now: 1000 }))
+    state = adjust(state, life, 'p2', -2, ctx({ now: 2000 }))
+    expect(state.trackers[0].values).toEqual({ p1: 20, p2: 17 })
+    expect(state.log.at(-1)).toMatchObject({ seat: 'p1', text: "Sam's Life 20 → 17" })
+    expect(state.log.at(-2)?.text).toBe('added the tracker Round (shared, starts at 1)')
+    state = adjust(state, life, 'p1', -1, asP2)
+    expect(state.log.at(-1)?.text).toBe("Josh's Life 20 → 19")
+    state = adjust(state, round, 'shared', 1, asP2)
+    expect(state.trackers[1].values).toEqual({ shared: 2 })
+    expect(state.log.at(-1)?.text).toBe('Round 1 → 2')
+    // Nothing about a tracker is secret.
+    expect(viewFor(state, 'p1').log.at(-1)?.text).toBe('Round 1 → 2')
+    expect(viewFor(state, 'p1').trackers).toEqual(state.trackers)
+  })
+
+  it('goes below zero and clamps at the range, refusing a change that changes nothing', () => {
+    let { state, life } = setup()
+    state = adjust(state, life, 'p1', -25)
+    expect(state.trackers[0].values.p1).toBe(-5)
+    state = adjust(state, life, 'p1', -5000)
+    expect(state.trackers[0].values.p1).toBe(TRACKER_LIMITS.min)
+    expect(adjust(state, life, 'p1', -1)).toBe(state)
+    state = adjust(state, life, 'p1', 5000)
+    expect(state.trackers[0].values.p1).toBe(TRACKER_LIMITS.max)
+    expect(adjust(state, life, 'p1', 0)).toBe(state)
+  })
+
+  it('refuses the wrong side for the scope, an unknown tracker or a bad delta', () => {
+    const { state, life, round } = setup()
+    expect(adjust(state, life, 'shared', 1)).toBe(state)
+    expect(adjust(state, round, 'p1', 1)).toBe(state)
+    expect(adjust(state, 'nobody', 'p1', 1)).toBe(state)
+    expect(adjust(state, life, 'p1', 1.5)).toBe(state)
+    expect(adjust(state, life, 'toString' as 'p1', 1)).toBe(state)
+  })
+
+  it('rejects a bad, duplicate or one-too-many tracker', () => {
+    let { state } = setup()
+    expect(add(state, '  ')).toBe(state)
+    expect(add(state, 'x'.repeat(TRACKER_LIMITS.name + 1))).toBe(state)
+    expect(add(state, 'LIFE')).toBe(state)
+    expect(add(state, 'Mana', 'perPlayer', TRACKER_LIMITS.max + 1)).toBe(state)
+    expect(add(state, 'Mana', 'perPlayer', 1.5)).toBe(state)
+    expect(applyAction(state, { type: 'addTracker', name: 'Mana', scope: 'team', start: 0 } as unknown as Action, ctx())).toBe(state)
+    expect(add(state, 'Debt', 'shared', TRACKER_LIMITS.min).trackers.at(-1)?.values).toEqual({ shared: TRACKER_LIMITS.min })
+    for (let i = 2; i < TRACKER_LIMITS.trackers; i++) state = add(state, `T${i}`)
+    expect(state.trackers).toHaveLength(TRACKER_LIMITS.trackers)
+    expect(add(state, 'Mana')).toBe(state)
+  })
+
+  it('renames and removes a tracker', () => {
+    const { state, life, round } = setup()
+    const renamed = applyAction(state, { type: 'renameTracker', trackerId: life, name: ' Health ' }, asP2)
+    expect(renamed.trackers[0]).toMatchObject({ id: life, name: 'Health' })
+    expect(renamed.log.at(-1)?.text).toBe('renamed the tracker Life to Health')
+    expect(applyAction(state, { type: 'renameTracker', trackerId: life, name: 'Life' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'renameTracker', trackerId: life, name: 'round' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'renameTracker', trackerId: life, name: '' }, ctx())).toBe(state)
+    const removed = applyAction(state, { type: 'removeTracker', trackerId: round }, ctx())
+    expect(removed.trackers.map((t) => t.name)).toEqual(['Life'])
+    expect(removed.log.at(-1)?.text).toBe('removed the tracker Round')
+    expect(applyAction(removed, { type: 'removeTracker', trackerId: round }, ctx())).toBe(removed)
+    expect(adjust(removed, round, 'shared', 1)).toBe(removed)
+  })
+
+  it('keeps the trackers at their start values for a new game or card set', () => {
+    let { state, life, round } = setup()
+    state = adjust(adjust(state, life, 'p2', -7), round, 'shared', 3)
+    const fresh = applyAction(state, { type: 'newGame', mode: 'ownDecks' }, ctx())
+    expect(fresh.trackers).toEqual(setup().state.trackers)
+    const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    const loaded = applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx())
+    expect(loaded.trackers).toEqual(setup().state.trackers)
+    expect(state.trackers[0].values).toEqual({ p1: 20, p2: 13 })
+  })
+
+  it('never gives a new tracker the id of one in use', () => {
+    let state = add(sharedGame(), 'Life')
+    state = add(state, 'Mana')
+    expect(state.trackers[0].id).not.toBe(state.trackers[1].id)
+  })
+})
+
+describe('turn marker', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  const named = () => applyAction(sharedGame(), { type: 'setName', seat: 'p1', name: 'Josh' }, ctx())
+
+  it('is off until started, for a chosen player or one picked at random', () => {
+    expect(sharedGame().turnMarker).toBeNull()
+    const started = applyAction(named(), { type: 'startTurns', first: 'p2' }, ctx())
+    expect(started.turnMarker).toEqual({ seat: 'p2', number: 1 })
+    expect(started.log.at(-1)?.text).toBe('started counting turns. Turn 1: Player 2')
+    const random = applyAction(named(), { type: 'startTurns', first: 'random' }, ctx({ random: () => 0.2 }))
+    expect(random.turnMarker).toEqual({ seat: 'p1', number: 1 })
+    expect(random.log.at(-1)?.text).toBe('picked who goes first at random. Turn 1: Josh')
+    expect(applyAction(named(), { type: 'startTurns', first: 'random' }, ctx({ random: () => 0.7 })).turnMarker?.seat).toBe('p2')
+  })
+
+  it('passes to the other player and counts up when either player ends the turn, once per turn', () => {
+    let state = applyAction(named(), { type: 'startTurns', first: 'p1' }, ctx())
+    state = applyAction(state, { type: 'endTurn', turn: 1 }, ctx())
+    expect(state.turnMarker).toEqual({ seat: 'p2', number: 2 })
+    // A second press of the button for turn 1 does nothing.
+    expect(applyAction(state, { type: 'endTurn', turn: 1 }, ctx())).toBe(state)
+    state = applyAction(state, { type: 'endTurn', turn: 2 }, ctx())
+    expect(state.turnMarker).toEqual({ seat: 'p1', number: 3 })
+    expect(state.log.at(-1)?.text).toBe('ended their turn. Turn 3: Josh')
+  })
+
+  it('can be set directly, which also starts it, and switched off', () => {
+    let state = applyAction(named(), { type: 'setTurn', seat: 'p1', number: 4 }, asP2)
+    expect(state.turnMarker).toEqual({ seat: 'p1', number: 4 })
+    expect(state.log.at(-1)).toMatchObject({ seat: 'p2', text: 'set the turn marker. Turn 4: Josh' })
+    expect(applyAction(state, { type: 'setTurn', seat: 'p1', number: 4 }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'setTurn', seat: 'p1', number: 0 }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'setTurn', seat: 'p1', number: MAX_TURN + 1 }, ctx())).toBe(state)
+    state = applyAction(state, { type: 'stopTurns' }, ctx())
+    expect(state.turnMarker).toBeNull()
+    expect(state.log.at(-1)?.text).toBe('stopped counting turns')
+    expect(applyAction(state, { type: 'stopTurns' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'endTurn', turn: 4 }, ctx())).toBe(state)
+  })
+
+  it('stops at the highest turn and refuses a bad player', () => {
+    const state = applyAction(named(), { type: 'setTurn', seat: 'p1', number: MAX_TURN }, ctx())
+    expect(applyAction(state, { type: 'endTurn', turn: MAX_TURN }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'startTurns', first: 'p3' } as unknown as Action, ctx())).toBe(state)
+  })
+
+  it('is switched off by a new game or card set, and checks nothing else', () => {
+    let state = applyAction(named(), { type: 'startTurns', first: 'p2' }, ctx())
+    // A marker, not a rule: p1 still drafts on their pick while the marker says p2.
+    state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())
+    expect(state.zones['p1.team']).toHaveLength(1)
+    expect(applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx()).turnMarker).toBeNull()
+    const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    expect(applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx()).turnMarker).toBeNull()
+  })
+
+  it('fills in no trackers and no turn marker for a game saved before they existed', () => {
+    const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
+    delete old.trackers
+    delete old.turnMarker
+    const state = upgradeGame(old as unknown as GameState)
+    expect(state.trackers).toEqual([])
+    expect(state.turnMarker).toBeNull()
+    const current = applyAction(sharedGame(), { type: 'startTurns', first: 'p1' }, ctx())
+    expect(upgradeGame(current)).toBe(current)
+  })
+})
+
 describe('ids that are not own keys', () => {
   it('ignores inherited names like toString and constructor', () => {
     const state = sharedGame()
@@ -1446,6 +1639,8 @@ describe('ids that are not own keys', () => {
       expect(applyAction(state, { type: 'move', cardId: id, to: 'p1.team' }, ctx())).toBe(state)
       expect(applyAction(state, { type: 'adjustMarker', cardId: firstPoolCard(state), markerId: id, delta: 1 }, ctx())).toBe(state)
       expect(applyAction(state, { type: 'removeMarkerType', markerId: id }, ctx())).toBe(state)
+      expect(applyAction(state, { type: 'removeTracker', trackerId: id }, ctx())).toBe(state)
+      expect(applyAction(state, { type: 'adjustTracker', trackerId: id, side: 'p1', delta: 1 }, ctx())).toBe(state)
     }
   })
 })
