@@ -1788,6 +1788,14 @@ export function cleanSetName(value: unknown): string {
 }
 
 /**
+ * A saved scenario's name, on one line and trimmed. Null when it is not text, empty or longer than
+ * CARD_SET_NAME_MAX, the most a scenario file keeps, so the list and the file never disagree.
+ */
+export function cleanScenarioName(value: unknown): string | null {
+  return cleanName(value, CARD_SET_NAME_MAX) || null
+}
+
+/**
  * A note, on one line (line breaks and runs of spaces become one space) so an exported log keeps
  * one line per entry. Null when it is not text, empty or longer than NOTE_MAX.
  */
