@@ -36,6 +36,7 @@ import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
 import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
+import { RandomBanner, RandomControl } from './RandomTools.tsx'
 import { RulesSheet } from './RulesSheet.tsx'
 import { TableStrip } from './TableStrip.tsx'
 import { TrackersSheet } from './TrackersSheet.tsx'
@@ -197,6 +198,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
             </div>
             <div className="topbar-actions">
               {toolbar}
+              <RandomControl state={state} seat={seat} dispatch={dispatch} />
               <button
                 type="button"
                 className="btn"
@@ -234,6 +236,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
             />
           )}
           <AiPanel ai={fullGame.ai} state={state} seat={seat} canUndo={canUndo} open={aiOpen} onClose={closeAi} />
+          <RandomBanner state={state} seat={seat} />
         </div>
 
         <DragOverlay dropAnimation={null}>

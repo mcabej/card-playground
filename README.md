@@ -30,6 +30,14 @@ Trackers are numbers that live on no card: life, score, mana, the round. The tur
 - The turn marker is only a marker: nothing else on the table checks it, and it is not the draft's Turn order rule.
 - A new game keeps the trackers, with every value back at its start, and stops the turn marker.
 
+## Dice, coin and random pick
+
+The dice button in the top bar rolls dice for both players to see. The room rolls them, so neither player can steer a result.
+
+- One tap on the dice button rolls the same dice again (it starts at **1d6**). The arrow beside it opens the rest: how many dice (up to 10) and which die (d4, d6, d8, d10, d12, d20 or d100), **Flip a coin**, and **Pick a character at random** from your board, the other player's, or both. Only characters on the board rows count, never a team, a deck or anything face down. This browser remembers the dice you chose last.
+- Every result shows to both players in a banner at the bottom of the screen: who did it, each die and the total, heads or tails, or the picked character's name and row, with that card ringed on the board. It goes away after a few seconds, or as soon as anyone taps the screen, and taps go straight through it to the table.
+- Every result is also a line in the game log, and Undo takes a roll back like any move. A result shows only once, when it happens: not on opening or reloading the table, and not when an undo brings an older one back.
+
 ## AI helper
 
 Players can ask an AI (Claude) to change the game in plain words, for example "make it 3 on the board with 4 slots per row", "give every Mage 2 less HP", "add a healer with 5 HP and one cheap heal" or "replace the cards with 8 pirate-themed characters". The change shows up for both players at once.

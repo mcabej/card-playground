@@ -2053,3 +2053,244 @@ button {
 }
 
 /* --- end trackers --- */
+
+/* --- dice --- */
+
+/* Positioned, so the panel opens just under the buttons, like the table menu's list. */
+.random-control {
+  position: relative;
+}
+
+/* The roll button and its arrow read as one control. */
+.random-split {
+  display: flex;
+}
+
+.random-roll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 8px 0 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.random-more {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  padding: 0;
+  border-left: none;
+  border-radius: 0 8px 8px 0;
+}
+
+/* An upright iPad in a room has the room status in the bar too: a little tighter, so the bar stays one line. */
+@media (max-width: 860px) {
+  .random-roll {
+    gap: 4px;
+    padding: 0 7px;
+    font-size: 13px;
+  }
+
+  .random-more {
+    width: 26px;
+  }
+}
+
+/* Over the board but under sheets, as the table menu's list is. */
+.random-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 5;
+  width: min(340px, calc(100vw - 24px));
+  padding: 2px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.random-panel .sheet-subheading {
+  margin: 10px 0 6px;
+}
+
+.random-dice-row {
+  display: flex;
+  gap: 8px;
+}
+
+.random-count {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.random-count .btn {
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 20px;
+}
+
+.random-count-value {
+  min-width: 1.6em;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.random-go {
+  flex: 1;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.random-sides {
+  margin-top: 8px;
+}
+
+.random-sides button {
+  flex: 1;
+  min-height: 40px;
+  padding: 0;
+}
+
+.random-wide {
+  width: 100%;
+  min-height: 44px;
+}
+
+.random-picks {
+  display: flex;
+  gap: 6px;
+}
+
+.random-picks .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.random-note {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* The result: low on the screen, centred, above everything but sheets. It lets every tap through to
+   the table, so it never stands in the way of a move. */
+.random-banner {
+  position: fixed;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  left: 50%;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 12px 22px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  text-align: center;
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: random-in 0.18s ease-out;
+}
+
+@keyframes random-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 12px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .random-banner {
+    animation: none;
+  }
+}
+
+.random-banner-who {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.random-dice {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+
+.random-die {
+  display: grid;
+  place-items: center;
+  min-width: 52px;
+  height: 52px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--parchment);
+  color: var(--ink);
+  font-size: 28px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.random-total {
+  margin-left: 4px;
+  color: var(--accent);
+  font-size: 40px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.random-coin,
+.random-pick-name {
+  font: 600 40px/1.1 Georgia, 'Iowan Old Style', serif;
+  color: var(--accent);
+}
+
+.random-pick-name.is-small {
+  font-size: 26px;
+}
+
+.random-pick-where {
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* The picked card, while its result is up. */
+.card-slot[data-picked] {
+  border-radius: 10px;
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+  animation: random-ring 0.9s ease-in-out 3 alternate;
+}
+
+@keyframes random-ring {
+  to {
+    outline-offset: 7px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-slot[data-picked] {
+    animation: none;
+  }
+}
+
+/* --- end dice --- */
