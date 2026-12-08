@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createGame, type Seat } from '../shared/game.ts'
 import type { AiEntry } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
-import { checkRequest, inFlight, lastLogOf, socketsOnSeat, storedResult } from './aiRequests.ts'
+import { checkRequest, holdInFlight, lastLogOf, refusalTargets, socketsOnSeat, storedResult } from './aiRequests.ts'
 import { addEntry } from './transcript.ts'
 
 const ask = (chat: AiEntry[], seat: Seat, requestId: string) => addEntry(chat, { seat, from: 'player', text: 'Add a healer', requestId }, 1)
@@ -74,15 +74,49 @@ describe('checkRequest with a question left unanswered', () => {
   })
 })
 
-describe('inFlight', () => {
+describe('holdInFlight', () => {
   it("drops a frame with this seat's own id that is being checked or running, and nothing else", () => {
     const none = { checking: undefined, running: null }
-    expect(inFlight(none, 'p1', 'request-1')).toBe(false)
-    expect(inFlight({ checking: 'request-1', running: null }, 'p1', 'request-1')).toBe(true)
-    expect(inFlight({ checking: 'request-1', running: null }, 'p1', 'request-2')).toBe(false)
-    expect(inFlight({ checking: undefined, running: { seat: 'p1', id: 'request-1' } }, 'p1', 'request-1')).toBe(true)
+    expect(holdInFlight(none, 'p1', 'request-1', 'tab')).toBe(false)
+    expect(holdInFlight({ checking: { id: 'request-1', askers: [] }, running: null }, 'p1', 'request-1', 'tab')).toBe(true)
+    expect(holdInFlight({ checking: { id: 'request-1', askers: [] }, running: null }, 'p1', 'request-2', 'tab')).toBe(false)
+    expect(holdInFlight({ checking: undefined, running: { seat: 'p1', id: 'request-1' } }, 'p1', 'request-1', 'tab')).toBe(true)
     // The other seat's running id is not dropped here: it goes through the passcode first, like any frame.
-    expect(inFlight({ checking: undefined, running: { seat: 'p1', id: 'request-1' } }, 'p2', 'request-1')).toBe(false)
+    expect(holdInFlight({ checking: undefined, running: { seat: 'p1', id: 'request-1' } }, 'p2', 'request-1', 'tab')).toBe(false)
+  })
+
+  it('remembers each socket that resent the id being checked, once, so a refusal reaches it too', () => {
+    const checking = { id: 'request-1', askers: ['tab A'] }
+    holdInFlight({ checking, running: null }, 'p1', 'request-1', 'tab B')
+    holdInFlight({ checking, running: null }, 'p1', 'request-1', 'tab B')
+    holdInFlight({ checking, running: null }, 'p1', 'request-1', 'tab A')
+    expect(checking.askers).toEqual(['tab A', 'tab B'])
+    // Another id is not held, so its socket does not join.
+    holdInFlight({ checking, running: null }, 'p1', 'request-2', 'tab C')
+    expect(checking.askers).toEqual(['tab A', 'tab B'])
+  })
+
+  it('does not remember a socket that resent the running id: its result reaches the whole seat anyway', () => {
+    const checking = { id: 'request-2', askers: ['tab A'] }
+    expect(holdInFlight({ checking, running: { seat: 'p1', id: 'request-1' } }, 'p1', 'request-1', 'tab B')).toBe(true)
+    expect(checking.askers).toEqual(['tab A'])
+  })
+})
+
+describe('refusalTargets', () => {
+  it('reaches the tab that resent the id while it was checked, after the asking tab left', () => {
+    // Tab A asked with a stale passcode and closed; tab B reconnected on the same seat and resent the id.
+    const seats = new Map<string, Seat | null>([
+      ['tab A', null],
+      ['tab B', 'p1'],
+      ['tab C, moved to p2', 'p2'],
+    ])
+    const seatOf = (socket: string) => seats.get(socket) ?? null
+    expect(refusalTargets(['tab A', 'tab B', 'tab C, moved to p2'], seatOf, 'p1')).toEqual(['tab B'])
+  })
+
+  it('never reaches the other seat', () => {
+    expect(refusalTargets(['tab A'], () => 'p2' as Seat, 'p1')).toEqual([])
   })
 })
 

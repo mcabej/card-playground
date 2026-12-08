@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type Anthropic from '@anthropic-ai/sdk'
-import { AI_OUTPUT_BUDGET, AiError, MAX_AI_REPLY, MAX_AI_ROUNDS, MAX_AI_TOOL_CALLS, runAiRequest, type AiModel, type AiRoom } from './aiHelper.ts'
+import { AI_OUTPUT_BUDGET, AiError, MAX_AI_REPLY, MAX_AI_ROUNDS, MAX_AI_TOOL_CALLS, runAiRequest, type AiModel, type AiReply, type AiRoom } from './aiHelper.ts'
 import { applyAction, createGame, GAME_SETTING_INFO, MAX_CHARACTERS, type GameState, type Seat } from './game.ts'
 import { pushHistory, type StoredEntry } from './history.ts'
 import { aiEntryText, type AiEntry } from './protocol.ts'
@@ -60,7 +60,7 @@ function fakeRoom(game: GameState) {
     /** The replies stored with each commit, as the chat shows them. */
     replies: [] as string[],
     /** The same, as stored: the model's words apart from the room's note. */
-    stored: [] as { text: string; notMade?: string }[],
+    stored: [] as AiReply[],
     /** A move by a player, the way the room stores one. */
     move(seat: Seat, next: GameState) {
       room.history = pushHistory<Entry['value']>(room.history, { state: room.game, by: seat }).history
@@ -90,6 +90,21 @@ function fakeRoom(game: GameState) {
 const newGame = () => createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0)
 const ask = (model: AiModel, api: AiRoom, transcript: AiEntry[] = []) =>
   runAiRequest({ model, room: api, seat: 'p1', text: 'Give every Mage 2 less HP', transcript, random: () => 0.5, now: () => 1000 })
+/** The chat after one request by p1, stored the way the room stores it. */
+const chatAfter = (result: Awaited<ReturnType<typeof ask>>): AiEntry[] => [
+  { id: 1, at: 0, seat: 'p1', from: 'player', text: 'Give every Mage 2 less HP' },
+  {
+    id: 2,
+    at: 0,
+    seat: 'p1',
+    from: 'ai',
+    text: result.text,
+    ...(result.notMade ? { notMade: result.notMade } : {}),
+    ...(result.notMadeCounts ? { notMadeCounts: result.notMadeCounts } : {}),
+    ...(result.changes > 0 ? { changed: true as const } : {}),
+  },
+]
+const SOME_NOT_MADE = 'Room note: some of the changes in this reply were not made, because the table changed while the helper was working.'
 const userContent = (messages: Anthropic.Beta.BetaMessageParam[]) => messages.at(-1)!.content
 const toolResults = (messages: Anthropic.Beta.BetaMessageParam[]) =>
   (userContent(messages) as Anthropic.Beta.BetaContentBlockParam[]).filter((block) => block.type === 'tool_result')
@@ -214,7 +229,9 @@ describe('runAiRequest', () => {
     )
     expect(room.replies).toEqual([result.reply])
     // Stored apart: what the model wrote, and the room's note on what could not be made.
-    expect(room.stored).toEqual([{ text: 'Orrin and Vex changed.', notMade: expect.stringMatching(/^Made 1 change\. 1 could not be made/) }])
+    expect(room.stored).toEqual([
+      { text: 'Orrin and Vex changed.', notMade: expect.stringMatching(/^Made 1 change\. 1 could not be made/), notMadeCounts: { notMade: 1, of: 2 } },
+    ])
     expect(result).toMatchObject({ text: 'Orrin and Vex changed.', notMade: room.stored[0].notMade })
     expect(room.game.defs.orrin.role).toBe('Wizard')
     expect(room.game.defs.vex).toBeUndefined()
@@ -262,6 +279,7 @@ describe('runAiRequest', () => {
       // Stored, but not shown: it says what the model meant to change.
       text: 'Vex has 2 HP and Rook is gone.',
       notMade: 'Made no changes. 2 could not be made because the table changed while the AI was working: edited Vex: HP 6 → 2; deleted Rook. Ask again if you still want them.',
+      notMadeCounts: { notMade: 2, of: 2 },
       changes: 0,
       skipped: 2,
       error: false,
@@ -613,6 +631,7 @@ describe('runAiRequest', () => {
       reply: 'Made no changes. 1 could not be made because the table changed while the AI was working: started a new game (take turns, 4 slots per row, 5 on the board). Ask again if you still want it.',
       text: 'New game with 4 slots per row.',
       notMade: 'Made no changes. 1 could not be made because the table changed while the AI was working: started a new game (take turns, 4 slots per row, 5 on the board). Ask again if you still want it.',
+      notMadeCounts: { notMade: 1, of: 1 },
       changes: 0,
       skipped: 1,
       error: false,
@@ -669,7 +688,65 @@ describe('runAiRequest', () => {
     ]
     const { model, sent } = fakeModel([textTurn('Sure.')])
     await ask(model, fakeRoom(newGame()).api, transcript)
-    expect(sent[0][1]).toEqual({ role: 'assistant', content: own })
+    // Stored before the counts were: the room's note says only that some changes were not made.
+    expect(sent[0][1]).toEqual({ role: 'assistant', content: `${own}\n\n${SOME_NOT_MADE}` })
+  })
+
+  it('tells the model in the next request that none of the changes in its reply were made', async () => {
+    const { room, api } = fakeRoom(newGame())
+    const first = fakeModel([
+      toolTurn({ name: 'edit_character', input: { character_id: 'vex', hp: 2 } }, { name: 'remove_character', input: { character_id: 'rook' } }),
+      () => {
+        for (const id of ['vex', 'rook']) {
+          room.move('p2', applyAction(room.game, { type: 'removeCharacter', defId: id }, { seat: 'p2', random: () => 0, now: 2000 }))
+        }
+        return textTurn('Vex has 2 HP and Rook is gone.')
+      },
+    ])
+    const result = await ask(first.model, api)
+    expect(result.notMadeCounts).toEqual({ notMade: 2, of: 2 })
+    // The chat still shows only the note.
+    expect(result.reply).toBe(result.notMade)
+    const { model, sent } = fakeModel([textTurn('Sure.')])
+    await ask(model, api, chatAfter(result))
+    expect(sent[0][1]).toEqual({
+      role: 'assistant',
+      content: 'Vex has 2 HP and Rook is gone.\n\nRoom note: none of the 2 changes in this reply were made, because the table changed while the helper was working.',
+    })
+  })
+
+  it('tells the model in the next request how many of the changes in its reply were not made', async () => {
+    const { room, api } = fakeRoom(newGame())
+    const first = fakeModel([
+      toolTurn(
+        { name: 'edit_character', input: { character_id: 'orrin', role: 'Wizard' } },
+        { name: 'edit_character', input: { character_id: 'vex', role: 'Rogue' } },
+        { name: 'edit_character', input: { character_id: 'rook', role: 'Guard' } },
+      ),
+      () => {
+        room.move('p2', applyAction(room.game, { type: 'removeCharacter', defId: 'vex' }, { seat: 'p2', random: () => 0, now: 2000 }))
+        return textTurn('Three roles changed.')
+      },
+    ])
+    const result = await ask(first.model, api)
+    expect(result).toMatchObject({ changes: 2, skipped: 1, notMadeCounts: { notMade: 1, of: 3 } })
+    expect(room.stored[0].notMadeCounts).toEqual({ notMade: 1, of: 3 })
+    const { model, sent } = fakeModel([textTurn('Sure.')])
+    await ask(model, api, chatAfter(result))
+    expect(sent[0][1]).toEqual({
+      role: 'assistant',
+      content: 'Three roles changed.\n\nRoom note: 1 of the 3 changes in this reply was not made, because the table changed while the helper was working.',
+    })
+  })
+
+  it('adds no room note to an earlier reply whose changes were all made', async () => {
+    const { api } = fakeRoom(newGame())
+    const first = fakeModel([toolTurn({ name: 'edit_character', input: { character_id: 'orrin', role: 'Wizard' } }), textTurn('Orrin is a Wizard.')])
+    const result = await ask(first.model, api)
+    expect(result.notMadeCounts).toBeUndefined()
+    const { model, sent } = fakeModel([textTurn('Sure.')])
+    await ask(model, api, chatAfter(result))
+    expect(sent[0][1]).toEqual({ role: 'assistant', content: 'Orrin is a Wizard.' })
   })
 
   it('still loads a chat stored before the note had its own field', async () => {

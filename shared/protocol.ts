@@ -143,6 +143,12 @@ export interface AiEntry {
    */
   notMade?: string
   /**
+   * With `notMade`: how many of the reply's changes were not made, of how many it staged. Only
+   * numbers, so the room can tell the model later without sending player-chosen names. Missing in
+   * chats stored before.
+   */
+  notMadeCounts?: { notMade: number; of: number }
+  /**
    * On a failed reply the room could not store: nothing changed. It stands in for the lost answer, so
    * no question is left unanswered, and goes into storage with the next chat the room stores.
    */

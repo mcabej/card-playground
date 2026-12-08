@@ -30,7 +30,7 @@ import {
 } from '../shared/savedScenarios.ts'
 import { parseScenario, scenarioFromState } from '../shared/scenario.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
-import { checkRequest, inFlight, lastLogOf, socketsOnSeat } from './aiRequests.ts'
+import { checkRequest, holdInFlight, lastLogOf, refusalTargets, socketsOnSeat, type Checking } from './aiRequests.ts'
 import { addEntry, loadTranscript, withReply } from './transcript.ts'
 
 const ROOM_SOCKET = /^\/api\/rooms\/([^/]+)\/ws$/
@@ -120,8 +120,11 @@ export class GameRoom extends DurableObject<Env> {
   private aiSeat: Seat | null = null
   /** The id of the request running now, so a resend of it neither runs it again nor ends it. In memory, like aiSeat. */
   private aiRequestId: string | null = null
-  /** Seats whose passcode is being checked, with the request's id. Only one check per seat at a time, so a burst can't race the lock. */
-  private checking = new Map<Seat, string>()
+  /**
+   * Seats whose passcode is being checked, with the request's id and the sockets that sent it. Only
+   * one check per seat at a time, so a burst can't race the lock.
+   */
+  private checking = new Map<Seat, Checking<WebSocket>>()
   /**
    * The saved scenarios' names and dates. Each one's contents are stored under its own key and read
    * only to load it, so waking the room never reads them, and they never go to a browser.
@@ -355,11 +358,13 @@ export class GameRoom extends DurableObject<Env> {
    */
   private async askAi(ws: WebSocket, seat: Seat, id: string, text: string, passcode: string) {
     const seatOf = (socket: WebSocket) => (socket.deserializeAttachment() as SocketInfo).seat
-    // A request refused before it ran: only the socket that sent it hears, and only while it is
+    // A request refused before it ran: only the sockets that sent it hear, and only while they are
     // still on the seat. No other tab does, so a resent id can't make the tab that is waiting for
-    // that request stop waiting.
+    // that request stop waiting. A tab that resent the id while its passcode was checked joins
+    // these askers (holdInFlight), so a refusal still reaches it if the first tab has gone.
+    const askers = [ws]
     const toAsker = (result: ServerMessage) => {
-      if (seatOf(ws) === seat) this.send(ws, result)
+      for (const socket of refusalTargets(askers, seatOf, seat)) this.send(socket, result)
     }
     const refuse = (reason: AiReason, message: string) => toAsker({ type: 'aiResult', id, ok: false, reason, message, changes: 0 })
     // A request that ran: every socket on the seat now, not just the one that asked, since after a
@@ -369,15 +374,15 @@ export class GameRoom extends DurableObject<Env> {
       for (const socket of socketsOnSeat(this.ctx.getWebSockets(), seatOf, seat)) this.send(socket, result)
     }
     // This seat's own request already on its way (being checked or running): dropped before any
-    // reply, so a resend can't settle the tab waiting for it. See inFlight for why this tells nothing.
+    // reply, so a resend can't settle the tab waiting for it. See holdInFlight for why this tells nothing.
     const running = this.aiSeat && this.aiRequestId ? { seat: this.aiSeat, id: this.aiRequestId } : null
-    if (inFlight({ checking: this.checking.get(seat), running }, seat, id)) return
+    if (holdInFlight({ checking: this.checking.get(seat), running }, seat, id, ws)) return
     const locked = () => this.aiGuard.lockedUntil[seat] > Date.now()
     if (!aiConfigured(this.env)) return refuse('notSetUp', 'The AI helper is not set up for this game.')
     if (locked()) return refuse('locked', 'Too many wrong passcodes. Try again in a few minutes.')
     // One check per seat at a time, so a burst of guesses can't all start before the lock is set.
     if (this.checking.has(seat)) return refuse('checking', 'Still checking your last passcode. Wait a moment.')
-    this.checking.set(seat, id)
+    this.checking.set(seat, { id, askers })
     let matches: boolean
     try {
       matches = await passcodeMatches(passcode, this.env.AI_PASSCODE)
@@ -427,6 +432,7 @@ export class GameRoom extends DurableObject<Env> {
     let reply = 'Something went wrong, so nothing was changed. Try again.'
     let said = reply
     let notMade: string | undefined
+    let notMadeCounts: AiEntry['notMadeCounts']
     let failed = true
     let skipped = 0
     let changes = 0
@@ -453,12 +459,13 @@ export class GameRoom extends DurableObject<Env> {
             // The reply goes in the same transaction: changes never land next to an unanswered question.
             // With the newest log line the changes wrote, so the browser can tell whether Undo still takes them back.
             const lastLog = lastLogOf(next)
-            const { text: said, notMade } = reply
+            const { text: said, notMade, notMadeCounts } = reply
             const chat = addEntry(this.transcript, {
               seat,
               from: 'ai',
               text: said,
               ...(notMade ? { notMade } : {}),
+              ...(notMadeCounts ? { notMadeCounts } : {}),
               requestId: id,
               changed: true,
               ...(lastLog ? { lastLog } : {}),
@@ -482,6 +489,7 @@ export class GameRoom extends DurableObject<Env> {
       reply = result.reply
       said = result.text
       notMade = result.notMade
+      notMadeCounts = result.notMadeCounts
       failed = result.error
       skipped = result.skipped
       changes = result.changes
@@ -491,7 +499,15 @@ export class GameRoom extends DurableObject<Env> {
       this.aiRequestId = null
       let lost = false
       if (!answered) {
-        const entry = { seat, from: 'ai' as const, text: said, ...(notMade ? { notMade } : {}), requestId: id, ...(failed ? { error: true as const } : {}) }
+        const entry = {
+          seat,
+          from: 'ai' as const,
+          text: said,
+          ...(notMade ? { notMade } : {}),
+          ...(notMadeCounts ? { notMadeCounts } : {}),
+          requestId: id,
+          ...(failed ? { error: true as const } : {}),
+        }
         // A failed save leaves a failed reply in memory, never an unanswered question.
         const replied = withReply(this.transcript, entry, (chat) => this.save(() => this.ctx.storage.kv.put('ai:transcript', chat)))
         this.transcript = replied.transcript

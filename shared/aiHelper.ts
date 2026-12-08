@@ -70,6 +70,7 @@ export interface AiRequest {
 export interface AiReply {
   text: string
   notMade?: string
+  notMadeCounts?: AiEntry['notMadeCounts']
 }
 
 export interface AiOutcome extends AiReply {
@@ -224,6 +225,7 @@ function withSkipped(reply: string, changes: number, skipped: string[]): AiReply
   if (skipped.length === 0) return { text: shorten(reply, MAX_AI_REPLY) }
   // A long reply must not push the changes not made out of the chat, so it gets half the room.
   const text = shorten(reply, MAX_AI_REPLY / 2)
+  const notMadeCounts = { notMade: skipped.length, of: changes + skipped.length }
   const room = changes === 0 ? MAX_AI_REPLY : MAX_AI_REPLY - text.length - 2
   const made = changes === 0 ? 'Made no changes' : `Made ${changes} ${changes === 1 ? 'change' : 'changes'}`
   const counts = `${made}. ${skipped.length} could not be made because the table changed while the AI was working`
@@ -231,9 +233,9 @@ function withSkipped(reply: string, changes: number, skipped: string[]): AiReply
   for (let listed = skipped.length; listed > 0; listed--) {
     const more = skipped.length - listed
     const note = `${counts}: ${skipped.slice(0, listed).join('; ')}${more > 0 ? `; and ${more} more not listed` : ''}.${again}`
-    if (note.length <= room) return { text, notMade: note }
+    if (note.length <= room) return { text, notMade: note, notMadeCounts }
   }
-  return { text, notMade: shorten(`${counts}.${again}`, room) }
+  return { text, notMade: shorten(`${counts}.${again}`, room), notMadeCounts }
 }
 
 /** A request that did not finish. Its staged changes are dropped, so the table is as it was. */
@@ -253,10 +255,28 @@ function earlierTurns(transcript: AiEntry[], game: GameState): MessageParam[] {
     const reply = transcript[i + 1]
     if (entry.from !== 'player' || reply?.from !== 'ai' || reply.error) return
     const asked = `${JSON.stringify(game.players[entry.seat].name)} asked: ${JSON.stringify(entry.text)}`
-    // Only the model's own words: the room's note (notMade) names what players named, unquoted.
-    turns.push({ role: 'user', content: asked }, { role: 'assistant', content: reply.text })
+    // Only the model's own words: the room's note (notMade) names what players named, unquoted. When
+    // some changes were not made, a note of the room's own with counts only, so the model does not
+    // build on changes that never happened.
+    const note = roomNote(reply)
+    turns.push({ role: 'user', content: asked }, { role: 'assistant', content: note ? `${reply.text}\n\n${note}` : reply.text })
   })
   return turns.slice(-AI_CONTEXT_ENTRIES)
+}
+
+/** What the model is told about an earlier reply's changes not made: fixed wording and numbers, nothing players wrote. */
+function roomNote(reply: AiEntry): string | undefined {
+  if (!reply.notMade) return undefined
+  const counts = reply.notMadeCounts
+  // A reply stored before the counts were says only that some were not made.
+  const which = !counts
+    ? 'some of the changes in this reply were not made'
+    : counts.notMade >= counts.of
+      ? counts.of === 1
+        ? 'the change in this reply was not made'
+        : `none of the ${counts.of} changes in this reply were made`
+      : `${counts.notMade} of the ${counts.of} changes in this reply ${counts.notMade === 1 ? 'was' : 'were'} not made`
+  return `Room note: ${which}, because the table changed while the helper was working.`
 }
 
 function toolResult(id: string, content: string, isError: boolean): ToolResult {

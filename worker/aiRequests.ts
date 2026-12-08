@@ -41,9 +41,38 @@ export const LOST_ANSWER = 'The answer to this request could not be saved, so no
  * Only this seat's own ids: one being checked came from this seat, and a running one is in the chat
  * both players see, so silence tells a caller nothing it could not see already. Another seat's id
  * goes through the passcode like any frame.
+ *
+ * A socket that resends the id being checked joins its askers: the tab that asked may close while
+ * the check runs, and the tab that reconnects must still hear a refusal (a stale passcode, say). One
+ * that resends the running id need not: the result goes to every socket on the seat.
  */
-export function inFlight(room: { checking: string | undefined; running: { seat: Seat; id: string } | null }, seat: Seat, id: string): boolean {
-  return room.checking === id || (room.running?.seat === seat && room.running.id === id)
+export function holdInFlight<T>(
+  room: { checking: Checking<T> | undefined; running: { seat: Seat; id: string } | null },
+  seat: Seat,
+  id: string,
+  socket: T,
+): boolean {
+  const { checking, running } = room
+  if (checking?.id === id) {
+    if (!checking.askers.includes(socket)) checking.askers.push(socket)
+    return true
+  }
+  return running?.seat === seat && running.id === id
+}
+
+/** A passcode check under way on one seat: the id it is for, and each socket that sent a frame with that id meanwhile. */
+export interface Checking<T> {
+  id: string
+  askers: T[]
+}
+
+/**
+ * Who hears a request refused or resent after its check: each socket that sent its id while it was
+ * checked and is still on the asking seat. Never the other seat. A refused request never ran, so
+ * this never settles one that then runs.
+ */
+export function refusalTargets<T>(askers: T[], seatOf: (socket: T) => Seat | null, seat: Seat): T[] {
+  return socketsOnSeat(askers, seatOf, seat)
 }
 
 /**
