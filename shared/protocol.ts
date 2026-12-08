@@ -50,12 +50,13 @@ export type ClientMessage =
   | { type: 'askAi'; id: string; text: string; passcode: string }
   /**
    * The room's saved scenarios. Save keeps the room's whole table under a name; load replaces the
-   * table with a saved one, as this seat's move. The room checks the name and answers with `scenarioResult`.
+   * table with a saved one, as this seat's move. The room checks the name and answers with `scenarioResult`,
+   * which carries back the browser's `request` number so the answer can be matched to its request.
    */
-  | { type: 'saveScenario'; name: string }
-  | { type: 'loadSavedScenario'; id: string }
-  | { type: 'renameSavedScenario'; id: string; name: string }
-  | { type: 'deleteSavedScenario'; id: string }
+  | { type: 'saveScenario'; name: string; request?: number }
+  | { type: 'loadSavedScenario'; id: string; request?: number }
+  | { type: 'renameSavedScenario'; id: string; name: string; request?: number }
+  | { type: 'deleteSavedScenario'; id: string; request?: number }
 
 /** Longest request to the AI helper a player may type. */
 export const MAX_AI_TEXT = 500
@@ -199,7 +200,7 @@ export type ServerMessage =
   /** The room's saved scenarios, newest first: names and dates only, never what is in them. Sent on joining and whenever it changes. */
   | { type: 'scenarios'; list: SavedScenarioInfo[] }
   /** The answer to this browser's last save, load, rename or delete of a saved scenario: done, or why not, in plain words. */
-  | { type: 'scenarioResult'; ok: boolean; message: string }
+  | { type: 'scenarioResult'; ok: boolean; message: string; request?: number }
 
 const ROOM_ID = /^[a-z0-9]{4,12}$/
 
@@ -244,12 +245,17 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return action ? { type: 'action', action } : null
     }
     case 'saveScenario':
-      return isName(value.name) ? { type: 'saveScenario', name: value.name } : null
     case 'loadSavedScenario':
-    case 'deleteSavedScenario':
-      return isSavedScenarioId(value.id) ? { type: value.type, id: value.id } : null
     case 'renameSavedScenario':
-      return isSavedScenarioId(value.id) && isName(value.name) ? { type: 'renameSavedScenario', id: value.id, name: value.name } : null
+    case 'deleteSavedScenario': {
+      const request = value.request
+      if (request !== undefined && !isInt(request, 1, Number.MAX_SAFE_INTEGER)) return null
+      const numbered = request !== undefined ? { request: request as number } : {}
+      if (value.type === 'saveScenario') return isName(value.name) ? { type: 'saveScenario', name: value.name, ...numbered } : null
+      if (!isSavedScenarioId(value.id)) return null
+      if (value.type === 'renameSavedScenario') return isName(value.name) ? { type: 'renameSavedScenario', id: value.id, name: value.name, ...numbered } : null
+      return { type: value.type, id: value.id, ...numbered }
+    }
     case 'askAi': {
       const text = typeof value.text === 'string' ? value.text.trim() : ''
       if (!text || text.length > MAX_AI_TEXT || !isShortString(value.passcode, MAX_AI_PASSCODE) || !isAiRequestId(value.id)) return null

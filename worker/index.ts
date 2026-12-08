@@ -20,6 +20,7 @@ import {
   readSavedList,
   removeSaved,
   renameSaved,
+  SAVED_DONE,
   SAVED_GONE,
   SAVED_SCENARIOS_KEY,
   savedScenarioKey,
@@ -46,6 +47,9 @@ export default {
     return env.ROOMS.get(env.ROOMS.idFromName(match[1])).fetch(request)
   },
 } satisfies ExportedHandler<Env>
+
+/** Answers a saved-scenario request: done, or why not. */
+type ScenarioReply = (ok: boolean, message: string) => void
 
 /** What we remember about each open socket (survives hibernation). */
 interface SocketInfo {
@@ -233,13 +237,18 @@ export class GameRoom extends DurableObject<Env> {
 
     switch (message.type) {
       case 'saveScenario':
-        return this.saveScenario(ws, seat, message.name)
+        return this.saveScenario(this.scenarioReply(ws, message.request), seat, message.name)
       case 'loadSavedScenario':
-        return this.loadSavedScenario(ws, seat, message.id)
-      case 'renameSavedScenario':
-        return this.changeSavedList(ws, renameSaved(this.savedScenarios, message.id, message.name), 'Renamed.')
-      case 'deleteSavedScenario':
-        return this.changeSavedList(ws, removeSaved(this.savedScenarios, message.id), 'Deleted.', message.id)
+        return this.loadSavedScenario(ws, this.scenarioReply(ws, message.request), seat, message.id)
+      case 'renameSavedScenario': {
+        const change = renameSaved(this.savedScenarios, message.id, message.name)
+        const name = change.ok ? change.list.find((saved) => saved.id === message.id)!.name : ''
+        return this.changeSavedList(this.scenarioReply(ws, message.request), change, SAVED_DONE.renamed(name))
+      }
+      case 'deleteSavedScenario': {
+        const name = this.savedScenarios.find((saved) => saved.id === message.id)?.name ?? ''
+        return this.changeSavedList(this.scenarioReply(ws, message.request), removeSaved(this.savedScenarios, message.id), SAVED_DONE.deleted(name), message.id)
+      }
     }
 
     await this.play(ws, seat, message.action)
@@ -276,54 +285,57 @@ export class GameRoom extends DurableObject<Env> {
    * Saves the room's whole table (never a player's view, which has hidden cards blanked) under a
    * name. The contents get a key of their own and the list another, written together.
    */
-  private async saveScenario(ws: WebSocket, seat: Seat, name: string) {
+  private async saveScenario(reply: ScenarioReply, seat: Seat, name: string) {
     const checked = checkNewSaved(this.savedScenarios, name)
-    if (!checked.ok) return this.scenarioResult(ws, false, checked.error)
+    if (!checked.ok) return reply(false, checked.error)
     const scenario = scenarioFromState(this.game, checked.name)
-    if (!scenario) return this.scenarioResult(ws, false, 'This table could not be saved as a scenario.')
+    if (!scenario) return reply(false, 'This table could not be saved as a scenario.')
     const info: SavedScenarioInfo = { id: newSavedScenarioId(), name: checked.name, savedAt: Date.now(), by: seat }
     const added = addSaved(this.savedScenarios, info)
-    if (!added.ok) return this.scenarioResult(ws, false, added.error)
+    if (!added.ok) return reply(false, added.error)
     const saved = this.save(() => {
       this.ctx.storage.kv.put(savedScenarioKey(info.id), scenario)
       this.ctx.storage.kv.put(SAVED_SCENARIOS_KEY, added.list)
     })
-    if (!saved) return this.scenarioResult(ws, false, 'Saving went wrong. Try again.')
+    if (!saved) return reply(false, 'Saving went wrong. Try again.')
     this.savedScenarios = added.list
     this.broadcastScenarios()
-    this.scenarioResult(ws, true, `Saved "${info.name}".`)
+    reply(true, SAVED_DONE.saved(info.name))
     await this.keepAliveAfterSave()
   }
 
   /** Loads a saved scenario as this seat's move, so it is in the log and this seat can undo it. */
-  private async loadSavedScenario(ws: WebSocket, seat: Seat, id: string) {
+  private async loadSavedScenario(ws: WebSocket, reply: ScenarioReply, seat: Seat, id: string) {
     const info = this.savedScenarios.find((saved) => saved.id === id)
-    if (!info) return this.scenarioResult(ws, false, SAVED_GONE)
+    if (!info) return reply(false, SAVED_GONE)
     // Checked again, so one stored by an older version that no longer fits is refused, not half loaded.
     const scenario = parseScenario(this.ctx.storage.kv.get(savedScenarioKey(id)))
-    if (!scenario) return this.scenarioResult(ws, false, 'This saved scenario can no longer be loaded. Delete it and save it again.')
+    if (!scenario) return reply(false, 'This saved scenario can no longer be loaded. Delete it and save it again.')
     // Under its name in the list, which a rename may have changed since it was saved.
     const loaded = await this.play(ws, seat, { type: 'loadScenario', scenario: { ...scenario, name: info.name } })
-    this.scenarioResult(ws, loaded, loaded ? `Loaded "${info.name}".` : 'Loading went wrong. Try again.')
+    reply(loaded, loaded ? SAVED_DONE.loaded(info.name) : 'Loading went wrong. Try again.')
   }
 
   /** Stores a renamed or shorter list (and drops a deleted scenario's contents) and tells both players. */
-  private async changeSavedList(ws: WebSocket, change: SavedListChange, done: string, deleted?: string) {
-    if (!change.ok) return this.scenarioResult(ws, false, change.error)
+  private async changeSavedList(reply: ScenarioReply, change: SavedListChange, done: string, deleted?: string) {
+    if (!change.ok) return reply(false, change.error)
     const saved = this.save(() => {
       this.ctx.storage.kv.put(SAVED_SCENARIOS_KEY, change.list)
       if (deleted) this.ctx.storage.kv.delete(savedScenarioKey(deleted))
     })
-    if (!saved) return this.scenarioResult(ws, false, 'Something went wrong. Try again.')
+    if (!saved) return reply(false, 'Something went wrong. Try again.')
     this.savedScenarios = change.list
     this.broadcastScenarios()
-    this.scenarioResult(ws, true, done)
+    reply(true, done)
     await this.keepAliveAfterSave()
   }
 
-  /** Only to the browser that asked: the other player sees the list change, not why. */
-  private scenarioResult(ws: WebSocket, ok: boolean, message: string) {
-    this.send(ws, { type: 'scenarioResult', ok, message })
+  /**
+   * Answers one request, only to the browser that asked (the other player sees the list change, not
+   * why), with the browser's request number so it can tell this answer from a late one.
+   */
+  private scenarioReply(ws: WebSocket, request: number | undefined): ScenarioReply {
+    return (ok, message) => this.send(ws, { type: 'scenarioResult', ok, message, ...(request !== undefined ? { request } : {}) })
   }
 
   async webSocketClose(ws: WebSocket) {

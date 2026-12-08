@@ -5,7 +5,9 @@ import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
 import {
   addSaved,
   checkNewSaved,
+  isAnswerTo,
   isSavedScenarioId,
+  SAVED_DONE,
   MAX_SAVED_SCENARIOS,
   MAX_SENT_SCENARIO_NAME,
   newSavedScenarioId,
@@ -132,5 +134,30 @@ describe('what a room saves', () => {
     expect(bytes).toBeLessThan(STORAGE_VALUE_LIMIT / 4)
     // A Durable Object holds 1 GB on the Free plan: ten of these are a few MB.
     expect(bytes * MAX_SAVED_SCENARIOS).toBeLessThan(25_000_000)
+  })
+})
+
+describe('answers to a room request', () => {
+  it('match only the request waiting for one', () => {
+    expect(isAnswerTo(4, { request: 4 })).toBe(true)
+    // A late answer to a request that timed out is not the answer to the newer one.
+    expect(isAnswerTo(5, { request: 4 })).toBe(false)
+    expect(isAnswerTo(null, { request: 4 })).toBe(false)
+    expect(isAnswerTo(4, {})).toBe(false)
+  })
+
+  it('say what was done the same way in a room and in practice', () => {
+    expect(SAVED_DONE.saved('Turn 5')).toBe('Saved "Turn 5".')
+    expect(SAVED_DONE.loaded('Turn 5')).toBe('Loaded "Turn 5".')
+    expect(SAVED_DONE.renamed('Late game')).toBe('Renamed to "Late game".')
+    expect(SAVED_DONE.deleted('Turn 5')).toBe('Deleted "Turn 5".')
+  })
+
+  it('send the cleaned name, which always fits a message, however the typed one was padded', () => {
+    const list = listOf(1)
+    const typed = 'Act' + '\u00a0'.repeat(MAX_SENT_SCENARIO_NAME + 1) + 'Two'
+    const renamed = renameSaved(list, list[0].id, typed)
+    expect(renamed.ok && renamed.list[0].name).toBe('Act Two')
+    expect(checkNewSaved(list, typed)).toEqual({ ok: true, name: 'Act Two' })
   })
 })

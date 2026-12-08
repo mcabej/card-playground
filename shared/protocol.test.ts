@@ -532,6 +532,17 @@ describe('saved scenario messages', () => {
     }
     expect(parse({ type: 'renameSavedScenario', id })).toBeNull()
   })
+
+  it('carries a request number, when there is one, so an answer can be matched to its request', () => {
+    expect(parse({ type: 'saveScenario', name: 'A', request: 7 })).toEqual({ type: 'saveScenario', name: 'A', request: 7 })
+    expect(parse({ type: 'loadSavedScenario', id, request: 1 })).toEqual({ type: 'loadSavedScenario', id, request: 1 })
+    expect(parse({ type: 'renameSavedScenario', id, name: 'B', request: 2 })).toEqual({ type: 'renameSavedScenario', id, name: 'B', request: 2 })
+    expect(parse({ type: 'deleteSavedScenario', id, request: 3 })).toEqual({ type: 'deleteSavedScenario', id, request: 3 })
+    for (const bad of [0, -1, 1.5, '7', null, Number.MAX_SAFE_INTEGER + 2]) {
+      expect(parse({ type: 'saveScenario', name: 'A', request: bad })).toBeNull()
+      expect(parse({ type: 'deleteSavedScenario', id, request: bad })).toBeNull()
+    }
+  })
 })
 
 describe('parseAiResult', () => {

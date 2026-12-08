@@ -92,6 +92,22 @@ export function removeSaved(list: SavedScenarioInfo[], id: string): SavedListCha
   return { ok: true, list: list.filter((saved) => saved.id !== id) }
 }
 
+/** What a player is told when a request worked, in a room and in practice alike. */
+export const SAVED_DONE = {
+  saved: (name: string) => `Saved "${name}".`,
+  loaded: (name: string) => `Loaded "${name}".`,
+  renamed: (name: string) => `Renamed to "${name}".`,
+  deleted: (name: string) => `Deleted "${name}".`,
+}
+
+/**
+ * Whether a room's answer is for the request still waiting. Requests are numbered, so a late answer
+ * to one that timed out is never taken for the answer to a newer one.
+ */
+export function isAnswerTo(waiting: number | null, answer: { request?: number }): boolean {
+  return waiting !== null && answer.request === waiting
+}
+
 /** What a player is told when the scenario they asked for was deleted meanwhile (say, by the other player). */
 export const SAVED_GONE = 'That scenario is not saved any more.'
 

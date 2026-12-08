@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { Action, GameState } from '../../shared/game.ts'
 import {
   addSaved,
@@ -6,12 +6,14 @@ import {
   readSavedList,
   removeSaved,
   renameSaved,
+  SAVED_DONE,
   SAVED_GONE,
   newSavedScenarioId,
   type SavedListChange,
   type SavedScenarioInfo,
 } from '../../shared/savedScenarios.ts'
 import { parseScenario, scenarioFileName, scenarioFromState, type Scenario } from '../../shared/scenario.ts'
+import { busyOf, clearResult, errorOf, NO_REQUESTS, refuse, settle, type ScenarioRequestResult, type ScenarioRequests } from './scenarioRequests.ts'
 
 // Practice mode's saved scenarios, in this browser only. The list (names and dates) has one key and
 // each scenario's contents another, so showing the list never reads every scenario. Storage can be
@@ -24,20 +26,44 @@ const CONTENT_PREFIX = 'playground.scenario.'
 export interface SavedScenarios {
   /** Newest first. Names and dates only. */
   list: SavedScenarioInfo[]
-  /** Saves the whole table under a name. */
-  save: (name: string) => void
+  /**
+   * Saves the whole table under a name. Each of save, load, rename and remove returns the request's
+   * number, which `result.id` carries once it has ended, or null when it was refused before it started
+   * (then `result` says why).
+   */
+  save: (name: string) => number | null
   /** Replaces the table with a saved scenario, as this player's move (it can be undone). */
-  load: (id: string) => void
-  rename: (id: string, name: string) => void
-  remove: (id: string) => void
-  /** Loads a scenario read from a file (see parseScenarioFile), as this player's move. */
+  load: (id: string) => number | null
+  rename: (id: string, name: string) => number | null
+  remove: (id: string) => number | null
+  /** Loads a scenario read from a file (see parseScenarioFile), as this player's move. Not a numbered request: it clears `result`. */
   loadFile: (scenario: Scenario) => void
   /** Downloads a saved scenario as a file. Null in a room: a room's scenarios hold both players' hidden cards. */
   exportFile: ((id: string) => void) | null
-  /** Why the last save, load, rename, delete or export was refused, in plain words. Cleared by the next one that works. */
+  /**
+   * How the latest request ended: what was done, or why not, in plain words. Null while it waits for
+   * the room, and once a new one starts. In a room, a request the room doesn't answer within
+   * REQUEST_TIMEOUT_MS, or whose connection drops first, ends with ok false and NO_ANSWER.
+   */
+  result: ScenarioRequestResult | null
+  /** `result`'s message when it failed, else null. Kept for screens that only show refusals. */
   error: string | null
   /** True while a request waits for the room's answer. Always false in practice mode, which answers at once. */
   busy: boolean
+}
+
+/**
+ * The requests' state, in a ref too, so a call can return its number and see a request still
+ * waiting at once, before React renders again.
+ */
+export function useScenarioRequests() {
+  const ref = useRef<ScenarioRequests>(NO_REQUESTS)
+  const [requests, setRequests] = useState<ScenarioRequests>(NO_REQUESTS)
+  const update = useCallback((next: ScenarioRequests) => {
+    ref.current = next
+    setRequests(next)
+  }, [])
+  return { requests, ref, update }
 }
 
 const NO_STORAGE = 'This browser would not save it. Private browsing can block saving, or its storage is full: delete a saved scenario, or export one as a file.'
@@ -93,37 +119,57 @@ function download(scenario: Scenario) {
 /** Practice mode's saved scenarios. `state` is the whole game (practice has no hidden cards to leave out). */
 export function useLocalScenarios(state: GameState, dispatch: (action: Action) => void): SavedScenarios {
   const [list, setList] = useState(readList)
-  const [error, setError] = useState<string | null>(null)
+  const { requests, ref, update } = useScenarioRequests()
+
+  /** Answered at once: the request's number when it worked, else null, with the reason in `result`. */
+  const done = useCallback(
+    (message: string) => {
+      const settled = settle(ref.current, true, message)
+      update(settled.requests)
+      return settled.id
+    },
+    [ref, update],
+  )
+  const refused = useCallback(
+    (message: string) => {
+      update(refuse(ref.current, message))
+      return null
+    },
+    [ref, update],
+  )
 
   /** Stores a changed list. Read again first by the caller, so a change made in another tab meanwhile isn't lost. */
-  const commit = useCallback((change: SavedListChange, after?: () => void) => {
-    if (!change.ok) return setError(change.error)
-    if (!write(LIST_KEY, change.list)) return setError(NO_STORAGE)
-    after?.()
-    setList(change.list)
-    setError(null)
-  }, [])
+  const commit = useCallback(
+    (change: SavedListChange, message: string, after?: () => void) => {
+      if (!change.ok) return refused(change.error)
+      if (!write(LIST_KEY, change.list)) return refused(NO_STORAGE)
+      after?.()
+      setList(change.list)
+      return done(message)
+    },
+    [done, refused],
+  )
 
   const save = useCallback(
     (name: string) => {
       const current = readList()
       const checked = checkNewSaved(current, name)
-      if (!checked.ok) return setError(checked.error)
+      if (!checked.ok) return refused(checked.error)
       const scenario = scenarioFromState(state, checked.name)
-      if (!scenario) return setError('This table could not be saved as a scenario.')
+      if (!scenario) return refused('This table could not be saved as a scenario.')
       const info: SavedScenarioInfo = { id: newSavedScenarioId(), name: checked.name, savedAt: Date.now() }
       const added = addSaved(current, info)
-      if (!added.ok) return setError(added.error)
+      if (!added.ok) return refused(added.error)
       // Contents first: a list entry must never point at nothing.
-      if (!write(CONTENT_PREFIX + info.id, scenario)) return setError(NO_STORAGE)
+      if (!write(CONTENT_PREFIX + info.id, scenario)) return refused(NO_STORAGE)
       if (!write(LIST_KEY, added.list)) {
         forget(CONTENT_PREFIX + info.id)
-        return setError(NO_STORAGE)
+        return refused(NO_STORAGE)
       }
       setList(added.list)
-      setError(null)
+      return done(SAVED_DONE.saved(info.name))
     },
-    [state],
+    [state, done, refused],
   )
 
   const load = useCallback(
@@ -131,37 +177,54 @@ export function useLocalScenarios(state: GameState, dispatch: (action: Action) =
       const current = readList()
       setList(current)
       const info = current.find((saved) => saved.id === id)
-      if (!info) return setError(SAVED_GONE)
+      if (!info) return refused(SAVED_GONE)
       const scenario = readContent(id)
-      if (!scenario) return setError('This saved scenario can no longer be loaded. Delete it and save it again.')
+      if (!scenario) return refused('This saved scenario can no longer be loaded. Delete it and save it again.')
       // Under its name in the list, which a rename may have changed since it was saved.
       dispatch({ type: 'loadScenario', scenario: { ...scenario, name: info.name } })
-      setError(null)
+      return done(SAVED_DONE.loaded(info.name))
     },
-    [dispatch],
+    [dispatch, done, refused],
   )
 
-  const rename = useCallback((id: string, name: string) => commit(renameSaved(readList(), id, name)), [commit])
+  const rename = useCallback(
+    (id: string, name: string) => {
+      const change = renameSaved(readList(), id, name)
+      const renamed = change.ok ? change.list.find((saved) => saved.id === id)!.name : ''
+      return commit(change, SAVED_DONE.renamed(renamed))
+    },
+    [commit],
+  )
 
   // The list first, then the contents: a failed write leaves an unlisted file, never a listed hole.
-  const remove = useCallback((id: string) => commit(removeSaved(readList(), id), () => forget(CONTENT_PREFIX + id)), [commit])
+  const remove = useCallback(
+    (id: string) => {
+      const current = readList()
+      const name = current.find((saved) => saved.id === id)?.name ?? ''
+      return commit(removeSaved(current, id), SAVED_DONE.deleted(name), () => forget(CONTENT_PREFIX + id))
+    },
+    [commit],
+  )
 
   const loadFile = useCallback(
     (scenario: Scenario) => {
       dispatch({ type: 'loadScenario', scenario })
-      setError(null)
+      update(clearResult(ref.current))
     },
-    [dispatch],
+    [dispatch, ref, update],
   )
 
-  const exportFile = useCallback((id: string) => {
-    const info = readList().find((saved) => saved.id === id)
-    if (!info) return setError(SAVED_GONE)
-    const scenario = readContent(id)
-    if (!scenario) return setError('This saved scenario can no longer be read. Delete it and save it again.')
-    download({ ...scenario, name: info.name })
-    setError(null)
-  }, [])
+  const exportFile = useCallback(
+    (id: string) => {
+      const info = readList().find((saved) => saved.id === id)
+      if (!info) return void refused(SAVED_GONE)
+      const scenario = readContent(id)
+      if (!scenario) return void refused('This saved scenario can no longer be read. Delete it and save it again.')
+      download({ ...scenario, name: info.name })
+      update(clearResult(ref.current))
+    },
+    [ref, update, refused],
+  )
 
-  return { list, save, load, rename, remove, loadFile, exportFile, error, busy: false }
+  return { list, save, load, rename, remove, loadFile, exportFile, result: requests.result, error: errorOf(requests), busy: busyOf(requests) }
 }
