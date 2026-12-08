@@ -1,4 +1,4 @@
-import { boardCount, zoneId, type Seat, type ZoneId } from '../../shared/game.ts'
+import { boardCount, boardFull, zoneId, type GameState, type Seat, type ZoneId } from '../../shared/game.ts'
 import type { GameApi } from '../game/useLocalGame.ts'
 import { HiddenZones, OwnDeckDraw } from './DraftScreen.tsx'
 import { GameLog } from './GameLog.tsx'
@@ -21,7 +21,7 @@ export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = fals
   const them = state.players[opponent].name
   const myCount = boardCount(state, seat)
   const theirCount = boardCount(state, opponent)
-  const full = myCount >= state.boardLimit
+  const full = boardFull(state, seat)
   const theyAreDrafting = state.screenSync === 'separate' && state.players[opponent].screen === 'draft'
 
   return (
@@ -33,7 +33,7 @@ export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = fals
           id={zoneId(opponent, 'vanguard')}
           state={state}
           label={`${them} · Vanguard`}
-          note={`${them} has ${theirCount} of ${state.boardLimit} on the board`}
+          note={`${them} has ${onBoard(state, theirCount)} on the board`}
           dragFrom={dragFrom}
           onSelect={onSelect}
           className="zone-theirs"
@@ -45,7 +45,7 @@ export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = fals
           label="My Vanguard"
           note={
             <span className={full ? 'is-full' : ''}>
-              You have {myCount} of {state.boardLimit} on the board
+              You have {onBoard(state, myCount)} on the board
               {full && ' · limit reached'}
             </span>
           }
@@ -77,6 +77,7 @@ export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = fals
 
       <aside className="side">
         {theyAreDrafting && <p className="draft-turn">{them} is still drafting</p>}
+        {!state.rules.ownSideOnly && <p className="rule-off">Own side only is off: either player can move any card they can see, to either side.</p>}
         {state.mode === 'ownDecks' && (
           <section className="side-draw">
             <h3 className="zone-label">Reinforcements</h3>
@@ -91,4 +92,9 @@ export function BattleScreen({ game, seat, opponent, dragFrom, showHidden = fals
       </aside>
     </div>
   )
+}
+
+/** "3 of 5", or just "3 (no limit)" while the board limit rule is off. */
+function onBoard(state: GameState, count: number): string {
+  return state.rules.boardLimit ? `${count} of ${state.boardLimit}` : `${count} (no limit)`
 }

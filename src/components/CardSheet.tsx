@@ -1,6 +1,8 @@
 import { useEffect, type CSSProperties } from 'react'
 import {
+  canChangeEnergy,
   canMoveCard,
+  canPick,
   findZone,
   isSecretFrom,
   zoneId,
@@ -38,8 +40,12 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onClose }: 
   const side = zoneOwner(zone) ?? mySeat
 
   const adjust = (type: 'adjustHp' | 'adjustEnergy', delta: number) => dispatch({ type, cardId, delta })
-  // The other player's cards: you can change HP (attacks), but not move them or touch their energy.
-  const mine = canMoveCard(state, cardId, mySeat)
+  // Anyone can change HP (attacks); moving a card and its energy follow the own-side rule.
+  const movable = canMoveCard(state, cardId, mySeat)
+  // Taking a card from the pool or your choices also waits for your pick, while the turn order is on.
+  const pickZone = zone === 'pool' || zone === zoneId(mySeat, 'offer')
+  const myPick = canPick(state, mySeat)
+  const otherSide = side !== mySeat
   // A card secret from this player is only open because practice shows hidden cards: read it, don't change it.
   const revealed = isSecretFrom(zone, mySeat)
 
@@ -80,7 +86,7 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onClose }: 
             <Counter
               label="Energy"
               value={card.energy}
-              readOnly={!mine || revealed}
+              readOnly={!canChangeEnergy(state, cardId, mySeat)}
               onMinus={() => adjust('adjustEnergy', -1)}
               onPlus={() => adjust('adjustEnergy', 1)}
             />
@@ -88,15 +94,19 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onEdit, onClose }: 
 
           {revealed && <p className="sheet-note">Shown because Show hidden cards is on. You can read this card but not change it.</p>}
 
-          {!mine && !revealed && (
-            <p className="sheet-note">
-              {zone === 'pool' || zone === zoneId(mySeat, 'offer')
-                ? `It's ${state.players[state.draftTurn].name}'s pick. You can draft when it's your turn.`
-                : `This is ${state.players[side].name}'s card. Only they can move it or change its energy.`}
-            </p>
+          {!revealed && pickZone && !myPick && (
+            <p className="sheet-note">{`It's ${state.players[state.draftTurn].name}'s pick. You can draft when it's your turn.`}</p>
           )}
 
-          {mine && (zone === 'pool' || zone === zoneId(mySeat, 'offer')) && (
+          {!revealed && !pickZone && !movable && (
+            <p className="sheet-note">{`This is ${state.players[side].name}'s card. Only they can move it or change its energy.`}</p>
+          )}
+
+          {!revealed && otherSide && movable && (
+            <p className="rule-off">Own side only is off: you can move this card and change its energy.</p>
+          )}
+
+          {pickZone && myPick && (
             <button
               type="button"
               className="btn btn-primary btn-block"

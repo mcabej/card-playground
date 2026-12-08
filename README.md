@@ -2,13 +2,23 @@
 
 A shared online card table for prototyping our card game. It's built for an iPad first.
 
-The table enforces no rules. Players move cards between areas and change HP and energy by hand, the same way they would with paper cards. Rules get automated later, once they stop changing.
+The table enforces almost no rules. Players move cards between areas and change HP and energy by hand, the same way they would with paper cards. Rules get automated later, once they stop changing. It keeps just three table rules, and each can be switched off (see **Table rules** below).
 
 **Undo** in the top bar (or Ctrl+Z / Cmd+Z) takes back your own last move, never the other player's.
 
 To try a design idea, tap a card and press **Edit card**. You can change its name, role, max HP, trait and abilities. The change applies to every copy of that character, for both players, and shows in the game log.
 
 To add or remove characters, press **Cards** in the top bar's menu (☰). It lists every character in the game. Tap one to edit it, press **Copy** to start a new card from it, or **Delete** (tap twice) to remove it and all its cards from the table. **New card** makes one from scratch. A new card goes where a new game would put it (the pool, or one in each player's pool or deck), or straight into your own team. A game holds up to 60 characters.
+
+## Table rules
+
+**Table rules** in the menu (☰) has a switch for each rule the table keeps. All are on in a new room, a switch changes it for both players straight away, and the game log says who changed what. A new game or card set keeps them as they are.
+
+- **Turn order**: in a "Take turns" draft, players pick one at a time. Off: either player takes from the pool whenever they like.
+- **Board limit**: caps how many characters each player has on the board. Off: only the free slots limit it. The draft still ends at that many characters; go back to the draft to take more.
+- **Own side only**: players move cards and change energy only on their own side. Off: anyone can move any card they can see (never one face down to them, such as the other team or a deck), to either side.
+
+The screen says so quietly where a rule that is off matters.
 
 ## AI helper
 

@@ -284,6 +284,7 @@ button {
   }
 
   .side > .draft-turn,
+  .side > .rule-off,
   .side .side-draw,
   .side .log {
     grid-column: 1 / -1;
@@ -1300,6 +1301,40 @@ button {
 
 .choice:active {
   border-color: var(--accent);
+}
+
+/* A table rule: its name and an On/Off pill on one line, the description under it. */
+.rule-switch .rule-switch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text);
+  font-size: 15px;
+}
+
+.rule-switch .rule-state {
+  flex: none;
+  min-width: 48px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.rule-switch .rule-state.is-on {
+  background: var(--accent);
+  color: #1b1408;
+}
+
+/* A rule that is off and changes what this screen means: said quietly, where it matters. */
+.rule-off {
+  margin: 0;
+  font-size: 13px;
+  color: var(--accent);
 }
 
 /* ---------- Start page ---------- */

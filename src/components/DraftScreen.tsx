@@ -1,4 +1,5 @@
 import {
+  canPick,
   DRAFT_MODE_INFO,
   DRAFT_MODES,
   draftDone,
@@ -33,7 +34,7 @@ const OFFER_SIZES = [2, 3, 4]
 /** The draft: pick characters for your team. The board waits on the battle screen. */
 export function DraftScreen({ game, seat, opponent, showHidden = false, onSelect }: Props) {
   const { state, dispatch } = game
-  const myPick = state.draftTurn === seat
+  const myPick = canPick(state, seat)
   const them = state.players[opponent].name
   const done = draftDone(state, seat)
   const together = state.screenSync === 'together'
@@ -167,8 +168,12 @@ function DraftStatus({ state, seat, opponent }: Omit<Props, 'game' | 'onSelect'>
       </p>
     )
   }
-  if (!hasTurns(state)) return null
-  const myPick = state.draftTurn === seat
+  if (!hasTurns(state)) {
+    // Only "Take turns" has a pick order, so only there does switching it off change anything.
+    if (state.mode !== 'sharedPool') return null
+    return <p className="rule-off">Turn order is off: either player can pick whenever they like.</p>
+  }
+  const myPick = canPick(state, seat)
   return (
     <p className={`draft-turn${myPick ? ' is-mine' : ''}`}>{myPick ? 'Your pick' : `Waiting for ${them} to pick`}</p>
   )

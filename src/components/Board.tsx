@@ -34,6 +34,7 @@ import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
 import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
+import { RulesSheet } from './RulesSheet.tsx'
 import { TableMenu, type MenuItem } from './TableMenu.tsx'
 
 interface Props {
@@ -66,6 +67,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [dragging, setDragging] = useState<string | null>(null)
   const [newGameOpen, setNewGameOpen] = useState(false)
   const [cardsOpen, setCardsOpen] = useState(false)
+  const [rulesOpen, setRulesOpen] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
   const lastDragEnd = useRef(0)
   // Where focus goes back to when a sheet opened from the menu closes: the ☰ button.
@@ -111,6 +113,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const closeSheet = useCallback(() => setSelected(null), [])
   const closeCards = useCallback(() => {
     setCardsOpen(false)
+    menuOpener.current?.focus()
+  }, [])
+  const closeRules = useCallback(() => {
+    setRulesOpen(false)
     menuOpener.current?.focus()
   }, [])
   const closeNewGame = () => {
@@ -186,6 +192,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
               <TableMenu
                 items={[
                   { label: 'Cards', onSelect: openFromMenu(setCardsOpen) },
+                  { label: 'Table rules', onSelect: openFromMenu(setRulesOpen) },
                   { label: 'New game', onSelect: openFromMenu(setNewGameOpen) },
                   ...menuItems,
                 ]}
@@ -217,6 +224,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         )}
         {cardsOpen && !editor && <CharacterList state={state} dispatch={dispatch} onOpenEditor={setEditor} onClose={closeCards} />}
         {editor && <CharacterEditor editor={editor} state={state} dispatch={dispatch} onClose={() => setEditor(null)} />}
+        {rulesOpen && <RulesSheet state={state} dispatch={dispatch} onClose={closeRules} />}
         {newGameOpen && (
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}

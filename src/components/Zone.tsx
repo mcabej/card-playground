@@ -98,11 +98,13 @@ interface SlotProps {
 function Slot({ zone, slot, state, dragFrom, onSelect }: SlotProps) {
   const seat = useSeat()
   const cardId = cardInSlot(state, zone, slot)
-  // Only your own slots take drops, and a taken slot only accepts a card from another slot (they swap places).
+  // Only slots you may use take drops, and a taken slot only accepts a card from another slot (they swap places).
   const fromRow = dragFrom !== null && isRowZone(dragFrom)
-  // A character arriving from off the board also needs room under the board limit.
-  const room = fromRow || !boardFull(state, zoneOwner(zone)!)
-  const accepts = canUseZone(state, zone, seat) && room && (!cardId || fromRow)
+  // A character arriving in an empty slot, from off the board or from the other side's rows, needs room
+  // under that side's limit. A swap never changes how many each side has.
+  const arriving = !fromRow || zoneOwner(dragFrom) !== zoneOwner(zone)
+  const room = !arriving || !boardFull(state, zoneOwner(zone)!)
+  const accepts = canUseZone(state, zone, seat) && (cardId ? fromRow : room)
   const { setNodeRef, isOver } = useDroppable({ id: slotDropId(zone, slot), disabled: !accepts })
   return (
     <div ref={setNodeRef} className={`slot${isOver ? ' is-over' : ''}${cardId ? ' is-filled' : ''}`}>
