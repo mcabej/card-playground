@@ -52,29 +52,45 @@ export function claudeModel(env: Env, signal: AbortSignal, options: { fetch?: ty
   const { fetch: send = fetch, stallMs = AI_STALL_MS } = options
   // Runs whenever any part of an answer arrives, to restart the current call's stall timer.
   let heard = () => {}
-  // Runs when a try fails, to stop that timer: the SDK may wait before the next try, and that wait is no stall.
+  // Runs when a response's body is over (ended, failed or cancelled), to stop that timer: the SDK may
+  // then wait before trying again, and that wait is no stall.
   let rest = () => {}
   const client = new Anthropic({
     apiKey: env.ANTHROPIC_API_KEY,
     timeout: AI_CALL_TIMEOUT_MS,
     maxRetries: 1,
     // Watches the raw bytes, not the SDK's events: the SDK drops pings, which are what keep a quiet stream alive.
+    // Every body is watched, a failed response's too, so a body that goes silent is never waited on for long.
     fetch: async (url, init) => {
       const response = await send(url, init)
-      // A failed response is not the answer's stream, so it is not watched.
-      if (!response.ok) {
+      heard()
+      if (!response.body) {
         rest()
         return response
       }
-      heard()
-      if (!response.body) return response
-      const watched = new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          heard()
-          controller.enqueue(chunk)
+      const reader = response.body.getReader()
+      const watched = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read()
+            if (done) {
+              rest()
+              controller.close()
+            } else {
+              heard()
+              controller.enqueue(value)
+            }
+          } catch (error) {
+            rest()
+            controller.error(error)
+          }
+        },
+        cancel(reason) {
+          rest()
+          return reader.cancel(reason)
         },
       })
-      return new Response(response.body.pipeThrough(watched), { status: response.status, statusText: response.statusText, headers: response.headers })
+      return new Response(watched, { status: response.status, statusText: response.statusText, headers: response.headers })
     },
   })
   return async (messages, maxTokens) => {

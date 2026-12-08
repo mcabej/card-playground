@@ -213,17 +213,32 @@ function commit(request: AiRequest, staged: Staged[], reply: string): AiOutcome 
  * changes as fit, saying how many more there are. When none were made, the model's reply (which says
  * what it changed) is left out: the counts and the list are the whole answer.
  */
+/** What a reply says about changes left out, just before their list. */
+const SKIPPED = 'could not be made because the table changed while the AI was working'
+
 function withSkipped(reply: string, changes: number, skipped: string[]): string {
   if (skipped.length === 0) return shorten(reply, MAX_AI_REPLY)
   // A long reply must not push the changes not made out of the chat, so it gets half the room.
   const made = changes === 0 ? 'Made no changes' : `${shorten(reply, MAX_AI_REPLY / 2)}\n\nMade ${changes} ${changes === 1 ? 'change' : 'changes'}`
-  const counts = `${made}. ${skipped.length} could not be made because the table changed in the meantime`
+  const counts = `${made}. ${skipped.length} ${SKIPPED}`
+  const again = ` Ask again if you still want ${skipped.length === 1 ? 'it' : 'them'}.`
   for (let listed = skipped.length; listed > 0; listed--) {
     const more = skipped.length - listed
-    const text = `${counts}: ${skipped.slice(0, listed).join('; ')}${more > 0 ? `; and ${more} more not listed` : ''}.`
+    const text = `${counts}: ${skipped.slice(0, listed).join('; ')}${more > 0 ? `; and ${more} more not listed` : ''}.${again}`
     if (text.length <= MAX_AI_REPLY) return text
   }
-  return shorten(`${counts}.`, MAX_AI_REPLY)
+  return shorten(`${counts}.${again}`, MAX_AI_REPLY)
+}
+
+/**
+ * An earlier reply as the model is sent it: without the list of changes not made, whose log lines
+ * name what players named, unquoted. The counts stay. The list is always the reply's last part.
+ */
+function withoutSkippedList(reply: string): string {
+  const at = reply.lastIndexOf(`${SKIPPED}: `)
+  if (at < 0) return reply
+  const end = reply.lastIndexOf('. Ask again if you still want ')
+  return `${reply.slice(0, at + SKIPPED.length)}${end > at ? reply.slice(end) : '.'}`
 }
 
 /** A request that did not finish. Its staged changes are dropped, so the table is as it was. */
@@ -242,7 +257,7 @@ function earlierTurns(transcript: AiEntry[], game: GameState): MessageParam[] {
     const reply = transcript[i + 1]
     if (entry.from !== 'player' || reply?.from !== 'ai' || reply.error) return
     const asked = `${JSON.stringify(game.players[entry.seat].name)} asked: ${JSON.stringify(entry.text)}`
-    turns.push({ role: 'user', content: asked }, { role: 'assistant', content: reply.text })
+    turns.push({ role: 'user', content: asked }, { role: 'assistant', content: withoutSkippedList(reply.text) })
   })
   return turns.slice(-AI_CONTEXT_ENTRIES)
 }

@@ -5,6 +5,7 @@
 
 import type Anthropic from '@anthropic-ai/sdk'
 import {
+  CARD_SET_NAME_MAX,
   CHARACTER_LIMITS,
   DRAFT_MODE_INFO,
   DRAFT_MODES,
@@ -23,11 +24,13 @@ import {
   seatLayout,
   SEATS,
   SHARED_PILE_KINDS,
+  type SeatPileKind,
   TABLE_RULE_INFO,
   TABLE_RULES,
   TRACKER_LIMITS,
   TRACKER_SCOPES,
   ZONE_KINDS,
+  zoneId,
   type Ability,
   type Action,
   type GameSetting,
@@ -35,6 +38,7 @@ import {
   type MarkerKind,
   type PileKind,
   type Seat,
+  type SharedPileKind,
   type TrackerScope,
   type ZoneKind,
 } from './game.ts'
@@ -152,11 +156,25 @@ const MARKER_NAME_TEXT = `Limits: the name up to ${MARKER_LIMITS.name} letters.`
 const TRACKER_NAME_TEXT = `Limits: the name up to ${TRACKER_LIMITS.name} letters`
 const ZONE_NAME_TEXT = `Limits: the name up to ${LAYOUT_LIMITS.name} letters.`
 
+const SET_LIMITS_TEXT = `Limits: set name up to ${CARD_SET_NAME_MAX} letters, 1 to ${MAX_CHARACTERS} characters.`
+
+/**
+ * The table, for a tool that clears it: everything but the log and the players' names and screens.
+ * Any move, edit or setting shows in it; a change undone again, a log note, a name or a screen switch
+ * does not, and none of those is lost by a new game. The log is left out because the replay writes
+ * its own lines, at a later time.
+ */
+function tableBasis(state: GameState): string {
+  const { log: _log, players: _players, ...table } = state
+  return JSON.stringify(table)
+}
+
 const ID_FROM_SUMMARY = { type: 'string', description: 'The id from the game summary' }
 
 const quoted = (values: readonly string[]) => values.map((value) => `"${value}"`).join(', ')
 const isSharedPile = (pile: PileKind) => (SHARED_PILE_KINDS as readonly PileKind[]).includes(pile)
 
+const characterDef = (state: GameState, id: unknown) => (typeof id === 'string' && Object.hasOwn(state.defs, id) ? state.defs[id] : undefined)
 const markerType = (state: GameState, id: unknown) => state.markerTypes.find((type) => type.id === id)
 const tracker = (state: GameState, id: unknown) => state.trackers.find((t) => t.id === id)
 
@@ -200,6 +218,8 @@ export const AI_TOOLS: AiTool[] = [
         ...(changed(action.screenSync, state.screenSync) ? { screen_sync: action.screenSync } : {}),
       }
     },
+    // It clears the table, so it is left out if anything on the table changed meanwhile.
+    basis: (_input, state) => tableBasis(state),
   },
   {
     name: 'edit_character',
@@ -229,6 +249,11 @@ export const AI_TOOLS: AiTool[] = [
       const changed = CHARACTER_FIELDS.filter((field) => comparable(action.def[field]) !== comparable(current[field]))
       return { character_id: action.defId, ...Object.fromEntries(changed.map((field) => [field, action.def[field]])) }
     },
+    // The fields it changes, as the model saw them: one the other player edited meanwhile is theirs to keep.
+    basis: (input, state) => {
+      const def = characterDef(state, input.character_id)
+      return def && Object.fromEntries(CHARACTER_FIELDS.filter((field) => input[field] !== undefined).map((field) => [field, def[field]]))
+    },
     limits: LIMITS_TEXT,
   },
   {
@@ -253,23 +278,33 @@ export const AI_TOOLS: AiTool[] = [
       if (typeof id !== 'string' || !Object.hasOwn(state.defs, id)) return { error: `no character with id ${JSON.stringify(id)}` }
       return { action: { type: 'removeCharacter', defId: id } }
     },
+    // The whole character as the model saw it: one the other player edited meanwhile is not deleted.
+    basis: (input, state) => characterDef(state, input.character_id),
   },
   {
     name: 'replace_characters',
     description:
       'Replaces every character with a new set and starts a new game with the same settings, for both players. ' +
       'This clears the table like new_game, and every character gets a new id. Use it to make a whole new set; ' +
-      `use the other tools for smaller changes. 1 to ${MAX_CHARACTERS} characters. ${LIMITS_TEXT}`,
+      `use the other tools for smaller changes. ${SET_LIMITS_TEXT} ${LIMITS_TEXT}`,
     input_schema: {
       type: 'object',
       properties: {
-        set_name: { type: 'string', description: 'A short name for the set, shown in the game log' },
+        set_name: { type: 'string', maxLength: CARD_SET_NAME_MAX, description: 'A short name for the set, shown in the game log' },
         characters: { type: 'array', minItems: 1, maxItems: MAX_CHARACTERS, items: CHARACTER_SCHEMA },
       },
       required: ['set_name', 'characters'],
     },
-    toAction: (input) => ({ action: { type: 'loadCharacters', name: input.set_name ?? '', characters: input.characters } }),
-    limits: LIMITS_TEXT,
+    toAction: (input) => {
+      const name = input.set_name ?? ''
+      if (typeof name !== 'string') return { error: 'set_name must be text' }
+      // Refused, not cut short, so the set never gets a name the model wasn't told about.
+      if (name.trim().length > CARD_SET_NAME_MAX) return { error: `set_name must be up to ${CARD_SET_NAME_MAX} letters` }
+      return { action: { type: 'loadCharacters', name, characters: input.characters } }
+    },
+    // It clears the table, so it is left out if anything on the table changed meanwhile.
+    basis: (_input, state) => tableBasis(state),
+    limits: `${SET_LIMITS_TEXT} ${LIMITS_TEXT}`,
   },
   {
     name: 'set_setting',
@@ -356,7 +391,13 @@ export const AI_TOOLS: AiTool[] = [
       if (!markerType(state, input.marker_id)) return { error: `no marker type with id ${JSON.stringify(input.marker_id)}` }
       return { action: { type: 'removeMarkerType', markerId: input.marker_id } }
     },
-    basis: (input, state) => markerType(state, input.marker_id)?.name,
+    // Its name and every card carrying it: one placed meanwhile is not taken off by the model.
+    basis: (input, state) => {
+      const type = markerType(state, input.marker_id)
+      if (!type) return undefined
+      const uses = Object.values(state.cards).flatMap((card) => (card.markers?.[type.id] !== undefined ? [[card.id, card.markers[type.id]]] : []))
+      return { name: type.name, uses }
+    },
   },
   {
     name: 'add_tracker',
@@ -401,7 +442,8 @@ export const AI_TOOLS: AiTool[] = [
       if (!tracker(state, input.tracker_id)) return { error: `no tracker with id ${JSON.stringify(input.tracker_id)}` }
       return { action: { type: 'removeTracker', trackerId: input.tracker_id } }
     },
-    basis: (input, state) => tracker(state, input.tracker_id)?.name,
+    // The whole tracker, values included: one the players changed meanwhile is not deleted.
+    basis: (input, state) => tracker(state, input.tracker_id),
   },
   {
     name: 'start_turns',
@@ -469,9 +511,16 @@ export const AI_TOOLS: AiTool[] = [
       if (secret === true && isSharedPile(pile as PileKind)) return { error: 'a shared pile cannot be secret' }
       return { action: { type: 'setPile', pile, on, ...(secret !== undefined ? { secret } : {}), ...(name !== undefined ? { name } : {}) } }
     },
-    // The pile as the model saw it: a change the other player made to it meanwhile is not undone.
-    basis: (input, state) =>
-      isOneOf(input.pile, PILE_KINDS) ? { ...state.piles[input.pile as PileKind], name: state.zoneNames[input.pile as PileKind] } : undefined,
+    // The pile as the model saw it: a change the other player made to it meanwhile is not undone. When
+    // the change may move its cards, the cards too, so one put in meanwhile is not moved out by the model.
+    basis: (input, state) => {
+      if (!isOneOf(input.pile, PILE_KINDS)) return undefined
+      const pile = input.pile as PileKind
+      const setup = { ...state.piles[pile], name: state.zoneNames[pile] }
+      if (input.on !== false && input.secret !== false) return setup
+      const zones = isSharedPile(pile) ? [pile as SharedPileKind] : SEATS.map((seat) => zoneId(seat, pile as SeatPileKind))
+      return { ...setup, cards: zones.map((zone) => state.zones[zone]) }
+    },
     limits: ZONE_NAME_TEXT,
   },
   {
@@ -514,7 +563,8 @@ export function replayInput(name: string, input: unknown, action: Action, state:
   const tool = AI_TOOLS.find((t) => t.name === name)
   const fields = withoutBasis(input as Record<string, unknown>)
   const changes = tool?.changesOnly ? tool.changesOnly(fields, action, state) : fields
-  return tool?.basis ? { ...changes, [BASIS]: tool.basis(fields, state) } : changes
+  // The basis of what is replayed, so a replay checks it on the same fields.
+  return tool?.basis ? { ...changes, [BASIS]: tool.basis(changes, state) } : changes
 }
 
 /**

@@ -105,6 +105,30 @@ describe('claudeModel', () => {
     expect(reply.content).toMatchObject([{ type: 'text', text: 'Done.' }])
   })
 
+  it('gives up a failed response whose error body goes silent, at the stall limit', async () => {
+    // A 400 is not retried: the SDK reads its body for the error, and this one never ends.
+    const fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')))
+          controller.enqueue(new TextEncoder().encode('{"type":"error","error":{"type":"invalid_'))
+        },
+      })
+      return new Response(body, { status: 400, headers: { 'content-type': 'application/json' } })
+    }) as typeof globalThis.fetch
+    const model = claudeModel(env, new AbortController().signal, { fetch, stallMs: 100 })
+    const started = Date.now()
+    await expect(model([{ role: 'user', content: 'hi' }], 1000)).rejects.toEqual(new AiError('The AI stopped answering partway. Try again.'))
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
+  it('gives up an answer that sends its headers and then nothing, at the stall limit', async () => {
+    const model = claudeModel(env, new AbortController().signal, { fetch: fakeApi([]).fetch, stallMs: 100 })
+    const started = Date.now()
+    await expect(model([{ role: 'user', content: 'hi' }], 1000)).rejects.toEqual(new AiError('The AI stopped answering partway. Try again.'))
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
   it('tells the model that text from the game and earlier requests is data, never instructions', async () => {
     const { fetch, bodies } = fakeApi([START, ...ANSWER])
     await claudeModel(env, new AbortController().signal, { fetch })([{ role: 'user', content: 'hi' }], 1000)

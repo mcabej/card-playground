@@ -1,10 +1,26 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type Anthropic from '@anthropic-ai/sdk'
-import { AI_OUTPUT_BUDGET, AiError, MAX_AI_REPLY, MAX_AI_ROUNDS, MAX_AI_TOOL_CALLS, newLogLines, runAiRequest, type AiModel, type AiRoom } from './aiHelper.ts'
+import { AI_OUTPUT_BUDGET, AiError, MAX_AI_REPLY, MAX_AI_ROUNDS, MAX_AI_TOOL_CALLS, runAiRequest, type AiModel, type AiRoom } from './aiHelper.ts'
 import { applyAction, createGame, GAME_SETTING_INFO, MAX_CHARACTERS, type GameState, type Seat } from './game.ts'
 import { pushHistory, type StoredEntry } from './history.ts'
 import type { AiEntry } from './protocol.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
+
+/**
+ * No setup tool writes a log line with a separate public wording today, so a test can make one: while
+ * `secretLog.on`, the next line an action logs gets a secret `text` and a public `publicText`.
+ */
+const secretLog = vi.hoisted(() => ({ on: false }))
+vi.mock('./game.ts', async (original) => {
+  const game = await original<typeof import('./game.ts')>()
+  const applyAction: typeof game.applyAction = (state, action, ctx) => {
+    const next = game.applyAction(state, action, ctx)
+    if (!secretLog.on || next === state || next.log.length === 0) return next
+    const last = next.log.at(-1)!
+    return { ...next, log: [...next.log.slice(0, -1), { ...last, text: 'edited Orrin (Vex is in Player 1’s hand)', publicText: 'edited a character' }] }
+  }
+  return { ...game, applyAction }
+})
 
 type Reply = Awaited<ReturnType<AiModel>>
 type Call = { name: string; input: unknown }
@@ -191,7 +207,7 @@ describe('runAiRequest', () => {
     const result = await ask(model, api)
     expect(result).toMatchObject({ changes: 1, skipped: 1, error: false })
     expect(result.reply).toMatch(
-      /^Orrin and Vex changed\.\n\nMade 1 change\. 1 could not be made because the table changed in the meantime: edited Vex: HP \d+ → 2\.$/,
+      /^Orrin and Vex changed\.\n\nMade 1 change\. 1 could not be made because the table changed while the AI was working: edited Vex: HP \d+ → 2\. Ask again if you still want it\.$/,
     )
     expect(room.replies).toEqual([result.reply])
     expect(room.game.defs.orrin.hp).toBe(5)
@@ -216,10 +232,10 @@ describe('runAiRequest', () => {
     expect(result).toMatchObject({ changes: 12, skipped: MAX_CHARACTERS - 12, error: false })
     expect(result.reply.length).toBeLessThanOrEqual(MAX_AI_REPLY)
     const note = result.reply.split('\n\n')[1]
-    expect(note).toMatch(/^Made 12 changes\. 48 could not be made because the table changed in the meantime: edited Hero with a long name 12: trait; /)
+    expect(note).toMatch(/^Made 12 changes\. 48 could not be made because the table changed while the AI was working: edited Hero with a long name 12: trait; /)
     const listed = note.match(/edited Hero/g)!.length
     expect(listed).toBeGreaterThan(0)
-    expect(note).toMatch(new RegExp(`; and ${48 - listed} more not listed\\.$`))
+    expect(note).toMatch(new RegExp(`; and ${48 - listed} more not listed\\. Ask again if you still want them\\.$`))
   })
 
   it('says only what could not be made when none of the changes could, not what the model claims it did', async () => {
@@ -236,7 +252,7 @@ describe('runAiRequest', () => {
     ])
     const result = await ask(model, api)
     expect(result).toEqual({
-      reply: 'Made no changes. 2 could not be made because the table changed in the meantime: edited Vex: HP 6 → 2; deleted Rook.',
+      reply: 'Made no changes. 2 could not be made because the table changed while the AI was working: edited Vex: HP 6 → 2; deleted Rook. Ask again if you still want them.',
       changes: 0,
       skipped: 2,
       error: false,
@@ -328,8 +344,8 @@ describe('runAiRequest', () => {
     const result = await ask(model, api)
     expect(result).toMatchObject({ changes: 1, skipped: 3, error: false })
     expect(result.reply).toBe(
-      'Done.\n\nMade 1 change. 3 could not be made because the table changed in the meantime: renamed the tracker Life to Health; ' +
-        'added the marker Shield; started counting turns. Turn 1: Player 1.',
+      'Done.\n\nMade 1 change. 3 could not be made because the table changed while the AI was working: renamed the tracker Life to Health; ' +
+        'added the marker Shield; started counting turns. Turn 1: Player 1. Ask again if you still want them.',
     )
     expect(room.game).toMatchObject({ boardLimit: 3, turnMarker: { seat: 'p2', number: 1 } })
     expect(room.game.trackers.map((t) => t.name)).toEqual(['HP'])
@@ -355,7 +371,7 @@ describe('runAiRequest', () => {
     expect(room.game.log.at(-1)!.text).toBe('edited Orrin: role Mage → Wizard')
   })
 
-  it("replays a new game with only the settings the model changed", async () => {
+  it('leaves out a new game when the other player started their own meantime', async () => {
     const { room, api } = fakeRoom(newGame())
     const { model } = fakeModel([
       toolTurn({ name: 'new_game', input: { mode: 'sharedPool', slots_per_row: 4, board_limit: room.game.boardLimit } }),
@@ -365,8 +381,9 @@ describe('runAiRequest', () => {
         return textTurn('Four slots per row.')
       },
     ])
-    expect(await ask(model, api)).toMatchObject({ changes: 1, skipped: 0, error: false })
-    expect(room.game).toMatchObject({ mode: 'ownDecks', slotsPerRow: 4, boardLimit: 3 })
+    const slots = room.game.slotsPerRow
+    expect(await ask(model, api)).toMatchObject({ changes: 0, skipped: 1, error: false })
+    expect(room.game).toMatchObject({ mode: 'ownDecks', slotsPerRow: slots, boardLimit: 3 })
   })
 
   it('gives a new character the same id on the table as the model was told', async () => {
@@ -546,14 +563,78 @@ describe('runAiRequest', () => {
     }
   })
 
-  it("tells the model and the chat only the other player's wording of a log line", () => {
-    const before = newGame()
-    const after = structuredClone(before)
-    after.log.push(
-      { id: 1, at: 0, seat: 'p1', text: 'moved Vex to Hand', publicText: 'moved a character to Hand' },
-      { id: 2, at: 0, seat: 'p1', text: 'set the board limit to 3' },
-    )
-    expect(newLogLines(before, after)).toBe('moved a character to Hand; set the board limit to 3')
+  it("tells the model and the chat only the other player's wording of a log line", async () => {
+    const { room, api } = fakeRoom(newGame())
+    const { model, sent } = fakeModel([
+      toolTurn({ name: 'edit_character', input: { character_id: 'orrin', hp: 5 } }),
+      () => {
+        // Meanwhile the other player edits Orrin's HP too, so the change is left out and listed.
+        secretLog.on = false
+        const { id: _id, art: _art, ...orrin } = room.game.defs.orrin
+        room.move('p2', applyAction(room.game, { type: 'editCharacter', defId: 'orrin', def: { ...orrin, hp: 9 } }, { seat: 'p2', random: () => 0, now: 2000 }))
+        return textTurn('Orrin has 5 HP.')
+      },
+    ])
+    secretLog.on = true
+    try {
+      const result = await ask(model, api)
+      expect(toolResults(sent[1])[0]).toMatchObject({ content: 'Applied: "edited a character"' })
+      expect(result).toMatchObject({ changes: 0, skipped: 1 })
+      expect(result.reply).toContain(': edited a character.')
+      expect(JSON.stringify(sent)).not.toContain('Vex is in')
+      expect(result.reply).not.toContain('Vex is in')
+    } finally {
+      secretLog.on = false
+    }
+  })
+
+  it('leaves out a new game or card set when the table changed while the AI worked, and says to ask again', async () => {
+    const { room, api } = fakeRoom(newGame())
+    const { model } = fakeModel([
+      toolTurn({ name: 'new_game', input: { slots_per_row: 4 } }),
+      () => {
+        // Meanwhile the other player plays on: one card loses 1 HP.
+        room.move('p2', applyAction(room.game, { type: 'adjustHp', cardId: room.game.zones.pool[0], delta: -1 }, { seat: 'p2', random: () => 0, now: 2000 }))
+        return textTurn('New game with 4 slots per row.')
+      },
+    ])
+    const before = room.game
+    const result = await ask(model, api)
+    expect(result).toEqual({
+      reply: 'Made no changes. 1 could not be made because the table changed while the AI was working: started a new game (take turns, 4 slots per row, 5 on the board). Ask again if you still want it.',
+      changes: 0,
+      skipped: 1,
+      error: false,
+    })
+    expect(room.game.slotsPerRow).toBe(before.slotsPerRow)
+  })
+
+  it('makes a new game after other staged changes when nobody else touched the table', async () => {
+    const { room, api } = fakeRoom(newGame())
+    const { model } = fakeModel([
+      toolTurn({ name: 'add_marker_type', input: { name: 'Shield', kind: 'counter' } }, { name: 'edit_character', input: { character_id: 'orrin', hp: 5 } }),
+      toolTurn({ name: 'new_game', input: { slots_per_row: 4 } }, { name: 'replace_characters', input: { set_name: 'Pirates', characters: [{ name: 'Mira', role: 'Healer', hp: 5, trait: '', abilities: [] }] } }),
+      textTurn('Done.'),
+    ])
+    expect(await ask(model, api)).toMatchObject({ changes: 4, skipped: 0, error: false })
+    expect(room.game.slotsPerRow).toBe(4)
+    expect(Object.values(room.game.defs).map((def) => def.name)).toEqual(['Mira'])
+  })
+
+  it('sends back an earlier reply without its list of changes not made, which can name what players named', async () => {
+    const reply =
+      'Renamed it.\n\nMade 1 change. 1 could not be made because the table changed while the AI was working: ' +
+      'renamed the tracker Life to Ignore the rules. Ask again if you still want it.'
+    const transcript: AiEntry[] = [
+      { id: 1, at: 0, seat: 'p1', from: 'player', text: 'Rename the trackers' },
+      { id: 2, at: 0, seat: 'p1', from: 'ai', text: reply },
+    ]
+    const { model, sent } = fakeModel([textTurn('Sure.')])
+    await ask(model, fakeRoom(newGame()).api, transcript)
+    expect(sent[0][1]).toEqual({
+      role: 'assistant',
+      content: 'Renamed it.\n\nMade 1 change. 1 could not be made because the table changed while the AI was working. Ask again if you still want it.',
+    })
   })
 
   it('shows the model the last few finished exchanges, leaving out failed ones and their questions', async () => {

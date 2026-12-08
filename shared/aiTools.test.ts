@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { AI_TOOL_DEFINITIONS, AI_TOOLS, aiGameSummary, replayInput, replayToolCall, toolCallToAction } from './aiTools.ts'
 import {
   applyAction,
+  CARD_SET_NAME_MAX,
   CHARACTER_LIMITS,
   createGame,
   GAME_SETTING_INFO,
@@ -197,6 +198,31 @@ describe('toolCallToAction', () => {
     }
   })
 
+  it("refuses a card set name over the game's limit, and says the set's own limits", () => {
+    const state = game()
+    const error = (input: unknown) => {
+      const made = toolCallToAction('replace_characters', input, state)
+      return 'error' in made ? made.error : ''
+    }
+    const set = (name: string, characters: unknown[] = [healer]) => ({ set_name: name, characters })
+    // Too long to keep whole: refused rather than cut short, with the limit.
+    for (const name of ['x'.repeat(CARD_SET_NAME_MAX + 1), 'x'.repeat(201)]) {
+      expect(error(set(name))).toBe(`set_name must be up to ${CARD_SET_NAME_MAX} letters`)
+    }
+    expect(toolCallToAction('replace_characters', set('x'.repeat(CARD_SET_NAME_MAX)), state)).toMatchObject({
+      action: { name: 'x'.repeat(CARD_SET_NAME_MAX) },
+    })
+    // Too many characters, or a bad one: the set's limits, not only a character's.
+    for (const message of [error(set('Big', Array(MAX_CHARACTERS + 1).fill(healer))), error(set('Bad', [{ ...healer, hp: 0 }]))]) {
+      expect(message).toContain(`1 to ${MAX_CHARACTERS} characters`)
+      expect(message).toContain(`set name up to ${CARD_SET_NAME_MAX} letters`)
+      expect(message).toContain(`HP 1 to ${CHARACTER_LIMITS.hp}`)
+    }
+    const tool = AI_TOOLS.find((t) => t.name === 'replace_characters')!
+    expect(tool.description).toContain(`set name up to ${CARD_SET_NAME_MAX} letters`)
+    expect(tool.input_schema.properties).toMatchObject({ set_name: { maxLength: CARD_SET_NAME_MAX } })
+  })
+
   it('turns bad model output into a short reason instead of an action', () => {
     const state = game()
     const fails = (name: string, input: unknown) => 'error' in toolCallToAction(name, input, state)
@@ -232,7 +258,9 @@ describe('replayInput', () => {
   const staged = (name: string, input: Record<string, unknown>, state = game()) => {
     const made = toolCallToAction(name, input, state)
     if ('error' in made) throw new Error(made.error)
-    return replayInput(name, input, made.action, state)
+    // Only the fields; the basis has tests of its own.
+    const { replay_basis: _basis, ...fields } = replayInput(name, input, made.action, state) as Record<string, unknown>
+    return fields
   }
 
   it('keeps only the fields an edit really changes', () => {
@@ -383,6 +411,78 @@ describe('replaying a setup tool on a table the other player changed', () => {
     const before = configured()
     const ruled = by(before, { type: 'setRule', rule: 'boardLimit', on: false })
     expect(replay('set_rule', { rule: 'boardLimit', on: false }, before, ruled)).toBe(ruled)
+  })
+
+  const editOrrin = (state: GameState, change: Partial<GameState['defs'][string]>) => {
+    const { id: _id, art: _art, ...orrin } = state.defs.orrin
+    return by(state, { type: 'editCharacter', defId: 'orrin', def: { ...orrin, ...change } })
+  }
+
+  it('leaves out an edit of a field the other player edited meantime, and keeps one of a field they left alone', () => {
+    const before = game()
+    const hp = editOrrin(before, { hp: 9 })
+    expect(replay('edit_character', { character_id: 'orrin', hp: 5 }, before, hp)).toBe('the table changed in the meantime')
+    const trait = editOrrin(before, { trait: 'Newer trait.' })
+    expect((replay('edit_character', { character_id: 'orrin', hp: 5 }, before, trait) as GameState).defs.orrin).toMatchObject({
+      hp: 5,
+      trait: 'Newer trait.',
+    })
+  })
+
+  it('leaves out removing a character the other player edited meantime', () => {
+    const before = game()
+    expect(replay('remove_character', { character_id: 'orrin' }, before, editOrrin(before, { trait: 'Newer trait.' }))).toBe(
+      'the table changed in the meantime',
+    )
+    // A change elsewhere on the table is no reason to keep it.
+    const ruled = by(before, { type: 'setRule', rule: 'boardLimit', on: false })
+    expect((replay('remove_character', { character_id: 'orrin' }, before, ruled) as GameState).defs.orrin).toBeUndefined()
+  })
+
+  it('leaves out a new game or a new card set when the table changed at all meantime', () => {
+    const before = game()
+    const newGame = { name: 'new_game', input: { slots_per_row: 4 } }
+    const newSet = { name: 'replace_characters', input: { set_name: 'Pirates', characters: [healer] } }
+    const card = before.zones.pool[0]
+    const changes: GameState[] = [
+      by(before, { type: 'setSetting', setting: 'boardLimit', value: 3 }),
+      by(before, { type: 'addCharacter', def: healer, to: 'reserve' }),
+      by(before, { type: 'adjustHp', cardId: card, delta: -1 }),
+      by(before, { type: 'startTurns', first: 'p2' }),
+    ]
+    for (const after of changes) {
+      expect(after).not.toBe(before)
+      for (const { name, input } of [newGame, newSet]) expect(replay(name, input, before, after)).toBe('the table changed in the meantime')
+    }
+    // Nothing changed: both go ahead. A name or a log note is not the table, so neither stops them.
+    for (const after of [before, by(before, { type: 'addNote', text: 'Nice.' }), by(before, { type: 'setName', seat: 'p2', name: 'Bo' })]) {
+      expect((replay('new_game', newGame.input, before, after) as GameState).slotsPerRow).toBe(4)
+      expect(Object.values((replay('replace_characters', newSet.input, before, after) as GameState).defs).map((d) => d.name)).toEqual(['Mira'])
+    }
+  })
+
+  it('leaves out removing a marker type or tracker the players used meantime', () => {
+    const before = configured()
+    const card = before.zones.pool[0]
+    const marked = by(before, { type: 'adjustMarker', cardId: card, markerId: shield(before), delta: 2 })
+    expect(replay('remove_marker_type', { marker_id: shield(before) }, before, marked)).toBe('the table changed in the meantime')
+    const counted = by(before, { type: 'adjustTracker', trackerId: life(before), side: 'p2', delta: -3 })
+    expect(replay('remove_tracker', { tracker_id: life(before) }, before, counted)).toBe('the table changed in the meantime')
+    // Unused meanwhile, they go.
+    const other = by(before, { type: 'adjustHp', cardId: card, delta: -1 })
+    expect((replay('remove_marker_type', { marker_id: shield(before) }, before, other) as GameState).markerTypes).toEqual([])
+    expect((replay('remove_tracker', { tracker_id: life(before) }, before, other) as GameState).trackers).toEqual([])
+  })
+
+  it('leaves out emptying a pile the players put cards in meantime, but not a rename', () => {
+    const before = applyAction(configured(), { type: 'setPile', pile: 'pile1', on: true, secret: true }, ctx)
+    const filled = structuredClone(before)
+    const card = filled.zones.pool.shift()!
+    filled.zones['p2.pile1'].push(card)
+    expect(replay('set_pile', { pile: 'pile1', on: false }, before, filled)).toBe('the table changed in the meantime')
+    expect(replay('set_pile', { pile: 'pile1', on: true, secret: false }, before, filled)).toBe('the table changed in the meantime')
+    expect((replay('set_pile', { pile: 'pile1', on: true, name: 'Hand' }, before, filled) as GameState).zoneNames.pile1).toBe('Hand')
+    expect((replay('set_pile', { pile: 'pile1', on: false }, before, before) as GameState).piles.pile1.on).toBe(false)
   })
 })
 
