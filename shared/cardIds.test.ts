@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyAction, createGame, type Action, type GameState, type Seat } from './game.ts'
-import { restoreSnapshot } from './history.ts'
+import { liftNextId, restoreSnapshot } from './history.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
 import { scenarioFromState } from './scenario.ts'
 
@@ -60,5 +60,59 @@ describe('card ids never come back', () => {
     const stored = JSON.parse(JSON.stringify(start())) as GameState
     const fresh = play(stored, { type: 'newGame', mode: 'sharedPool' })
     expect(fresh.nextId).toBe(stored.nextId + ids(fresh).length)
+  })
+})
+
+describe('a room waking up', () => {
+  it('lifts nextId past every snapshot, for rooms that took it back before this was fixed', () => {
+    const game = { nextId: 21, name: 'live' }
+    const lifted = liftNextId(game, [{ nextId: 81 }, { nextId: 5 }])
+    expect(lifted).toEqual({ nextId: 81, name: 'live' })
+    expect(game.nextId).toBe(21)
+    // Already past every snapshot: the same game back.
+    const ahead = { nextId: 90 }
+    expect(liftNextId(ahead, [{ nextId: 81 }])).toBe(ahead)
+    expect(liftNextId(ahead, [])).toBe(ahead)
+  })
+})
+
+describe('a card added to a face-down deck', () => {
+  /** Own decks, with one card each player has seen put back on the deck. */
+  const withReturned = () => {
+    let state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, Math.random)
+    state = play(state, { type: 'draw', seat: 'p1', count: 2 })
+    const returned = state.zones['p1.team'][0]
+    state = play(state, { type: 'move', cardId: returned, to: 'p1.deck' })
+    expect(state.zones['p1.deck']).toContain(returned)
+    return state
+  }
+  const added = (state: GameState, random: () => number) =>
+    applyAction(state, { type: 'addCharacter', def: { name: 'Newcomer', role: 'Tank', hp: 9, trait: '', abilities: [] }, to: 'reserve' }, { seat: 'p1', random, now: 1000 })
+
+  it('never makes an id that was seen name a different character', () => {
+    for (const at of [0, 0.3, 0.6, 0.99]) {
+      const before = withReturned()
+      const after = added(before, () => at)
+      for (const id of ids(before)) {
+        if (Object.hasOwn(after.cards, id)) expect(after.cards[id].defId, `${id} at ${at}`).toBe(before.cards[id].defId)
+      }
+    }
+  })
+
+  it('gives the deck fresh ids in deck order, so the new card is not told apart by its id', () => {
+    for (const at of [0, 0.3, 0.6, 0.99]) {
+      const before = withReturned()
+      const after = added(before, () => at)
+      for (const seat of ['p1', 'p2'] as const) {
+        const deck = after.zones[`${seat}.deck`]
+        const numbers = deck.map((id) => Number(id.slice(1)))
+        expect(numbers).toEqual([...numbers].sort((a, b) => a - b))
+        expect(numbers.every((n) => n >= before.nextId)).toBe(true)
+      }
+      // The new card sits where the random put it, not last.
+      const newcomer = after.zones['p1.deck'].findIndex((id) => after.defs[after.cards[id].defId].name === 'Newcomer')
+      expect(newcomer).toBe(Math.floor(at * (before.zones['p1.deck'].length + 1)))
+      expect(after.nextId).toBe(highest(after) + 1)
+    }
   })
 })

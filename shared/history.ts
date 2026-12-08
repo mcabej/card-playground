@@ -48,3 +48,13 @@ export function keyLegacyHistory<T>(list: T[]): StoredEntry<T>[] {
 export function restoreSnapshot<T extends { nextId: number }>(current: T, snapshot: T): T {
   return snapshot.nextId >= current.nextId ? snapshot : { ...snapshot, nextId: current.nextId }
 }
+
+/**
+ * The game a room wakes up with, its nextId lifted past every stored snapshot's. A room saved before
+ * nextId stopped going back can have a live nextId below an older snapshot's, and would hand out an
+ * id that a card already had.
+ */
+export function liftNextId<T extends { nextId: number }>(game: T, snapshots: { nextId: number }[]): T {
+  const highest = Math.max(game.nextId, ...snapshots.map((snapshot) => snapshot.nextId))
+  return highest === game.nextId ? game : { ...game, nextId: highest }
+}

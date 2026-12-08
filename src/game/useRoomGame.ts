@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Action, GameState, Seat } from '../../shared/game.ts'
 import { parseAiResult, type ClientMessage, type ServerMessage } from '../../shared/protocol.ts'
-import type { SavedScenarioInfo } from '../../shared/savedScenarios.ts'
+import { checkNewSaved, renameSaved as renameSavedInList, type SavedScenarioInfo } from '../../shared/savedScenarios.ts'
 import type { Scenario } from '../../shared/scenario.ts'
 import type { SavedScenarios } from './savedScenarios.ts'
 import type { AiChat, AiResult, GameApi } from './useLocalGame.ts'
@@ -28,7 +28,13 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
   const [aiResult, setAiResult] = useState<AiResult | null>(null)
   const [savedList, setSavedList] = useState<SavedScenarioInfo[]>([])
   const [scenarioError, setScenarioError] = useState<string | null>(null)
-  const [scenarioBusy, setScenarioBusy] = useState(false)
+  const [scenarioBusy, setScenarioBusyState] = useState(false)
+  // Also in a ref, so a second request in the same moment (before a render) is refused too.
+  const scenarioBusyRef = useRef(false)
+  const setScenarioBusy = useCallback((busy: boolean) => {
+    scenarioBusyRef.current = busy
+    setScenarioBusyState(busy)
+  }, [])
   const socket = useRef<WebSocket | null>(null)
 
   useEffect(() => {
@@ -89,7 +95,7 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
       clearTimeout(retry)
       socket.current?.close()
     }
-  }, [roomId, token, name])
+  }, [roomId, token, name, setScenarioBusy])
 
   /** False when the socket is not open, so the message was not sent. */
   const send = useCallback((message: ClientMessage) => {
@@ -101,17 +107,37 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
   const undo = useCallback(() => send({ type: 'undo' }), [send])
   const ask = useCallback((id: string, text: string, passcode: string) => send({ type: 'askAi', id, text, passcode }), [send])
 
-  /** Sends a saved-scenario request; the room answers with scenarioResult. */
+  /**
+   * Sends a saved-scenario request; the room answers with scenarioResult. One at a time: an answer
+   * doesn't say which request it is for, so a second one waits until the first is answered.
+   */
   const request = useCallback(
     (message: ClientMessage) => {
+      if (scenarioBusyRef.current) return setScenarioError('Wait for the last change to the saved scenarios to finish.')
       if (send(message)) setScenarioBusy(true)
       else setScenarioError('Not connected to the game. Try again in a moment.')
     },
-    [send],
+    [send, setScenarioBusy],
   )
-  const saveScenario = useCallback((name: string) => request({ type: 'saveScenario', name }), [request])
+  // Names are checked here first, with practice mode's rule: one the room would drop (too long to
+  // send) gets a reason too, instead of a request that never hears back.
+  const saveScenario = useCallback(
+    (name: string) => {
+      const checked = checkNewSaved(savedList, name)
+      if (checked.ok) request({ type: 'saveScenario', name: checked.name })
+      else setScenarioError(checked.error)
+    },
+    [request, savedList],
+  )
   const loadSaved = useCallback((id: string) => request({ type: 'loadSavedScenario', id }), [request])
-  const renameSaved = useCallback((id: string, name: string) => request({ type: 'renameSavedScenario', id, name }), [request])
+  const renameSaved = useCallback(
+    (id: string, name: string) => {
+      const checked = renameSavedInList(savedList, id, name)
+      if (checked.ok) request({ type: 'renameSavedScenario', id, name })
+      else setScenarioError(checked.error)
+    },
+    [request, savedList],
+  )
   const removeSaved = useCallback((id: string) => request({ type: 'deleteSavedScenario', id }), [request])
   // An imported file is an ordinary move. The room checks it like any message and sends back no answer.
   const loadFile = useCallback(

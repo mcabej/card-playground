@@ -11,7 +11,7 @@ import {
   type Seat,
 } from '../shared/game.ts'
 import { runAiRequest } from '../shared/aiHelper.ts'
-import { HISTORY_PREFIX, keyLegacyHistory, pushHistory, restoreSnapshot, type StoredEntry } from '../shared/history.ts'
+import { HISTORY_PREFIX, keyLegacyHistory, liftNextId, pushHistory, restoreSnapshot, type StoredEntry } from '../shared/history.ts'
 import { isRoomId, parseClientMessage, type AiEntry, type AiReason, type ServerMessage } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
 import {
@@ -146,6 +146,8 @@ export class GameRoom extends DurableObject<Env> {
       }
       // Undo restores old states, so they need the same upgrade.
       this.history = history.map(({ key, value }) => ({ key, value: { ...value, state: upgradeGame(value.state) } }))
+      // A room stored before card ids stopped going back may be behind one of its snapshots.
+      this.game = liftNextId(this.game, this.history.map(({ value }) => value.state))
       this.seats = (stored.get('seats') as Record<Seat, string | null> | undefined) ?? { p1: null, p2: null }
       this.aiGuard = loadAiGuard(stored.get('ai:guard'))
       this.savedScenarios = readSavedList(stored.get(SAVED_SCENARIOS_KEY))

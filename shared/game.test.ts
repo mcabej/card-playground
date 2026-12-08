@@ -881,9 +881,10 @@ describe('adding a character', () => {
     for (const deck of ['p1.deck', 'p2.deck'] as const) {
       const ids = next.zones[deck]
       expect(ids).toHaveLength(SAMPLE_CHARACTERS.length + 1)
-      // On top, yet the deck's ids keep their order, so the new id sits last and gives nothing away.
+      // On top, yet the whole deck has fresh ids in order, so no id gives the new card away and no old id names another card.
       expect(next.cards[ids[0]].defId).toBe(id)
-      expect(ids.slice(0, -1)).toEqual(state.zones[deck])
+      expect(ids.some((cardId) => Object.hasOwn(state.cards, cardId))).toBe(false)
+      expect(ids.map((cardId) => Number(cardId.slice(1)))).toEqual([...ids.map((cardId) => Number(cardId.slice(1)))].sort((a, b) => a - b))
       expect(next.cards[ids[1]].defId).toBe(state.cards[state.zones[deck][0]].defId)
     }
     expect(next.log.at(-1)?.text).toBe("added Quill to both players' decks")

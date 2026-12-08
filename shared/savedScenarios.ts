@@ -103,13 +103,17 @@ function gone(): SavedListChange {
 export function readSavedList(value: unknown): SavedScenarioInfo[] {
   if (!Array.isArray(value)) return []
   const ids = new Set<string>()
+  // Save and rename keep names unique in any case; a damaged list keeps the first (newest) of a name.
+  const names = new Set<string>()
   return value
     .flatMap((item): SavedScenarioInfo[] => {
       if (typeof item !== 'object' || item === null) return []
       const { id, name, savedAt, by } = item as Record<string, unknown>
       const clean = cleanScenarioName(name)
-      if (!isSavedScenarioId(id) || ids.has(id) || !clean || typeof savedAt !== 'number' || !Number.isFinite(savedAt)) return []
+      if (!isSavedScenarioId(id) || ids.has(id) || !clean || names.has(clean.toLowerCase())) return []
+      if (typeof savedAt !== 'number' || !Number.isFinite(savedAt)) return []
       ids.add(id)
+      names.add(clean.toLowerCase())
       const seat = SEATS.find((s) => s === by)
       return [{ id, name: clean, savedAt, ...(seat ? { by: seat } : {}) }]
     })

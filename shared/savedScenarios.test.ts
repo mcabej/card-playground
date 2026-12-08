@@ -7,6 +7,7 @@ import {
   checkNewSaved,
   isSavedScenarioId,
   MAX_SAVED_SCENARIOS,
+  MAX_SENT_SCENARIO_NAME,
   newSavedScenarioId,
   readSavedList,
   removeSaved,
@@ -48,6 +49,13 @@ describe('saved scenario list', () => {
     })
   })
 
+  it('refuses with a reason a name too long for a room to take, so the room hook never sends one', () => {
+    const tooLong = 'x'.repeat(MAX_SENT_SCENARIO_NAME + 1)
+    const list = listOf(1)
+    expect(checkNewSaved(list, tooLong)).toEqual({ ok: false, error: `A scenario name can be up to ${SCENARIO_NAME_MAX} characters.` })
+    expect(renameSaved(list, list[0].id, tooLong)).toEqual({ ok: false, error: `A scenario name can be up to ${SCENARIO_NAME_MAX} characters.` })
+  })
+
   it(`keeps up to ${MAX_SAVED_SCENARIOS}`, () => {
     const full = listOf(MAX_SAVED_SCENARIOS)
     expect(full).toHaveLength(MAX_SAVED_SCENARIOS)
@@ -85,6 +93,8 @@ describe('saved scenario list', () => {
     expect(read.map((saved) => saved.name)).toEqual(['Good', 'No seat'])
     expect(read[1]).not.toHaveProperty('by')
     expect(readSavedList('nope')).toEqual([])
+    // Names that differ only in capitals, which save and rename refuse: the newest (first) one stays.
+    expect(readSavedList([info('Same'), info('SAME')]).map((saved) => saved.name)).toEqual(['Same'])
     expect(readSavedList(Array.from({ length: 20 }, (_, i) => info(`S${i}`)))).toHaveLength(MAX_SAVED_SCENARIOS)
   })
 

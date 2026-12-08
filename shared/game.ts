@@ -2189,19 +2189,21 @@ function putInReserve(state: GameState, cardId: string, zone: ZoneId) {
 }
 
 /**
- * Shuffles a new card into a face-down pile. The new id goes last and the characters shift
- * along under the ids, so a player can't spot the new card's place from its id.
+ * Shuffles a new card into a face-down pile. Every card in the pile then gets a fresh id, in pile
+ * order: the new card can't be spotted by its id, and an old id (say, of a card a player put back)
+ * now names nothing, never a different card.
  */
 function addFaceDown(state: GameState, def: CharacterDef, zone: ZoneId, random: () => number) {
   const ids = state.zones[zone]
   const at = Math.floor(random() * (ids.length + 1))
-  addCard(state, def, zone)
-  const contents = ids.map((id) => {
-    const { id: _id, ...rest } = state.cards[id]
-    return rest
+  const cards = ids.map((id) => state.cards[id])
+  cards.splice(at, 0, { id: '', defId: def.id, hp: def.hp, energy: state.startEnergy })
+  for (const id of ids) delete state.cards[id]
+  state.zones[zone] = cards.map((card) => {
+    const id = `c${state.nextId++}`
+    state.cards[id] = { ...card, id }
+    return id
   })
-  contents.splice(at, 0, contents.pop()!)
-  ids.forEach((id, i) => (state.cards[id] = { id, ...contents[i] }))
 }
 
 /**
