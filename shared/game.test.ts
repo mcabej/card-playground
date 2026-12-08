@@ -55,6 +55,7 @@ import {
   type GameState,
 } from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
+import { scenarioFromState } from './scenario.ts'
 
 const ctx = (overrides: Partial<ActionContext> = {}): ActionContext => ({
   seat: 'p1',
@@ -2941,5 +2942,22 @@ describe('layout', () => {
     expect(upgradeGame(partly as unknown as GameState).zoneNames).toEqual({ ...DEFAULT_ZONE_NAMES, rearguard: 'Bench' })
     const current = pileOn(sharedGame(), true)
     expect(upgradeGame(current)).toBe(current)
+  })
+})
+
+describe('loading a scenario', () => {
+  it('is one log line, even when it lands both players on a finished draft', () => {
+    // Both teams drafted: the scenario's players go straight to the battle, without "made the last pick".
+    let drafted = sharedGame()
+    for (let i = 0; i < 5; i++) {
+      for (const seat of SEATS) drafted = applyAction(drafted, { type: 'randomPick', seat }, ctx({ seat, random: () => 0 }))
+    }
+    const scenario = scenarioFromState(drafted, 'Ready')!
+    const before = sharedGame()
+    const loaded = applyAction(before, { type: 'loadScenario', scenario }, ctx({ seat: 'p2' }))
+    expect(loaded.log.map((entry) => entry.text)).toEqual(['loaded the scenario "Ready"'])
+    expect([loaded.players.p1.screen, loaded.players.p2.screen]).toEqual(['battle', 'battle'])
+    // Undo of a load is the room putting back the game before it, which loading left untouched.
+    expect(before).toEqual(sharedGame())
   })
 })

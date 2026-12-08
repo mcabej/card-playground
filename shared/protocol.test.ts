@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
 import { CHARACTER_LIMITS, LAYOUT_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, NOTE_MAX, TRACKER_LIMITS } from './game.ts'
 
+import { createGame } from './game.ts'
+import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
+import { scenarioFromState } from './scenario.ts'
+
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
 describe('parseClientMessage', () => {
@@ -399,5 +403,74 @@ describe('room ids', () => {
     expect(isRoomId('ab')).toBe(false)
     expect(isRoomId('ABCDEF')).toBe(false)
     expect(isRoomId('abc/../x')).toBe(false)
+  })
+})
+
+describe('loading a scenario', () => {
+  const scenario = scenarioFromState(createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0), 'Turn 5')!
+
+  it('accepts a scenario, checked and tidied, and rejects a bad one', () => {
+    expect(parse({ type: 'action', action: { type: 'loadScenario', scenario: { ...scenario, extra: 1 }, sneaky: true } })).toEqual({
+      type: 'action',
+      action: { type: 'loadScenario', scenario },
+    })
+    expect(parse({ type: 'action', action: { type: 'loadScenario' } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'loadScenario', scenario: { ...scenario, version: 2 } } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'loadScenario', scenario: { ...scenario, zones: { 'p1.support': [] } } } })).toBeNull()
+  })
+
+  it('takes the biggest scenario a browser can send', () => {
+    // Every text at its limit in control characters (six characters of JSON each), every id at its
+    // longest, and one card of each of 60 characters for each player, with every marker at 99.
+    // Names that must differ end in two of the control characters trim() leaves alone (0x0e to 0x1f).
+    const end = (i: number) => String.fromCharCode(14 + (i % 18), 14 + Math.floor(i / 18))
+    const text = (length: number, i = 0) => '\u0001'.repeat(length - 2) + end(i)
+    const id = (prefix: string, i: number) => `${prefix}${i}`.padEnd(32, '-')
+    const ability = { name: text(CHARACTER_LIMITS.name), cost: CHARACTER_LIMITS.cost, text: text(CHARACTER_LIMITS.text) }
+    const characters = Array.from({ length: MAX_CHARACTERS }, (_, i) => ({
+      id: id('c', i),
+      name: text(CHARACTER_LIMITS.name),
+      role: text(CHARACTER_LIMITS.role),
+      hp: CHARACTER_LIMITS.hp,
+      trait: text(CHARACTER_LIMITS.text),
+      abilities: Array(CHARACTER_LIMITS.abilities).fill(ability),
+    }))
+    const markerTypes = Array.from({ length: MARKER_LIMITS.types }, (_, i) => ({ id: id('m', i), name: text(MARKER_LIMITS.name, i), kind: 'counter', color: 7 }))
+    const markers = Object.fromEntries(markerTypes.map((type) => [type.id, MARKER_LIMITS.max]))
+    const card = (character: string, slot?: number) => ({
+      character,
+      hp: Number.MAX_SAFE_INTEGER,
+      energy: Number.MAX_SAFE_INTEGER,
+      markers,
+      ...(slot !== undefined ? { slot } : {}),
+    })
+    const zones: Record<string, unknown[]> = {}
+    for (const seat of ['p1', 'p2']) {
+      const ids = characters.map((c) => c.id)
+      // Three full rows of six, and the rest in the team.
+      for (const kind of ['vanguard', 'rearguard', 'support']) zones[`${seat}.${kind}`] = ids.splice(0, 6).map((c, slot) => card(c, slot))
+      zones[`${seat}.team`] = ids.map((c) => card(c))
+    }
+    const biggest = {
+      ...scenario,
+      name: text(40),
+      settings: { ...scenario.settings, rowCount: LAYOUT_LIMITS.rows, slotsPerRow: 6 },
+      zoneNames: Object.fromEntries(Object.keys(scenario.zoneNames).map((kind, i) => [kind, text(LAYOUT_LIMITS.name, i)])),
+      characters,
+      markerTypes,
+      trackers: Array.from({ length: TRACKER_LIMITS.trackers }, (_, i) => ({
+        name: text(TRACKER_LIMITS.name, i),
+        scope: 'perPlayer',
+        start: TRACKER_LIMITS.min,
+        values: { p1: TRACKER_LIMITS.min, p2: TRACKER_LIMITS.min },
+      })),
+      turnMarker: { seat: 'p2', number: MAX_TURN },
+      zones,
+    }
+    const message = JSON.stringify({ type: 'action', action: { type: 'loadScenario', scenario: biggest } })
+    expect(message.length).toBeLessThan(MAX_MESSAGE_LENGTH)
+    const parsed = parseClientMessage(message)
+    expect(parsed).not.toBeNull()
+    expect(JSON.stringify(parsed).length).toBe(message.length)
   })
 })

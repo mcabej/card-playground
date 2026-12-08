@@ -5,6 +5,8 @@
 // moves cards and changes counters, like hands on a real table would. The few limits it does
 // keep (turns, the board limit, own side only) are table rules the players can switch off.
 
+import type { Scenario } from './scenario.ts'
+
 export type Seat = 'p1' | 'p2'
 export const SEATS: readonly Seat[] = ['p1', 'p2']
 export const otherSeat = (seat: Seat): Seat => (seat === 'p1' ? 'p2' : 'p1')
@@ -280,7 +282,7 @@ export function isRowZone(zone: ZoneId): boolean {
 const isPileKind = (kind: ZoneKind): kind is PileKind => (PILE_KINDS as readonly ZoneKind[]).includes(kind)
 
 /** Whether this zone is on the table now: a row within the row count, a pile switched on, or any other zone. */
-export function zoneInUse(state: GameState, zone: ZoneId): boolean {
+export function zoneInUse(state: Pick<GameState, 'rowCount' | 'piles'>, zone: ZoneId): boolean {
   const kind = zoneKind(zone)
   if (isRowZone(zone)) return ROW_KINDS.indexOf(kind as RowKind) < state.rowCount
   return isPileKind(kind) ? state.piles[kind].on : true
@@ -604,6 +606,11 @@ export type Action =
   | { type: 'removeCharacter'; defId: string }
   /** Replace every character with a saved card set and start a new game with the same settings. */
   | { type: 'loadCharacters'; name: string; characters: CharacterEdit[] }
+  /**
+   * Replace the whole table with a scenario, keeping the players, the log and the results. The
+   * scenario must come from `parseScenario`: the room parses every action a browser sends.
+   */
+  | { type: 'loadScenario'; scenario: Scenario }
   /** Switch to the draft or the battle screen: both players, or just this one, depending on `screenSync`. */
   | { type: 'setScreen'; screen: Screen }
   | { type: 'setScreenSync'; sync: ScreenSync }
@@ -799,6 +806,8 @@ const NOT_DRAFT_MOVES = new Set<Action['type']>([
   'addCharacter',
   'removeCharacter',
   'loadCharacters',
+  // A loaded table sets the screens itself.
+  'loadScenario',
   // Taking a pile away can put cards in a team, which is a change of layout, not the last pick.
   'renameZone',
   'setPile',
@@ -1364,6 +1373,9 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       return true
     }
 
+    case 'loadScenario':
+      return loadScenario(state, action.scenario, ctx)
+
     case 'setScreen': {
       if (!SCREENS.includes(action.screen)) return false
       const together = state.screenSync === 'together'
@@ -1457,6 +1469,100 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       return true
     }
   }
+}
+
+/**
+ * Replaces the table with a scenario: its characters, settings, layout, markers, trackers, turn
+ * marker and every card where it was. The players keep their names, the log and the results.
+ *
+ * Every id is new. The file's ids are only how its cards point at their character and markers, and
+ * could clash with this game's or be crafted. New ids also never match one this game had, so a stale
+ * edit or move from the other browser can't reach a loaded part: card ids carry on from `nextId`, and
+ * go in table order, so a face-down card's id says nothing about its character.
+ */
+function loadScenario(state: GameState, scenario: Scenario, ctx: ActionContext): boolean {
+  const takenDefs: Record<string, unknown> = { ...state.defs }
+  const defs: Record<string, CharacterDef> = {}
+  // Maps from the file's ids, so an id like __proto__ is only a key.
+  const defIds = new Map<string, string>()
+  for (const { id, name, role, hp, trait, abilities } of scenario.characters) {
+    const def: CharacterDef = { id: newRandomId('def', takenDefs, ctx.random), name, role, hp, trait, abilities: structuredClone(abilities) }
+    takenDefs[def.id] = def
+    defs[def.id] = def
+    defIds.set(id, def.id)
+  }
+  const takenMarkers: Record<string, unknown> = Object.fromEntries(state.markerTypes.map((type) => [type.id, type]))
+  const markerIds = new Map<string, string>()
+  const markerTypes = scenario.markerTypes.map(({ id, name, kind, color }): MarkerType => {
+    const type = { id: newRandomId('mk', takenMarkers, ctx.random), name, kind, color }
+    takenMarkers[type.id] = type
+    markerIds.set(id, type.id)
+    return type
+  })
+  const takenTrackers: Record<string, unknown> = Object.fromEntries(state.trackers.map((tracker) => [tracker.id, tracker]))
+  const trackers = scenario.trackers.map(({ name, scope, start, values }): Tracker => {
+    const tracker = {
+      id: newRandomId('tr', takenTrackers, ctx.random),
+      name,
+      scope,
+      start,
+      values: Object.fromEntries(trackerSides(scope).map((side) => [side, values[side] ?? start])),
+    }
+    takenTrackers[tracker.id] = tracker
+    return tracker
+  })
+  const cards: Record<string, CardInstance> = {}
+  const zones = Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>
+  let nextId = state.nextId
+  for (const zone of ALL_ZONES) {
+    for (const { character, hp, energy, markers, slot } of scenario.zones[zone] ?? []) {
+      const defId = defIds.get(character)
+      // Only a scenario that skipped parseScenario can point at something it doesn't have.
+      if (defId === undefined) return false
+      const card: CardInstance = { id: `c${nextId++}`, defId, hp, energy }
+      if (markers) {
+        const entries: [string, number][] = []
+        for (const [id, value] of Object.entries(markers)) {
+          const markerId = markerIds.get(id)
+          if (markerId === undefined) return false
+          entries.push([markerId, value])
+        }
+        card.markers = Object.fromEntries(entries)
+      }
+      if (slot !== undefined) card.slot = slot
+      cards[card.id] = card
+      zones[zone].push(card.id)
+    }
+  }
+  Object.assign(state, {
+    mode: scenario.mode,
+    ...scenario.settings,
+    screenSync: scenario.screenSync,
+    rules: { ...scenario.rules },
+    zoneNames: { ...scenario.zoneNames },
+    piles: structuredClone(scenario.piles),
+    draftTurn: scenario.draftTurn,
+    markerTypes,
+    trackers,
+    turnMarker: scenario.turnMarker ? { ...scenario.turnMarker } : null,
+    // A different game from here on: no latest roll, and no result recorded for it yet.
+    lastRandom: null,
+    resultRecorded: false,
+    defs,
+    cards,
+    zones,
+    nextId,
+  })
+  // Each player sees what a game at this point would show: the battle once the draft is done
+  // (both players' drafts, when they switch together), else the draft.
+  const done = (seat: Seat) => draftDone(state, seat)
+  for (const seat of SEATS) {
+    const battle = state.screenSync === 'together' ? SEATS.every(done) : done(seat)
+    state.players[seat].screen = battle ? 'battle' : 'draft'
+  }
+  const name = cleanSetName(scenario.name)
+  log(state, ctx, `loaded ${name ? `the scenario "${name}"` : 'a scenario'}`)
+  return true
 }
 
 /**

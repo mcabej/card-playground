@@ -34,6 +34,7 @@ import {
   type Seat,
   type ZoneId,
 } from './game.ts'
+import { parseScenario } from './scenario.ts'
 
 export type ClientMessage =
   /** Sent on every (re)connect. `token` identifies this browser, so it gets its seat back. */
@@ -303,6 +304,10 @@ function parseAction(value: unknown): Action | null {
       const characters = list.map(cleanCharacterEdit)
       if (characters.some((def) => def === null)) return null
       return { type: 'loadCharacters', name: cleanSetName(value.name), characters: characters as CharacterEdit[] }
+    }
+    case 'loadScenario': {
+      const scenario = parseScenario(value.scenario)
+      return scenario ? { type: 'loadScenario', scenario } : null
     }
     default:
       return null
