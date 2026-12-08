@@ -91,6 +91,12 @@ describe('startRequest', () => {
     expect(started.requests.result).toMatchObject({ ok: false, message: '"Final" is now called "Opening". Tap Delete again if you still want to.' })
   })
 
+  it('refuses a load or delete when the rename changed only the case, as the room does', () => {
+    const started = startRequest(NO_REQUESTS, list, { type: 'remove', id, name: 'OPENING' })
+    expect(started.message).toBeNull()
+    expect(started.requests.result).toMatchObject({ ok: false, message: '"OPENING" is now called "Opening". Tap Delete again if you still want to.' })
+  })
+
   it('refuses a bad name before sending, saying why in result', () => {
     for (const call of [{ type: 'save', name: ' ' }, { type: 'save', name: 'opening' }, { type: 'rename', id, name: '' }] as const) {
       const started = startRequest(NO_REQUESTS, list, call)

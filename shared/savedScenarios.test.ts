@@ -16,6 +16,7 @@ import {
   removeSaved,
   renameSaved,
   SAVED_GONE,
+  sameConfirmedName,
   SCENARIO_NAME_MAX,
   type SavedScenarioInfo,
 } from './savedScenarios.ts'
@@ -167,9 +168,22 @@ describe('findConfirmed', () => {
   const list = [info('Opening', 'sc-abcdefgh1234')]
   const id = list[0].id
 
-  it('finds the scenario when it still has the name the player confirmed, in any case', () => {
+  it('finds the scenario when it still has the name the player confirmed, after the usual cleaning', () => {
     expect(findConfirmed(list, id, 'Opening', 'Load')).toEqual({ ok: true, info: list[0] })
-    expect(findConfirmed(list, id, ' opening ', 'Delete')).toEqual({ ok: true, info: list[0] })
+    expect(findConfirmed(list, id, ' Opening ', 'Delete')).toEqual({ ok: true, info: list[0] })
+  })
+
+  it('refuses when a rename changed only the case, as the sheet does: a rename is a rename', () => {
+    const renamed = renameSaved(list, id, 'OPENING')
+    if (!renamed.ok) throw new Error(renamed.error)
+    expect(findConfirmed(renamed.list, id, 'Opening', 'Delete')).toEqual({
+      ok: false,
+      error: '"Opening" is now called "OPENING". Tap Delete again if you still want to.',
+    })
+    expect(findConfirmed(list, id, 'opening', 'Load').ok).toBe(false)
+    // The sheet's own check agrees.
+    expect(sameConfirmedName(renamed.list[0].name, 'Opening')).toBe(false)
+    expect(sameConfirmedName(list[0].name, ' Opening ')).toBe(true)
   })
 
   it('takes a request without a name, from an older browser, on the id alone', () => {

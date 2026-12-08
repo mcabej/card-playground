@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { cleanScenarioName, type GameState, type Seat } from '../../shared/game.ts'
-import { MAX_SAVED_SCENARIOS, SCENARIO_NAME_MAX, type SavedScenarioInfo } from '../../shared/savedScenarios.ts'
+import { MAX_SAVED_SCENARIOS, sameConfirmedName, SCENARIO_NAME_MAX, type SavedScenarioInfo } from '../../shared/savedScenarios.ts'
 import { MAX_SCENARIO_FILE_LENGTH, parseScenarioFile, scenarioFileName, type Scenario } from '../../shared/scenario.ts'
 import type { SavedScenarios } from '../game/savedScenarios.ts'
 import type { ActionOutcome } from '../game/useLocalGame.ts'
@@ -56,7 +56,7 @@ export function ScenariosSheet({ scenarios, outcomeOf, state, seat, onClose }: P
   if (renaming && !list.some((saved) => saved.id === renaming.id)) setRenaming(null)
   if (confirm && confirm.kind !== 'file') {
     const row = list.find((saved) => saved.id === confirm.id)
-    if (!row || row.name !== confirm.name) {
+    if (!row || !sameConfirmedName(row.name, confirm.name)) {
       setConfirm(null)
       setMessage(
         row
