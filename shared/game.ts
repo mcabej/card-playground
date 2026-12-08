@@ -585,6 +585,12 @@ export interface GameState {
   results: GameResult[]
   /** Whether this game's result is recorded: then it is the last one in `results`. A new game or card set clears it. */
   resultRecorded: boolean
+  /**
+   * Which game this is: 1 for a room's first, one more each time a new game, card set or scenario
+   * starts. An action meant for "this game" carries it, so one sent just before the other player
+   * started a new game is refused instead of landing on the new one. Undo brings back the old number.
+   */
+  gameNumber: number
   defs: Record<string, CharacterDef>
   cards: Record<string, CardInstance>
   zones: Record<ZoneId, string[]>
@@ -670,8 +676,11 @@ export type Action =
   | { type: 'pickAtRandom'; from: PickFrom }
   /** Write a note in the log, e.g. what a playtester noticed. */
   | { type: 'addNote'; text: string }
-  /** Record who won this game. Again in the same game, it replaces this game's result. */
-  | { type: 'recordResult'; winner: Winner }
+  /**
+   * Record who won this game. Again in the same game, another winner replaces this game's result and
+   * the same winner changes nothing. With `gameNumber`, it is refused unless that is still this game.
+   */
+  | { type: 'recordResult'; winner: Winner; gameNumber?: number }
   /** Take back the newest result, e.g. after a mis-tap. */
   | { type: 'removeLastResult' }
   | { type: 'clearResults' }
@@ -722,6 +731,19 @@ export interface GameOptions {
    * so a stale move from the other browser can never reach a new card that reuses an old id.
    */
   nextId?: number
+  /** The new game's number: a game that replaces another is the old one's `gameNumber` + 1. */
+  gameNumber?: number
+}
+
+/** The number of a room's first game. */
+export const FIRST_GAME_NUMBER = 1
+
+/**
+ * Whether an action meant for game `gameNumber` still applies: it does when it names this game, or
+ * names no game at all (an older client, or the AI helper).
+ */
+export function isThisGame(state: GameState, gameNumber: number | undefined): boolean {
+  return gameNumber === undefined || gameNumber === state.gameNumber
 }
 
 export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
@@ -747,6 +769,7 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     lastRandom: null,
     results: structuredClone(options.results ?? []),
     resultRecorded: false,
+    gameNumber: options.gameNumber ?? FIRST_GAME_NUMBER,
     defs: Object.fromEntries(defs.map((def) => [def.id, def])),
     cards: {},
     zones: Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>,
@@ -786,6 +809,7 @@ export function upgradeGame(state: GameState): GameState {
     old.lastRandom !== undefined &&
     Array.isArray(old.results) &&
     old.resultRecorded !== undefined &&
+    old.gameNumber !== undefined &&
     old.teamSize !== undefined &&
     old.startEnergy !== undefined &&
     old.rowCount !== undefined &&
@@ -815,6 +839,8 @@ export function upgradeGame(state: GameState): GameState {
   next.lastRandom ??= null
   next.results ??= []
   next.resultRecorded ??= false
+  // A room saved before games were numbered is on its first numbered game.
+  next.gameNumber ??= FIRST_GAME_NUMBER
   // Rooms saved before table rules played with every limit on, and before automations with none.
   next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
@@ -1203,6 +1229,14 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     case 'recordResult': {
       const { winner } = action
       if (!WINNERS.includes(winner)) return false
+      // Meant for a game that has since been replaced: recording it here would give the new game
+      // the old one's winner.
+      if (!isThisGame(state, action.gameNumber)) return false
+      // One result per game. The same winner again keeps the result as it was recorded, even if
+      // names or cards changed since; another winner corrects it, with the table as it is now.
+      // A stored game could say a result is recorded with none left: then this is a first record.
+      const last = state.resultRecorded ? state.results.at(-1) : undefined
+      if (last?.winner === winner) return false
       const result: GameResult = {
         at: ctx.now,
         mode: state.mode,
@@ -1211,14 +1245,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         turn: state.turnMarker?.number ?? null,
         sides: { p1: resultSide(state, 'p1'), p2: resultSide(state, 'p2') },
       }
-      // One result per game: recording again corrects it, and changes nothing if nothing changed.
-      // A stored game could say a result is recorded with none left: then this is a first record.
-      const last = state.resultRecorded ? state.results.at(-1) : undefined
       const again = last !== undefined
-      if (again) {
-        if (sameResult(last, result)) return false
-        state.results.pop()
-      }
+      if (again) state.results.pop()
       state.results.push(result)
       if (state.results.length > MAX_RESULTS) state.results.splice(0, state.results.length - MAX_RESULTS)
       state.resultRecorded = true
@@ -1322,6 +1350,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
           results: state.results,
           names: state.players,
           nextId: state.nextId,
+          gameNumber: state.gameNumber + 1,
         },
         ctx.random,
       )
@@ -1466,7 +1495,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers, results } = state
       // Results are by character name, so they still mean something with another card set.
       const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers, results }
-      const fresh = createGame(defs, { ...options, names: state.players, nextId: state.nextId }, ctx.random)
+      const fresh = createGame(defs, { ...options, names: state.players, nextId: state.nextId, gameNumber: state.gameNumber + 1 }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
       const count = defs.length === 1 ? '1 character' : `${defs.length} characters`
@@ -1653,9 +1682,11 @@ function loadScenario(state: GameState, scenario: Scenario, ctx: ActionContext):
     markerTypes,
     trackers,
     turnMarker: scenario.turnMarker ? { ...scenario.turnMarker } : null,
-    // A different game from here on: no latest roll, and no result recorded for it yet.
+    // A different game from here on, like a new game: no latest roll, no result recorded for it yet,
+    // and the next game number, so a result meant for the table before it is refused.
     lastRandom: null,
     resultRecorded: false,
+    gameNumber: state.gameNumber + 1,
     defs,
     cards,
     zones,
@@ -1771,23 +1802,6 @@ function giveTurnEnergy(state: GameState): string {
 function resultSide(state: GameState, seat: Seat): ResultSide {
   const names = (zones: ZoneId[]) => zones.flatMap((zone) => state.zones[zone]).map((id) => cardName(state, id))
   return { board: names(rowsInUse(state, seat)), defeated: names([zoneId(seat, 'defeated')]) }
-}
-
-/**
- * Whether two results say the same, whenever they were recorded. Each side's names are compared as
- * sorted lists (copies kept), so moving a card between rows or slots is not a different result.
- */
-function sameResult(a: GameResult, b: GameResult): boolean {
-  const key = ({ mode, winner, names, turn, sides }: GameResult) =>
-    JSON.stringify([
-      mode,
-      winner,
-      names.p1,
-      names.p2,
-      turn,
-      SEATS.map((seat) => [[...sides[seat].board].sort(), [...sides[seat].defeated].sort()]),
-    ])
-  return key(a) === key(b)
 }
 
 /** "Josh won" (by the name at the time), or "a draw". */

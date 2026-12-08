@@ -68,6 +68,7 @@ import {
 } from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
 import { scenarioFromState } from './scenario.ts'
+import { restoreSnapshot } from './history.ts'
 
 const ctx = (overrides: Partial<ActionContext> = {}): ActionContext => ({
   seat: 'p1',
@@ -2842,25 +2843,64 @@ describe('game results', () => {
     expect(state.results[0].at).toBe(5)
   })
 
-  it('counts the same characters in other rows or slots as the same result', () => {
-    // Aldric and a second card (Seraphine) on Josh's board, recorded, then both moved between rows.
-    let state = setup()
-    const seraphine = state.zones.pool.find((id) => state.cards[id].defId === 'seraphine')!
-    state = applyAction(state, { type: 'move', cardId: seraphine, to: 'p1.support', slot: 2 }, ctx())
-    state = record(state, 'p1', ctx({ now: 5000 }))
+  it('changes nothing when the same winner is recorded again, even after names or cards changed', () => {
+    let state = record(setup(), 'p1', ctx({ now: 5000 }))
+    const stored = state.results[0]
     const [aldric] = state.zones['p1.vanguard']
-    const moved = run(
+    const changed = run(
       state,
       ctx({ now: 6000 }),
-      { type: 'move', cardId: seraphine, to: 'p1.vanguard', slot: 0 },
-      { type: 'move', cardId: aldric, to: 'p1.rearguard', slot: 4 },
+      { type: 'setName', seat: 'p1', name: 'Pat' },
+      { type: 'move', cardId: aldric, to: 'p1.defeated' },
+      { type: 'setTurn', seat: 'p1', number: 7 },
     )
-    expect(moved.results.at(-1)!.sides.p1.board).toEqual(['Aldric', 'Seraphine'])
-    // No new timestamp, log line or undo step.
-    expect(record(moved, 'p1', ctx({ now: 7000 }))).toBe(moved)
-    // A second copy of a name still counts: the same names in another number are a change.
-    const twice = { ...moved, results: [{ ...moved.results[0], sides: { ...moved.results[0].sides, p1: { board: ['Aldric', 'Aldric', 'Seraphine'], defeated: [] } } }] }
-    expect(record(twice, 'p1', ctx({ now: 7000 })).results[0].at).toBe(7000)
+    // No new names, time, cards, log line or undo step.
+    expect(record(changed, 'p1', ctx({ now: 7000 }))).toBe(changed)
+    expect(changed.results[0]).toEqual(stored)
+    // Another winner still corrects it, with the table as it is now.
+    state = record(changed, 'p2', ctx({ now: 8000 }))
+    expect(state.results).toHaveLength(1)
+    expect(state.results[0]).toMatchObject({ at: 8000, winner: 'p2', names: { p1: 'Pat' }, turn: 7, sides: { p1: { board: [], defeated: ['Aldric'] } } })
+  })
+
+  it('numbers each game, and a new game, card set or scenario is the next number', () => {
+    let state = sharedGame()
+    expect(state.gameNumber).toBe(1)
+    // Results and moves are part of this game.
+    state = run(record(state, 'p1'), ctx(), { type: 'removeLastResult' }, { type: 'clearResults' }, { type: 'setName', seat: 'p1', name: 'Pat' })
+    expect(state.gameNumber).toBe(1)
+    state = applyAction(state, { type: 'newGame', mode: 'ownDecks' }, ctx())
+    expect(state.gameNumber).toBe(2)
+    const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    state = applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx())
+    expect(state.gameNumber).toBe(3)
+    state = applyAction(state, { type: 'loadScenario', scenario: scenarioFromState(setup(), 'x')! }, ctx())
+    expect(state.gameNumber).toBe(4)
+    // Not secret: both players see it.
+    expect(viewFor(state, 'p2').gameNumber).toBe(4)
+  })
+
+  it('refuses a result meant for another game, so a late correction never lands on a new one', () => {
+    let state = record(setup(), 'p1')
+    state = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, asP2)
+    // Sent as a correction of game 1, arriving after game 2 started.
+    const late = applyAction(state, { type: 'recordResult', winner: 'p2', gameNumber: 1 }, ctx())
+    expect(late).toBe(state)
+    expect(late.results.map((result) => result.winner)).toEqual(['p1'])
+    expect(late.resultRecorded).toBe(false)
+    // Meant for this game, it records.
+    state = applyAction(state, { type: 'recordResult', winner: 'p2', gameNumber: 2 }, ctx())
+    expect(state.results.map((result) => result.winner)).toEqual(['p1', 'p2'])
+  })
+
+  it('brings back the old game number when a new game is undone', () => {
+    const before = record(setup(), 'p1')
+    const after = applyAction(before, { type: 'newGame', mode: 'sharedPool' }, ctx())
+    const undone = restoreSnapshot(after, before)
+    expect(undone.gameNumber).toBe(1)
+    expect(undone.resultRecorded).toBe(true)
+    // A correction for the restored game is its own again.
+    expect(applyAction(undone, { type: 'recordResult', winner: 'draw', gameNumber: 1 }, ctx()).results.at(-1)?.winner).toBe('draw')
   })
 
   it('records a first result for a stored game that says one is recorded but has none', () => {
@@ -2891,8 +2931,9 @@ describe('game results', () => {
     const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
     delete old.results
     delete old.resultRecorded
+    delete old.gameNumber
     const state = upgradeGame(old as unknown as GameState)
-    expect(state).toMatchObject({ results: [], resultRecorded: false })
+    expect(state).toMatchObject({ results: [], resultRecorded: false, gameNumber: 1 })
     const current = record(sharedGame(), 'p1')
     expect(upgradeGame(current)).toBe(current)
   })

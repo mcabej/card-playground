@@ -10,6 +10,7 @@ import {
   type Seat,
   type Winner,
 } from '../../shared/game.ts'
+import { resultsKey, winnerRenamed } from './resultsSheet.ts'
 
 interface Props {
   state: GameState
@@ -20,10 +21,13 @@ interface Props {
 
 /** Who won this game, and every recorded game with the numbers across them. Shared by both players. */
 export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
-  // Clear all was tapped once and waits for Confirm, since it takes every result away at once.
-  const [confirming, setConfirming] = useState(false)
   const { results } = state
-  if (confirming && results.length === 0) setConfirming(false)
+  // Clear all was tapped once and waits for Confirm, since it takes every result away at once. It is
+  // armed for the results as they were then: once they change (the other player records, corrects or
+  // removes one), it is dropped, so Confirm never clears results the player has not seen.
+  const [armedFor, setArmedFor] = useState<string | null>(null)
+  const key = resultsKey(results)
+  const confirming = results.length > 0 && armedFor === key
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
@@ -34,8 +38,8 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
   const stats = resultStats(results)
   const newestFirst = results.slice().reverse()
   const names = state.players
-  // Wins by the name at the time only add something once a name has changed between games.
-  const renamed = stats.winsByName.some(({ name }) => name !== names.p1.name && name !== names.p2.name)
+  // Wins by the name at the time only add something once a winner's seat has another name now.
+  const renamed = winnerRenamed(results, names)
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
@@ -46,7 +50,7 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
         onClick={(event) => {
           event.stopPropagation()
           // Any tap in the sheet other than on Confirm itself disarms it.
-          setConfirming(false)
+          setArmedFor(null)
         }}
       >
         <header className="sheet-header">
@@ -99,10 +103,12 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
                   <GameRow key={`${result.at}-${i}`} result={result} current={i === 0 && state.resultRecorded} />
                 ))}
               </ol>
+              {/*
+                Clear all and Keep them share one slot of the same width, and Confirm sits left of it. The
+                note below can move the row up or down, but never sideways, so the second tap of a double
+                tap on Clear all lands on Keep them or on nothing, never on Confirm.
+              */}
               <div className="results-actions">
-                <button type="button" className="btn" onClick={() => dispatch({ type: 'removeLastResult' })}>
-                  Remove last
-                </button>
                 {confirming ? (
                   <button
                     type="button"
@@ -110,18 +116,27 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
                     onClick={(event) => {
                       event.stopPropagation()
                       dispatch({ type: 'clearResults' })
-                      setConfirming(false)
+                      setArmedFor(null)
                     }}
                   >
                     Clear {plural(results.length, 'result')}
                   </button>
                 ) : (
+                  <button type="button" className="btn" onClick={() => dispatch({ type: 'removeLastResult' })}>
+                    Remove last
+                  </button>
+                )}
+                {confirming ? (
+                  <button type="button" className="btn results-clear-slot" onClick={() => setArmedFor(null)}>
+                    Keep them
+                  </button>
+                ) : (
                   <button
                     type="button"
-                    className="btn"
+                    className="btn results-clear-slot"
                     onClick={(event) => {
                       event.stopPropagation()
-                      setConfirming(true)
+                      setArmedFor(key)
                     }}
                   >
                     Clear all
@@ -138,7 +153,8 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
                 <>
                   <h3 className="sheet-subheading">Characters</h3>
                   <p className="results-small">
-                    A game counts for a character on the board or in Defeated at the end. Defeated counts its cards there.
+                    A game counts for a character on the board or in Defeated at the end. When both sides had the same character,
+                    that game counts twice: once for each side. Defeated counts its cards there.
                   </p>
                   <div className="results-scroll">
                     <table className="results-table results-chars">
@@ -180,7 +196,8 @@ export function ResultsSheet({ state, seat, dispatch, onClose }: Props) {
 
 /**
  * One tap records who won this game. The engine keeps one result per game: the same answer again
- * changes nothing, and another answer corrects it, so a double tap never records twice.
+ * changes nothing, and another answer corrects it, so a double tap never records twice. Each tap
+ * names this game's number, so one that arrives after the other player started a new game is refused.
  */
 function WhoWon({ state, seat, dispatch }: Omit<Props, 'onClose'>) {
   const recorded = state.resultRecorded ? state.results.at(-1) : undefined
@@ -200,7 +217,7 @@ function WhoWon({ state, seat, dispatch }: Omit<Props, 'onClose'>) {
               className={`btn${on ? ' is-recorded' : ''}`}
               aria-pressed={on}
               title={label(winner)}
-              onClick={() => dispatch({ type: 'recordResult', winner })}
+              onClick={() => dispatch({ type: 'recordResult', winner, gameNumber: state.gameNumber })}
             >
               {on && <span aria-hidden="true">✓ </span>}
               {label(winner)}

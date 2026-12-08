@@ -3052,6 +3052,15 @@ button {
   min-height: 44px;
 }
 
+/*
+ * Clear all and Keep them take the same width at the row's end, and the row never wraps, so arming
+ * Clear all never puts the red Confirm under the finger that tapped it.
+ */
+.results-actions .results-clear-slot {
+  flex: none;
+  width: 7.5em;
+}
+
 .sheet-body > .results-confirm {
   margin-top: 8px;
   background: rgba(208, 87, 75, 0.16);

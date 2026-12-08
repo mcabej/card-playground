@@ -433,7 +433,10 @@ function parseAction(value: unknown): Action | null {
     }
     case 'recordResult': {
       const winner = WINNERS.find((w) => w === value.winner)
-      return winner ? { type: 'recordResult', winner } : null
+      if (!winner) return null
+      if (value.gameNumber === undefined) return { type: 'recordResult', winner }
+      // A bad game number is refused rather than dropped: dropped, it would record on any game.
+      return isInt(value.gameNumber, 1, Number.MAX_SAFE_INTEGER) ? { type: 'recordResult', winner, gameNumber: value.gameNumber as number } : null
     }
     case 'removeLastResult':
     case 'clearResults':

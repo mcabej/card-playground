@@ -77,10 +77,11 @@ Write down what you notice while you play, without leaving the table. The **Writ
 
 Keep score across games. **Results** in the menu (☰) has it all, for both players.
 
-- **Who won this game?** records the result in one tap: either player, or **Draw**. It shows which one is recorded. The same tap again changes nothing; another one corrects this game's result rather than adding a second. A new game or card set starts a new one.
+- **Who won this game?** records the result in one tap: either player, or **Draw**. It shows which one is recorded. The same tap again changes nothing, even if names or cards changed since; another one corrects this game's result rather than adding a second. A new game, card set or scenario starts a new one.
+- Each game has a number, one more with every new game, card set or scenario (Undo brings the old one back). A tap is for the game it was made in: if the other player starts a new game while it is on its way, the room refuses it rather than give the new game the old one's winner.
 - A result keeps who won, the players' names then, the draft mode, the turn number (if turns are counted) and the characters each side had on the board and in Defeated.
-- The sheet lists the games, newest first, with the wins for each player and the draws, and a table per character: games, won, lost, drawn, and how often its cards ended up in Defeated. If a player changed name, it also shows wins by the name at the time.
-- **Remove last** takes back the newest result, for a mis-tap. **Clear all** asks once more first. Both are moves, so Undo brings results back.
+- The sheet lists the games, newest first, with the wins for each player and the draws, and a table per character: games, won, lost, drawn, and how often its cards ended up in Defeated. A game where both sides had the same character counts twice for it, once per side. If a winner's seat has another name now, it also shows wins by the name at the time.
+- **Remove last** takes back the newest result, for a mis-tap. **Clear all** asks once more first, with the red button in its own row below, so a double tap can't confirm it; if the results change before then, it asks again. Both are moves, so Undo brings results back.
 - A room keeps the last 50 results, and they go when the room is deleted after 3 hours idle.
 
 ## AI helper

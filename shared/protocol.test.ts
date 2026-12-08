@@ -293,6 +293,17 @@ describe('parseClientMessage', () => {
     expect(action({ type: 'clearResults', keep: 1 })).toEqual({ type: 'action', action: { type: 'clearResults' } })
   })
 
+  it('keeps the game number a result is meant for, and rejects a bad one', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    expect(action({ type: 'recordResult', winner: 'p1', gameNumber: 3 })).toEqual({
+      type: 'action',
+      action: { type: 'recordResult', winner: 'p1', gameNumber: 3 },
+    })
+    for (const gameNumber of [0, -1, 1.5, '3', null, NaN, Infinity, Number.MAX_SAFE_INTEGER + 2, [3]]) {
+      expect(action({ type: 'recordResult', winner: 'p1', gameNumber })).toBeNull()
+    }
+  })
+
   it('accepts an edited character and tidies it', () => {
     const def = { name: ' Aldric ', role: 'Knight', hp: 14, trait: '', abilities: [{ name: 'Strike', cost: 0, text: 'Hit.', sneaky: 1 }] }
     expect(parse({ type: 'action', action: { type: 'editCharacter', defId: 'aldric', def: { ...def, id: 'other' } } })).toEqual({
