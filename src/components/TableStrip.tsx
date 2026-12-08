@@ -10,14 +10,29 @@ import {
   type Tracker,
   type TrackerSide,
 } from '../../shared/game.ts'
+import { addTap, flushTaps, hasPendingTaps, NO_TAPS, noteOther, settleTaps, shownValue, undoTaps, type Taps } from '../game/pendingTaps.ts'
+import type { GameApi } from '../game/useLocalGame.ts'
+
+/** What the board asks of the strip's waiting taps. */
+export interface TapControl {
+  /** Before any other action is sent: waiting taps go first, so the room sees moves in the order they were made. */
+  beforeAction: () => void
+  /** After it: its number, or null when it wasn't sent. */
+  afterAction: (id: number | null) => void
+  /** Undo, minding the taps (see undoTaps). */
+  undo: () => void
+}
 
 interface Props {
   state: GameState
   seat: Seat
+  /** For End turn: the board's, which sends waiting taps first. */
   dispatch: (action: Action) => void
-  /** Set to a function that sends the taps still waiting, so Undo can send them before it undoes. */
-  flushRef?: RefObject<(() => void) | null>
-  /** Whether taps are waiting to be sent or confirmed: Undo has something to take back then. */
+  /** The game's own dispatch, undo and answers, for the taps. */
+  game: Pick<GameApi, 'dispatch' | 'outcomeOf' | 'undo'>
+  /** Set to the strip's TapControl while it is mounted. */
+  controlRef?: RefObject<TapControl | null>
+  /** Whether taps are waiting to be sent or answered: Undo has something to take back then. */
   onPendingChange?: (pending: boolean) => void
 }
 
@@ -25,9 +40,9 @@ interface Props {
  * A thin band under the top bar with the turn marker and the trackers, on both screens. It shows
  * only when there is something in it, so a game without them keeps all its height for the cards.
  */
-export function TableStrip({ state, seat, dispatch, flushRef, onPendingChange }: Props) {
+export function TableStrip({ state, seat, dispatch, game, controlRef, onPendingChange }: Props) {
   const { trackers, turnMarker } = state
-  const { valueOf, adjust } = useQuickAdjust(state, dispatch, flushRef, onPendingChange)
+  const { valueOf, adjust } = useQuickAdjust(state, game, controlRef, onPendingChange)
   const lastEndTurn = useRef(0)
   if (trackers.length === 0 && !turnMarker) return null
   const nameOf = (side: TrackerSide) => (side === seat ? 'You' : side === 'shared' ? '' : state.players[side].name)
@@ -102,143 +117,106 @@ export function TableStrip({ state, seat, dispatch, flushRef, onPendingChange }:
   )
 }
 
-/** Taps on one value that the game doesn't show yet. */
-interface Pending {
-  /** Tapped but not sent: they go out together, so a run of taps is one action and one undo step. */
-  unsent: number
-  /** Sent, each with the game it was sent from: the room answers every action with a new game state, so the next one has it in. */
-  sent: { delta: number; from: GameState; at: number }[]
-}
-
 // A pause after a tap this long sends the run; a long run still goes out every MAX_WAIT_MS, so the
 // other player sees it move.
 const IDLE_MS = 350
 const MAX_WAIT_MS = 1000
-// A sent change still not answered by then never will be (practice mode answers a refused action
-// with no new state): stop adding it.
-const STALE_MS = 5000
 const END_TURN_PAUSE_MS = 800
-// The log lines of the two actions that start the game afresh, keeping tracker ids but resetting values.
-const FRESH_GAME = /^(started a new game|loaded (the card set|a card set))\b/
-
-const clamp = (value: number) => Math.min(TRACKER_LIMITS.max, Math.max(TRACKER_LIMITS.min, value))
-const pendingKey = (trackerId: string, side: TrackerSide) => `${trackerId}:${side}`
-const gameValue = (tracker: Tracker, side: TrackerSide) => tracker.values[side] ?? tracker.start
-/** What the taps add on top of `state`: those not sent yet, and those sent from it (a later state has them in). */
-const offsetOf = (pending: Pending | undefined, state: GameState) =>
-  pending ? pending.unsent + pending.sent.reduce((sum, sent) => sum + (sent.from === state ? sent.delta : 0), 0) : 0
 
 /**
- * − and + that answer at once. In a room each action is a round trip, so the strip shows the game's
- * value plus the taps it doesn't include yet, and sends the taps in batches. A sent batch counts as
- * included once the next game state arrives. That is wrong only when another state (the other
- * player's move) overtakes the room's answer: the value then dips back for that one round trip.
+ * − and + that answer at once. In a room each action is a round trip, so the strip shows the room's
+ * value plus the taps it doesn't have yet, and sends the taps in batches. The room numbers its
+ * answers, so a sent batch stops being added exactly when the state that has it in arrives.
  */
 function useQuickAdjust(
   state: GameState,
-  dispatch: (action: Action) => void,
-  flushRef: RefObject<(() => void) | null> | undefined,
+  game: Props['game'],
+  controlRef: RefObject<TapControl | null> | undefined,
   onPendingChange: ((pending: boolean) => void) | undefined,
 ) {
-  const pending = useRef(new Map<string, Pending>())
-  // A copy of `pending` for drawing. Sent taps count only on the state they were sent from, so the
-  // frame that brings the game's answer doesn't add them twice before the effect below drops them.
-  const [shown, setShown] = useState<Record<string, Pending>>({})
+  const { dispatch: send, outcomeOf } = game
+  const taps = useRef<Taps>(NO_TAPS)
+  // A copy of `taps` for drawing.
+  const [shown, setShown] = useState<Taps>(NO_TAPS)
   const idleTimer = useRef<number | undefined>(undefined)
   const maxTimer = useRef<number | undefined>(undefined)
-  const staleTimer = useRef<number | undefined>(undefined)
-  const newestLog = useRef(state.log.at(-1)?.id ?? 0)
-  const latest = useRef({ state, dispatch, onPendingChange })
+  const latest = useRef({ state, game })
   useEffect(() => {
-    latest.current = { state, dispatch, onPendingChange }
+    latest.current = { state, game }
   })
 
-  const show = useCallback(() => {
-    for (const [key, entry] of pending.current) if (entry.unsent === 0 && entry.sent.length === 0) pending.current.delete(key)
-    setShown(Object.fromEntries(pending.current))
-    latest.current.onPendingChange?.(pending.current.size > 0)
+  const commit = useCallback((next: Taps) => {
+    if (next === taps.current) return
+    taps.current = next
+    setShown(next)
   }, [])
 
-  const dropStale = useCallback(() => {
-    const now = Date.now()
-    for (const [key, entry] of pending.current) {
-      pending.current.set(key, { ...entry, sent: entry.sent.filter((sent) => now - sent.at < STALE_MS) })
-    }
-    show()
-  }, [show])
+  const stopTimers = useCallback(() => {
+    window.clearTimeout(idleTimer.current)
+    window.clearTimeout(maxTimer.current)
+    idleTimer.current = maxTimer.current = undefined
+  }, [])
 
-  // Sends the waiting taps as `send`, the player they were tapped as (practice mode can switch seats).
-  const flushAs = useCallback(
-    (send: (action: Action) => void) => {
-      window.clearTimeout(idleTimer.current)
-      window.clearTimeout(maxTimer.current)
-      idleTimer.current = maxTimer.current = undefined
-      const { state } = latest.current
-      for (const [key, entry] of pending.current) {
-        if (entry.unsent === 0) continue
-        const [trackerId, side] = key.split(':') as [string, TrackerSide]
-        if (!state.trackers.some((t) => t.id === trackerId)) continue
-        send({ type: 'adjustTracker', trackerId, side, delta: entry.unsent })
-        pending.current.set(key, { unsent: 0, sent: [...entry.sent, { delta: entry.unsent, from: state, at: Date.now() }] })
-      }
-      show()
-      window.clearTimeout(staleTimer.current)
-      staleTimer.current = window.setTimeout(dropStale, STALE_MS)
+  // Sends the waiting taps with `send`: the dispatch of the player who tapped them (practice can switch seats).
+  const flushWith = useCallback(
+    (send: GameApi['dispatch']) => {
+      stopTimers()
+      commit(flushTaps(taps.current, latest.current.state.trackers, send))
     },
-    [show, dropStale],
+    [stopTimers, commit],
   )
 
-  // A new game state: what was sent before it is in it now. Taps for a tracker that has gone, or for
-  // a game that started afresh, are dropped rather than landing on something else.
+  const timedFlush = useCallback(() => {
+    // Held while Undo waits for the room's answer, so the taps don't reach the room before that undo.
+    // The answer settles below, which starts the timer again.
+    if (taps.current.undoAfter !== null) return stopTimers()
+    flushWith(latest.current.game.dispatch)
+  }, [stopTimers, flushWith])
+
+  // A new state or answer: drop what the room has dealt with, send an undo that was waiting on it,
+  // and send taps still waiting (after a reconnect, or after Undo's wait).
   useEffect(() => {
-    const fresh = state.log.some((entry) => entry.id > newestLog.current && FRESH_GAME.test(entry.text))
-    newestLog.current = state.log.at(-1)?.id ?? 0
-    if (pending.current.size === 0) return
-    for (const [key, entry] of pending.current) {
-      const trackerId = key.split(':')[0]
-      if (fresh || !state.trackers.some((t) => t.id === trackerId)) pending.current.delete(key)
-      else pending.current.set(key, { ...entry, sent: entry.sent.filter((sent) => sent.from === state) })
-    }
-    show()
-  }, [state, show])
+    const settled = settleTaps(taps.current, outcomeOf, state.trackers)
+    commit(settled.taps)
+    if (settled.undo) latest.current.game.undo()
+    if (settled.taps.unsent.length > 0 && idleTimer.current === undefined) idleTimer.current = window.setTimeout(timedFlush, IDLE_MS)
+  }, [state, outcomeOf, commit, timedFlush])
+
+  useEffect(() => onPendingChange?.(hasPendingTaps(shown, outcomeOf)), [shown, outcomeOf, onPendingChange])
 
   // Taps waiting when the player changes (practice's seat switch) or the strip goes away are sent as
   // the player who tapped them.
-  useEffect(() => () => flushAs(dispatch), [dispatch, flushAs])
+  useEffect(() => () => flushWith(send), [send, flushWith])
 
   useEffect(() => {
-    if (!flushRef) return
-    // For Undo, which takes the taps back straight after: nothing of them is left to add. (Practice
-    // mode applies both at once and lands on the very state the taps were sent from, so no new state
-    // would ever say so.)
-    flushRef.current = () => {
-      flushAs(latest.current.dispatch)
-      pending.current.clear()
-      show()
+    if (!controlRef) return
+    controlRef.current = {
+      beforeAction: () => flushWith(latest.current.game.dispatch),
+      afterAction: (id) => commit(noteOther(taps.current, id)),
+      undo: () => {
+        const { game } = latest.current
+        const next = undoTaps(taps.current, game.outcomeOf)
+        commit(next.taps)
+        if (next.taps.unsent.length === 0) stopTimers()
+        if (next.undo) game.undo()
+      },
     }
     return () => {
-      flushRef.current = null
+      controlRef.current = null
     }
-  }, [flushRef, flushAs, show])
+  }, [controlRef, flushWith, commit, stopTimers])
 
-  useEffect(() => () => window.clearTimeout(staleTimer.current), [])
+  useEffect(() => stopTimers, [stopTimers])
 
-  const valueOf = (tracker: Tracker, side: TrackerSide) =>
-    clamp(gameValue(tracker, side) + offsetOf(shown[pendingKey(tracker.id, side)], state))
+  const valueOf = (tracker: Tracker, side: TrackerSide) => shownValue(shown, tracker, side, outcomeOf)
 
   const adjust = (tracker: Tracker, side: TrackerSide, step: number) => {
-    const key = pendingKey(tracker.id, side)
-    const entry = pending.current.get(key) ?? { unsent: 0, sent: [] }
-    const game = gameValue(tracker, side)
-    const offset = offsetOf(entry, state)
-    const next = clamp(clamp(game + offset) + step)
-    if (next === clamp(game + offset)) return
-    // Measured from the game's value now, so taps never push the total past the limits unseen.
-    pending.current.set(key, { ...entry, unsent: entry.unsent + (next - game - offset) })
-    show()
+    const next = addTap(taps.current, tracker, side, step, outcomeOf)
+    if (next === taps.current) return
+    commit(next)
     window.clearTimeout(idleTimer.current)
-    idleTimer.current = window.setTimeout(() => flushAs(latest.current.dispatch), IDLE_MS)
-    maxTimer.current ??= window.setTimeout(() => flushAs(latest.current.dispatch), MAX_WAIT_MS)
+    idleTimer.current = window.setTimeout(timedFlush, IDLE_MS)
+    maxTimer.current ??= window.setTimeout(timedFlush, MAX_WAIT_MS)
   }
 
   return { valueOf, adjust }

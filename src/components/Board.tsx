@@ -20,6 +20,7 @@ import {
   SCREEN_SYNCS,
   SLOT_CHOICES,
   viewFor,
+  type Action,
   type CharacterDef,
   type DraftMode,
   type Screen,
@@ -41,7 +42,7 @@ import { RandomBanner, RandomControl } from './RandomTools.tsx'
 import { RulesSheet } from './RulesSheet.tsx'
 import { ScenariosSheet } from './ScenariosSheet.tsx'
 import { SettingsSheet } from './SettingsSheet.tsx'
-import { TableStrip } from './TableStrip.tsx'
+import { TableStrip, type TapControl } from './TableStrip.tsx'
 import { TrackersSheet } from './TrackersSheet.tsx'
 import { TableMenu, type MenuItem } from './TableMenu.tsx'
 
@@ -68,8 +69,21 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
     () => (showHidden ? fullGame.state : viewFor(fullGame.state, seat)),
     [fullGame.state, seat, showHidden],
   )
-  const game = useMemo(() => ({ ...fullGame, state }), [fullGame, state])
-  const { dispatch, undo, canUndo } = game
+  // Tracker taps the strip hasn't sent, or the room hasn't answered yet.
+  const taps = useRef<TapControl | null>(null)
+  const sendAction = fullGame.dispatch
+  // Every action from this board goes through here, so waiting taps always reach the room before it.
+  const dispatch = useCallback(
+    (action: Action) => {
+      taps.current?.beforeAction()
+      const id = sendAction(action)
+      taps.current?.afterAction(id)
+      return id
+    },
+    [sendAction],
+  )
+  const game = useMemo(() => ({ ...fullGame, state, dispatch }), [fullGame, state, dispatch])
+  const { undo, canUndo } = fullGame
   const opponent = otherSeat(seat)
   const [selected, setSelected] = useState<string | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
@@ -80,12 +94,11 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [markersOpen, setMarkersOpen] = useState(false)
   const [scenariosOpen, setScenariosOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  // Tracker taps the strip hasn't sent or seen confirmed yet: Undo sends them first, then takes them back.
+  // With taps waiting there is something to undo even when the room has nothing of this player's yet.
   const [tapsPending, setTapsPending] = useState(false)
-  const flushTaps = useRef<(() => void) | null>(null)
   const undoMine = useCallback(() => {
-    flushTaps.current?.()
-    undo()
+    if (taps.current) taps.current.undo()
+    else undo()
   }, [undo])
   const canUndoMine = canUndo || tapsPending
   // Not a sheet: it sits beside the table, which stays in use while it is open.
@@ -249,7 +262,14 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                 ]}
               />
             </div>
-            <TableStrip state={state} seat={seat} dispatch={dispatch} flushRef={flushTaps} onPendingChange={setTapsPending} />
+            <TableStrip
+              state={state}
+              seat={seat}
+              dispatch={dispatch}
+              game={fullGame}
+              controlRef={taps}
+              onPendingChange={setTapsPending}
+            />
           </header>
 
           {screen === 'draft' ? (
