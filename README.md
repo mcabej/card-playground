@@ -2,7 +2,7 @@
 
 A shared online card table for prototyping our card game. It's built for an iPad first.
 
-The table enforces almost no rules. Players move cards between areas and change HP and energy by hand, the same way they would with paper cards. Rules get automated later, once they stop changing. It keeps just three table rules, and each can be switched off (see **Table rules** below).
+The table enforces almost no rules. Players move cards between areas and change HP and energy by hand, the same way they would with paper cards. Rules get automated later, once they stop changing. It keeps a few table rules, each of which can be switched on or off (see **Table rules** below).
 
 **Undo** in the top bar (or Ctrl+Z / Cmd+Z) takes back your own last move, never the other player's.
 
@@ -15,7 +15,7 @@ To add or remove characters, press **Cards** in the top bar's menu (☰). It lis
 **Table rules** in the menu (☰) has a switch for each rule. There are four: three limits the table keeps, which are on in a new room, and one thing the table can do for you, which is off until you turn it on. A switch changes the rule for both players straight away, and the game log says who changed what. A new game or card set keeps them as they are.
 
 - **Turn order** (on): in a "Take turns" draft, players pick one at a time. Off: either player takes from the pool whenever they like.
-- **Board limit** (on): caps how many characters each player has on the board. Off: only the free slots limit it. The draft still ends at that many characters; go back to the draft to take more.
+- **Board limit** (on): caps how many characters each player has on the board. Off: only the free slots limit it. While no team size is set (see **Settings**), the draft still ends at that many characters, rule on or off; go back to the draft to take more.
 - **Own side only** (on): players move cards and change energy only on their own side. Off: anyone can move any card they can see (never one face down to them, such as the other team or a deck), to either side.
 - **Defeat at 0 HP** (off): a character on the board that drops to 0 HP moves to its owner's Defeated pile by itself. Off: it stays where it is until a player moves it.
 
@@ -28,12 +28,12 @@ The turn marker can also do one thing by itself: with **Energy each turn** above
 **Settings** in the menu (☰) changes the table's numbers in the middle of a game, one tap each, for both players at once. The game log says who changed what, and Undo takes it back.
 
 - **Slots per row**: more adds empty slots. Fewer packs the cards in each row into the slots left; a card that no longer fits goes back to its owner's team. The sheet says how many cards that would move before you tap.
-- **Characters on the board** (the board limit): a lower limit takes nobody off the board. A player over it just can't add anyone until they are under it. With no team size set, the draft ends at this many too.
-- **Team size**: how many characters each player drafts, or **Board limit** to follow the board limit. It applies to the draft straight away: a smaller team ends that player's draft, but nobody loses a character and nobody is moved to the battle.
-- **Starting energy**: the energy a card starts with. Cards already drafted keep their energy; cards still in the pool or a deck take the new value (unless someone changed their energy), and so does every card in the next game.
+- **Characters on the board** (the board limit): a lower limit takes nobody off the board. A player at or over it can't add anyone until they are under it. With no team size set, the draft ends at this many too.
+- **Team size**: how many characters each player drafts, or **Board limit** to follow the board limit. It applies to the draft straight away: a player who already has that many is done drafting, but nobody loses a character and nobody is moved to the battle.
+- **Starting energy**: the energy a card starts with. Cards already drafted keep their energy; cards not drafted yet (in the pool, a deck or dealt choices) take the new value if their energy is still the old starting energy, and every card in the next game starts with it.
 - **Energy each turn**: what the turn marker gives when it passes (0 is off). It starts from the next turn, and does nothing until the turn marker is on (**Trackers & turns**).
 
-A choice that would move a card or stop one joining the board has a small dot, and the note under it says what happens. **New game** has slots per row and the board limit too; the others carry over to the next game.
+A choice that would change something for a card or a player has a small dot: cards back to the team, a draft that ends, a board that becomes full, or cards whose energy changes. The note under the setting lists each dotted choice and what it does. The sheet asks the game engine by trying the change on a copy of the table, so it says what will really happen. **New game** has slots per row and the board limit too; the others carry over to the next game.
 
 ## Trackers and turns
 

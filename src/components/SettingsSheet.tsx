@@ -1,24 +1,15 @@
-import { useEffect, useId, type ReactNode } from 'react'
+import { useEffect, useId, useMemo } from 'react'
 import {
-  ALL_ZONES,
-  BOARD_LIMIT_CHOICES,
-  boardCount,
-  draftedCount,
-  draftSize,
   GAME_SETTING_INFO,
   GAME_SETTINGS,
-  isRowZone,
-  ROW_COUNT_CHOICES,
   SEATS,
-  SLOT_CHOICES,
-  START_ENERGY_CHOICES,
-  TEAM_SIZE_CHOICES,
-  TURN_ENERGY_CHOICES,
-  zoneOwner,
+  SETTING_CHOICES,
+  settingPreview,
   type Action,
   type GameSetting,
   type GameState,
   type Seat,
+  type SettingPreview,
 } from '../../shared/game.ts'
 
 interface Props {
@@ -27,33 +18,40 @@ interface Props {
   onClose: () => void
 }
 
-// Every setting needs its list here, so a new one can't be forgotten.
-const CHOICES: Record<GameSetting, readonly number[]> = {
-  slotsPerRow: SLOT_CHOICES,
-  boardLimit: BOARD_LIMIT_CHOICES,
-  teamSize: TEAM_SIZE_CHOICES,
-  startEnergy: START_ENERGY_CHOICES,
-  rowCount: ROW_COUNT_CHOICES,
-  turnEnergy: TURN_ENERGY_CHOICES,
-}
-
 // The layout screen owns the rows: the table can't draw a third one yet.
 const SHOWN = GAME_SETTINGS.filter((setting) => setting !== 'rowCount')
 
-/**
- * How many of each player's cards would go to their team with `slots` slots per row. The engine
- * packs a row's cards into the slots left and sends the rest to the team, so it is what is over.
- * Row cards are face up, so this player's view counts them all.
- */
-function benchedBySlots(state: GameState, slots: number): Record<Seat, number> {
-  const out: Record<Seat, number> = { p1: 0, p2: 0 }
-  for (const zone of ALL_ZONES.filter(isRowZone)) {
-    out[zoneOwner(zone)!] += Math.max(0, state.zones[zone].length - slots)
-  }
-  return out
-}
+/** A choice: a number, or null for "Board limit" (the team size only). */
+type Choice = number | null
+
+const choicesOf = (setting: GameSetting): Choice[] => [...(setting === 'teamSize' ? [null] : []), ...SETTING_CHOICES[setting]]
 
 const cards = (n: number) => (n === 1 ? '1 card' : `${n} cards`)
+
+/**
+ * What a choice would do, in a few words, or null when it changes nothing for a card or a player.
+ * Built only from the engine's dry run, so it says what the engine will do.
+ */
+function effectText(preview: SettingPreview | null, name: (seat: Seat) => string): string | null {
+  if (!preview) return null
+  const parts: string[] = []
+  const benched = SEATS.filter((seat) => preview.benched[seat] > 0)
+  if (benched.length > 0) {
+    const total = preview.benched.p1 + preview.benched.p2
+    const who = benched.length === 1 ? name(benched[0]) : benched.map((seat) => `${name(seat)}: ${preview.benched[seat]}`).join(', ')
+    parts.push(`${cards(total)} back to the team (${who})`)
+  }
+  const players = (seats: Seat[], one: (name: string) => string, both: string) =>
+    seats.length === 0 ? [] : [seats.length === 2 ? both : one(name(seats[0]))]
+  parts.push(...players(preview.draftsDone, (who) => `ends ${who}'s draft`, 'ends both drafts'))
+  parts.push(...players(preview.boardsFull, (who) => `${who}'s board is full`, 'both boards are full'))
+  if (preview.energy > 0 || preview.energyUnseen > 0) {
+    // A player's view can't see these cards' energy: say how many the change may reach.
+    const unseen = preview.energyUnseen > 0 ? `up to ${preview.energyUnseen} face-down ${preview.energyUnseen === 1 ? 'card' : 'cards'}` : ''
+    parts.push(preview.energy > 0 ? `${cards(preview.energy)} change energy${unseen ? `, and ${unseen}` : ''}` : `${unseen} change energy`)
+  }
+  return parts.length === 0 ? null : parts.join('; ')
+}
 
 /** The numbers designers turn mid-game: one tap each, for both players at once. */
 export function SettingsSheet({ state, dispatch, onClose }: Props) {
@@ -63,29 +61,36 @@ export function SettingsSheet({ state, dispatch, onClose }: Props) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const set = (setting: GameSetting, value: number | null) => dispatch({ type: 'setSetting', setting, value })
-  const name = (seat: Seat) => state.players[seat].name
+  // Asks the engine what every choice would do. Recomputed whenever the table changes, by either player.
+  const effects = useMemo(() => {
+    const name = (seat: Seat) => state.players[seat].name
+    const all = {} as Record<GameSetting, Map<Choice, string>>
+    for (const setting of SHOWN) {
+      all[setting] = new Map()
+      for (const choice of choicesOf(setting)) {
+        const text = effectText(settingPreview(state, setting, choice), name)
+        if (text) all[setting].set(choice, text)
+      }
+    }
+    return all
+  }, [state])
 
-  // What each setting would do now, worked out from the table as it is.
-  const notes: Record<GameSetting, ReactNode> = {
-    slotsPerRow: slotsNote(state, name),
-    boardLimit: boardLimitNote(state, name),
-    teamSize: teamSizeNote(state, name),
+  const limitRuleOff = !state.rules.boardLimit
+  // What each setting does, whatever the choice. The dotted choices are listed under it.
+  const about: Record<GameSetting, string> = {
+    slotsPerRow: "Fewer slots packs each row; a card that no longer fits goes back to its owner's team.",
+    boardLimit: limitRuleOff
+      ? `The board limit rule is off, so the limit stops nobody joining the board. ${
+          state.teamSize === null ? 'It still sets how many each player drafts.' : "A team size is set, so it doesn't change the draft either."
+        }`
+      : "A lower limit takes nobody off the board; a player at or over it can't add anyone.",
+    teamSize: 'Applies now, to this draft. Nobody loses a character, and nobody is moved to the battle.',
     startEnergy:
-      'From the next game, and for new cards. Cards still in the pool or a deck change now too, unless someone changed their energy. Drafted cards keep theirs.',
-    rowCount: null,
+      'For the next game and new cards. It also changes every card not drafted yet (in the pool, a deck or dealt choices) whose energy is still the old starting energy. Drafted cards keep theirs.',
+    rowCount: '',
     turnEnergy: state.turnMarker
       ? 'From the next time the turn passes: nobody gains energy now.'
       : 'The turn marker is not on, so this does nothing yet. Start it in Trackers & turns.',
-  }
-
-  // A choice that would move or stop a card is marked, and its note says what happens.
-  const marked = (setting: GameSetting, value: number): boolean => {
-    if (setting === 'slotsPerRow') return SEATS.some((seat) => benchedBySlots(state, value)[seat] > 0)
-    if (setting === 'boardLimit') return state.rules.boardLimit && SEATS.some((seat) => boardCount(state, seat) > value)
-    // Reaching the new size ends a draft, so equal counts too, but only below where it ends now.
-    if (setting === 'teamSize') return value < draftSize(state) && SEATS.some((seat) => draftedCount(state, seat) >= value)
-    return false
   }
 
   return (
@@ -105,9 +110,9 @@ export function SettingsSheet({ state, dispatch, onClose }: Props) {
               setting={setting}
               value={state[setting]}
               boardLimit={state.boardLimit}
-              note={notes[setting]}
-              marked={(value) => marked(setting, value)}
-              onSet={(value) => set(setting, value)}
+              about={about[setting]}
+              effects={effects[setting]}
+              onSet={(value) => dispatch({ type: 'setSetting', setting, value })}
             />
           ))}
         </div>
@@ -118,16 +123,40 @@ export function SettingsSheet({ state, dispatch, onClose }: Props) {
 
 interface RowProps {
   setting: GameSetting
-  value: number | null
+  value: Choice
   boardLimit: number
-  note: ReactNode
-  marked: (value: number) => boolean
-  onSet: (value: number | null) => void
+  about: string
+  /** What each dotted choice would do. A choice not in it changes nothing for a card or a player. */
+  effects: Map<Choice, string>
+  onSet: (value: Choice) => void
 }
 
-function SettingRow({ setting, value, boardLimit, note, marked, onSet }: RowProps) {
+const label = (choice: Choice) => (choice === null ? 'Board limit' : String(choice))
+
+/**
+ * The dotted choices, with runs of neighbours that do the same thing merged: "1–3: ends Player 1's draft".
+ * Every dotted choice is in exactly one line.
+ */
+function effectLines(setting: GameSetting, effects: Map<Choice, string>): { choices: string; text: string }[] {
+  const lines: { from: Choice; to: Choice; text: string }[] = []
+  let previous: Choice | undefined
+  for (const choice of choicesOf(setting)) {
+    const text = effects.get(choice)
+    const last = lines.at(-1)
+    // Only numbers next to each other share a line; "Board limit" always has its own.
+    if (text && last && last.text === text && previous === last.to && choice !== null && last.to !== null) last.to = choice
+    else if (text) lines.push({ from: choice, to: choice, text })
+    previous = choice
+  }
+  return lines.map(({ from, to, text }) => ({ choices: from === to ? label(from) : `${label(from)}–${label(to)}`, text }))
+}
+
+function SettingRow({ setting, value, boardLimit, about, effects, onSet }: RowProps) {
   const info = GAME_SETTING_INFO[setting]
   const noteId = useId()
+  const lines = effectLines(setting, effects)
+  // Settings that can move or stop a card say so when none would; energy each turn never does.
+  const canMatter = setting !== 'turnEnergy'
   return (
     <section className="settings-row">
       <div className="settings-head">
@@ -135,91 +164,42 @@ function SettingRow({ setting, value, boardLimit, note, marked, onSet }: RowProp
         <span className="settings-value">{value === null ? `${boardLimit} (board limit)` : value}</span>
       </div>
       <p className="settings-description">{info.description}</p>
-      <div className="segmented settings-choices" role="group" aria-label={info.name} aria-describedby={note ? noteId : undefined}>
-        {setting === 'teamSize' && (
-          // Unset: the team follows the board limit. The engine takes null only for the team size.
-          <button
-            type="button"
-            className={`settings-choice-wide${value === null ? ' is-active' : ''}`}
-            aria-pressed={value === null}
-            onClick={() => onSet(null)}
-          >
-            Board limit
-          </button>
-        )}
-        {CHOICES[setting].map((option) => {
-          const active = value === option
-          const flagged = !active && marked(option)
+      <div className="segmented settings-choices" role="group" aria-label={info.name} aria-describedby={noteId}>
+        {choicesOf(setting).map((choice) => {
+          const active = value === choice
+          // The current value is never dotted: the engine would refuse it as no change.
+          const effect = active ? undefined : effects.get(choice)
           return (
             <button
-              key={option}
+              key={label(choice)}
               type="button"
-              className={`${active ? 'is-active' : ''}${flagged ? ' has-effect' : ''}`}
+              className={[choice === null ? 'settings-choice-wide' : '', active ? 'is-active' : '', effect ? 'has-effect' : '']
+                .filter(Boolean)
+                .join(' ')}
               aria-pressed={active}
-              title={flagged ? 'Moves or stops cards: see below' : undefined}
-              onClick={() => onSet(option)}
+              aria-label={effect ? `${label(choice)}: ${effect}` : undefined}
+              title={effect}
+              onClick={() => onSet(choice)}
             >
-              {option}
+              {label(choice)}
             </button>
           )
         })}
       </div>
-      {note && (
-        <p id={noteId} className="sheet-note settings-note">
-          {note}
-        </p>
-      )}
+      <div id={noteId} className="sheet-note settings-note">
+        <p>{about}</p>
+        {lines.length > 0 ? (
+          <ul className="settings-effects">
+            {lines.map((line) => (
+              <li key={line.choices}>
+                <span className="settings-mark" aria-hidden="true" /> <strong>{line.choices}:</strong> {line.text}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          canMatter && <p>Right now no choice here changes anything for a card or a player.</p>
+        )}
+      </div>
     </section>
-  )
-}
-
-type NameOf = (seat: Seat) => string
-
-/** Who would lose cards from the board, for the smallest choices that do it. */
-function slotsNote(state: GameState, name: NameOf): ReactNode {
-  const hurting = SLOT_CHOICES.filter((n) => n < state.slotsPerRow && SEATS.some((seat) => benchedBySlots(state, n)[seat] > 0))
-  if (hurting.length === 0) return 'Fewer slots packs the cards in a row together. Right now every card would still fit.'
-  const highest = hurting.at(-1)!
-  const lowest = hurting[0]
-  const say = (n: number) => {
-    const benched = benchedBySlots(state, n)
-    const who = SEATS.filter((seat) => benched[seat] > 0).map((seat) => `${benched[seat]} from ${name(seat)}`)
-    return `${n === 1 ? '1 slot' : `${n} slots`} moves ${cards(benched.p1 + benched.p2)} (${who.join(', ')})`
-  }
-  const parts = highest === lowest ? [say(highest)] : [say(highest), say(lowest)]
-  return (
-    <>
-      <span className="settings-mark" aria-hidden="true" /> Fewer slots packs each row; cards that no longer fit go back to
-      their owner's team. {parts.join('; ')}.
-    </>
-  )
-}
-
-function boardLimitNote(state: GameState, name: NameOf): ReactNode {
-  const draft = state.teamSize === null ? ' With no team size set, the draft also ends at this many.' : ''
-  if (!state.rules.boardLimit) {
-    return state.teamSize === null
-      ? 'The board limit rule is off, so this only sets how many each player drafts. Turn the rule on in Table rules.'
-      : 'The board limit rule is off and a team size is set, so this does nothing until the rule is back on (Table rules).'
-  }
-  const counts = SEATS.map((seat) => {
-    const count = boardCount(state, seat)
-    return `${name(seat)} has ${count}${count > state.boardLimit ? ' (over the limit)' : ''}`
-  }).join(', ')
-  return (
-    <>
-      On the board: {counts}. <span className="settings-mark" aria-hidden="true" /> A lower limit takes nobody off; no
-      one new joins until a player is under it.{draft}
-    </>
-  )
-}
-
-function teamSizeNote(state: GameState, name: NameOf): ReactNode {
-  const counts = SEATS.map((seat) => `${name(seat)} has ${draftedCount(state, seat)}`).join(', ')
-  return (
-    <>
-      Applies now, to this draft. Drafted so far: {counts}. <span className="settings-mark" aria-hidden="true" /> A smaller
-      team ends that player's draft: nobody loses a character, and nobody is moved to the battle.
-    </>
   )
 }

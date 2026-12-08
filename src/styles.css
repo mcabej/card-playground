@@ -2702,6 +2702,29 @@ button {
   margin-top: 8px;
 }
 
+.settings-note p {
+  margin: 0;
+}
+
+.settings-note p + p {
+  margin-top: 6px;
+}
+
+/* The dotted choices, one line per choice or run of choices that do the same. */
+.settings-effects {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-effects strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
 /* --- end settings --- */
 
 /* --- notes --- */

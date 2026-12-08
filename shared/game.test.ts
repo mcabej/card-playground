@@ -23,6 +23,8 @@ import {
   GAME_SETTING_INFO,
   GAME_SETTINGS,
   hasTurns,
+  isSecretFrom,
+  settingPreview,
   SEATS,
   SLOT_CHOICES,
   START_ENERGY_CHOICES,
@@ -61,6 +63,7 @@ import {
   type GameSetting,
   type GameResult,
   type GameState,
+  type Seat,
   type ZoneId,
 } from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
@@ -2266,6 +2269,151 @@ describe('settings', () => {
     const current = set(sharedGame(), 'teamSize', 3)
     expect(upgradeGame(current)).toBe(current)
   })
+})
+
+describe('settingPreview', () => {
+  /** A game in `mode` with the turn order off, so either player drafts whenever the test likes. */
+  const game = (mode: DraftMode, options: { limitRule?: boolean; boardLimit?: number; teamSize?: number | null } = {}) => {
+    const { limitRule = true, ...rest } = options
+    const rules = { ...DEFAULT_RULES, turnOrder: false, boardLimit: limitRule }
+    return createGame(SAMPLE_CHARACTERS, { mode, rules, screenSync: 'separate', ...rest }, () => 0)
+  }
+  /** `seat` drafts `count` characters into their team, the way the mode does it. */
+  const take = (state: GameState, seat: Seat, count: number) => {
+    const at = ctx({ seat })
+    for (let i = 0; i < count; i++) {
+      if (state.mode === 'sharedPool') state = applyAction(state, { type: 'randomPick', seat }, at)
+      else if (state.mode === 'ownDecks') state = applyAction(state, { type: 'draw', seat, count: 1 }, at)
+      else {
+        state = applyAction(state, { type: 'offer', seat, count: 1 }, at)
+        state = applyAction(state, { type: 'move', cardId: state.zones[`${seat}.offer`][0], to: `${seat}.team` }, at)
+      }
+    }
+    return state
+  }
+  /** `seat` puts `count` of their team in their front row. */
+  const place = (state: GameState, seat: Seat, count: number) => {
+    for (let i = 0; i < count; i++) {
+      state = applyAction(state, { type: 'move', cardId: state.zones[`${seat}.team`][0], to: `${seat}.vanguard` }, ctx({ seat }))
+    }
+    return state
+  }
+  const set = (state: GameState, setting: GameSetting, value: number | null) => applyAction(state, { type: 'setSetting', setting, value }, ctx())
+  const preview = (state: GameState, setting: GameSetting, value: number | null) => settingPreview(state, setting, value)!
+
+  it('is null for a change the engine refuses: the same value, or out of range', () => {
+    const state = game('sharedPool')
+    expect(settingPreview(state, 'slotsPerRow', state.slotsPerRow)).toBeNull()
+    expect(settingPreview(state, 'boardLimit', 0)).toBeNull()
+    expect(settingPreview(state, 'startEnergy', null)).toBeNull()
+    expect(settingPreview(state, 'slotsPerRow', 6)).toEqual({ benched: { p1: 0, p2: 0 }, draftsDone: [], boardsFull: [], energy: 0, energyUnseen: 0 })
+  })
+
+  it('leaves the state it is given alone', () => {
+    const state = take(game('sharedPool'), 'p1', 2)
+    const before = structuredClone(state)
+    settingPreview(state, 'slotsPerRow', 1)
+    settingPreview(state, 'startEnergy', 4)
+    expect(state).toEqual(before)
+  })
+
+  for (const mode of DRAFT_MODES) {
+    describe(mode, () => {
+      it('says a board fills as soon as the limit comes down to what is on it, only with the rule on', () => {
+        for (const limitRule of [true, false]) {
+          let state = take(game(mode, { limitRule, teamSize: 5 }), 'p1', 3)
+          state = place(state, 'p1', 3)
+          expect(preview(state, 'boardLimit', 3).boardsFull).toEqual(limitRule ? ['p1'] : [])
+          expect(preview(state, 'boardLimit', 2).boardsFull).toEqual(limitRule ? ['p1'] : [])
+          expect(preview(state, 'boardLimit', 4).boardsFull).toEqual([])
+          // The engine agrees: at a limit of 3, the board is full.
+          expect(boardFull(set(state, 'boardLimit', 3), 'p1')).toBe(limitRule)
+        }
+      })
+
+      it('finishes a draft by unsetting the team size when the board limit is lower', () => {
+        let state = take(game(mode, { boardLimit: 3, teamSize: 5 }), 'p1', 3)
+        state = take(state, 'p2', 2)
+        expect(preview(state, 'teamSize', null).draftsDone).toEqual(['p1'])
+        expect(draftDone(set(state, 'teamSize', null), 'p1')).toBe(true)
+      })
+
+      it('finishes a draft by lowering the board limit while the team size follows it, rule on or off', () => {
+        for (const limitRule of [true, false]) {
+          let state = take(game(mode, { limitRule, teamSize: null }), 'p1', 3)
+          state = take(state, 'p2', 1)
+          expect(preview(state, 'boardLimit', 3).draftsDone).toEqual(['p1'])
+          expect(preview(state, 'boardLimit', 4).draftsDone).toEqual([])
+          // A team size of its own holds the draft where it is.
+          expect(preview(set(state, 'teamSize', 5), 'boardLimit', 3).draftsDone).toEqual([])
+        }
+      })
+
+      it('names only the players a smaller team finishes, not those still short or already done', () => {
+        let state = take(game(mode, { teamSize: 5 }), 'p1', 2)
+        state = take(state, 'p2', 4)
+        // p1 still needs two more at four: only p2 finishes.
+        expect(preview(state, 'teamSize', 4).draftsDone).toEqual(['p2'])
+        expect(preview(state, 'teamSize', 2).draftsDone).toEqual(['p1', 'p2'])
+        // p2 is already done at four, so a smaller team is news for p1 only.
+        const four = set(state, 'teamSize', 4)
+        expect(preview(four, 'teamSize', 3).draftsDone).toEqual([])
+        expect(preview(four, 'teamSize', 2).draftsDone).toEqual(['p1'])
+      })
+
+      it('gives the count for every slot choice that sends cards to the team', () => {
+        let state = take(game(mode, { teamSize: 6 }), 'p1', 5)
+        state = place(state, 'p1', 5)
+        expect(SLOT_CHOICES.map((n) => settingPreview(state, 'slotsPerRow', n)?.benched.p1 ?? null)).toEqual([4, 3, 2, 1, null, 0])
+        expect(boardCount(set(state, 'slotsPerRow', 2), 'p1')).toBe(2)
+      })
+
+      it('counts exactly the cards the engine gives a new starting energy, and on a view only what it can see', () => {
+        let state = take(game(mode), 'p1', 1)
+        if (mode === 'drawKeep') state = applyAction(state, { type: 'offer', seat: 'p2', count: 2 }, ctx({ seat: 'p2' }))
+        // An undrafted card someone changed keeps its energy: the engine only moves those at the old start.
+        if (mode !== 'ownDecks') {
+          const cardId = state.zones[mode === 'sharedPool' ? 'pool' : 'p2.offer'][0]
+          state = applyAction(state, { type: 'adjustEnergy', cardId, delta: 2 }, ctx({ seat: 'p2' }))
+        }
+        const after = set(state, 'startEnergy', 3)
+        const changed = (ids: string[]) => ids.filter((id) => after.cards[id].energy !== state.cards[id].energy).length
+        const all = Object.keys(state.cards)
+        expect(changed(all)).toBeGreaterThan(0)
+        expect(preview(state, 'startEnergy', 3)).toMatchObject({ energy: changed(all), energyUnseen: 0 })
+        // Dealt choices change too, except the one whose energy was changed.
+        if (mode === 'drawKeep') expect(changed(state.zones['p2.offer'])).toBe(1)
+        // A player's view can't see decks or the other player's choices: those are "unseen", the rest exact.
+        const view = viewFor(state, 'p1')
+        const unseen = ALL_ZONES.filter((zone) => isSecretFrom(state, zone, 'p1') && /deck|offer/.test(zone))
+        expect(preview(view, 'startEnergy', 3)).toMatchObject({
+          energy: changed(all.filter((id) => !view.cards[id].hidden)),
+          energyUnseen: unseen.reduce((n, zone) => n + state.zones[zone].length, 0),
+        })
+        expect(preview(view, 'slotsPerRow', 2).energyUnseen).toBe(0)
+      })
+
+      it("says the same on either player's view as on the whole table, but for face-down energy", () => {
+        let state = take(game(mode, { teamSize: 5 }), 'p1', 4)
+        state = take(state, 'p2', 3)
+        state = place(place(state, 'p1', 3), 'p2', 2)
+        const cases: [GameSetting, number | null][] = [
+          ['slotsPerRow', 2],
+          ['boardLimit', 3],
+          ['boardLimit', 2],
+          ['teamSize', 3],
+          ['teamSize', null],
+          ['rowCount', 1],
+        ]
+        for (const seat of SEATS) {
+          for (const [setting, value] of cases) {
+            const { benched, draftsDone, boardsFull } = preview(state, setting, value)
+            expect(preview(viewFor(state, seat), setting, value)).toMatchObject({ benched, draftsDone, boardsFull })
+          }
+        }
+      })
+    })
+  }
 })
 
 describe('names on one line', () => {
