@@ -324,7 +324,7 @@ describe('aiGameSummary', () => {
     state.log.push({ id: 1, at: 0, seat: 'p2', text: 'drew Vex', publicText: 'drew a character' })
     const summary = aiGameSummary(state, 'p2')
     expect(summary).toContain('p2: "Player 2" (asking)')
-    expect(summary).toContain('Settings: slots_per_row 5, board_limit 5, team_size null (so 5, the board limit), start_energy 0, row_count 2.')
+    expect(summary).toContain('Settings: slots_per_row 5, board_limit 5, team_size null (so 5, the board limit), start_energy 0, row_count 2, turn_energy 0.')
     expect(summary).toContain('"id":"vex"')
     expect(summary).not.toMatch(/"c\d+"|drew/)
   })
@@ -338,7 +338,7 @@ describe('aiGameSummary', () => {
     state = applyAction(state, { type: 'adjustTracker', trackerId: life(state), side: 'p2', delta: -7 }, ctx)
     const summary = aiGameSummary(state, 'p1')
     expect(summary).toContain('team_size 8,')
-    expect(summary).toContain('Table rules: turnOrder on, boardLimit off, ownSideOnly on.')
+    expect(summary).toContain('Table rules: turnOrder on, boardLimit off, ownSideOnly on, defeatAtZero off.')
     expect(summary).toContain('Turn marker: on.')
     expect(summary).toContain(`Marker types (1 of at most ${MARKER_LIMITS.types}): [{"id":"${shield(state)}","name":"Shield","kind":"counter"}]`)
     expect(summary).toContain(`Trackers (1 of at most ${TRACKER_LIMITS.trackers}): [{"id":"${life(state)}","name":"Life","scope":"perPlayer","start":20}]`)
@@ -363,7 +363,7 @@ describe('aiGameSummary', () => {
     state.zones['p1.pile1'].push(secretCard)
     state.zones.sharedPile1.push(sharedCard)
     const summary = aiGameSummary(state, 'p1')
-    expect(summary).toContain('row_count 3.')
+    expect(summary).toContain('row_count 3, turn_energy 0.')
     expect(summary).toContain('Board rows in use, front to back: Vanguard, Rearguard, Support.')
     expect(summary).toContain(
       'Extra piles: pile1 "Secrets" (on, secret, one for each player); pile2 "Pile 2" (off); sharedPile1 "Graveyard" (on, shared); sharedPile2 "Shared pile 2" (off).',

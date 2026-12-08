@@ -298,8 +298,8 @@ function zoneNameTaken(state: GameState, name: string, exceptKind: ZoneKind): bo
 }
 
 /** Numbers a designer can turn without code. Each can be set for a new game, or mid-game by `setSetting`. */
-export type GameSetting = 'slotsPerRow' | 'boardLimit' | 'teamSize' | 'startEnergy' | 'rowCount'
-export const GAME_SETTINGS: readonly GameSetting[] = ['slotsPerRow', 'boardLimit', 'teamSize', 'startEnergy', 'rowCount']
+export type GameSetting = 'slotsPerRow' | 'boardLimit' | 'teamSize' | 'startEnergy' | 'rowCount' | 'turnEnergy'
+export const GAME_SETTINGS: readonly GameSetting[] = ['slotsPerRow', 'boardLimit', 'teamSize', 'startEnergy', 'rowCount', 'turnEnergy']
 
 /**
  * What each setting is called, what it does, and its range. The model has no reason to limit the
@@ -336,6 +336,13 @@ export const GAME_SETTING_INFO: Record<GameSetting, { name: string; description:
     min: 1,
     max: LAYOUT_LIMITS.rows,
   },
+  turnEnergy: {
+    name: 'Energy each turn',
+    description:
+      "When the turn marker passes to a player, every character on that player's board gains this much energy. 0 is off: players add energy by hand.",
+    min: 0,
+    max: 5,
+  },
 }
 
 /** Every whole number a setting can take, for a picker. */
@@ -357,6 +364,9 @@ export const START_ENERGY_CHOICES = settingChoices('startEnergy')
 /** How many rows each player's board has: the Vanguard and Rearguard, as the table has always had. */
 export const ROW_COUNT_CHOICES = settingChoices('rowCount')
 export const DEFAULT_ROW_COUNT = 2
+
+/** Off (0) in a new room: the table adds no energy by itself. */
+export const TURN_ENERGY_CHOICES = settingChoices('turnEnergy')
 
 /** Whether `value` is a value `setting` can take. A team size may also be null: the same as the board limit. */
 export function isSettingValue(setting: GameSetting, value: unknown): value is number | null {
@@ -397,13 +407,16 @@ export const reserveName = (mode: DraftMode) => (mode === 'ownDecks' ? 'deck' : 
 /** The name of the place undrafted cards live in this game, for running text: "pool", "deck", or the name the players gave it. */
 export const reserveWord = (state: GameState) => zoneWord(state, reserveKind(state.mode))
 
-/** Limits the table keeps, each of which the players can switch off to try a different game. */
-export type TableRule = 'turnOrder' | 'boardLimit' | 'ownSideOnly'
-export const TABLE_RULES: readonly TableRule[] = ['turnOrder', 'boardLimit', 'ownSideOnly']
+/**
+ * Limits the table keeps, each of which the players can switch off to try a different game, and
+ * things it can do for the players (`defeatAtZero`), which are off until a designer turns them on.
+ */
+export type TableRule = 'turnOrder' | 'boardLimit' | 'ownSideOnly' | 'defeatAtZero'
+export const TABLE_RULES: readonly TableRule[] = ['turnOrder', 'boardLimit', 'ownSideOnly', 'defeatAtZero']
 export type TableRules = Record<TableRule, boolean>
 
-/** Every rule on: the table as it has always played. */
-export const DEFAULT_RULES: TableRules = { turnOrder: true, boardLimit: true, ownSideOnly: true }
+/** Every limit on and nothing automated: the table as it has always played. */
+export const DEFAULT_RULES: TableRules = { turnOrder: true, boardLimit: true, ownSideOnly: true, defeatAtZero: false }
 
 export const TABLE_RULE_INFO: Record<TableRule, { name: string; description: string }> = {
   turnOrder: {
@@ -418,6 +431,10 @@ export const TABLE_RULE_INFO: Record<TableRule, { name: string; description: str
     name: 'Own side only',
     description: "Players move cards and change energy only on their own side. Off: anyone can move any card they can see, to either side.",
   },
+  defeatAtZero: {
+    name: 'Defeat at 0 HP',
+    description: "A character on the board that drops to 0 HP moves to its owner's Defeated pile by itself. Off: it stays until a player moves it.",
+  },
 }
 
 /** How the log names each rule: "turned off the board limit". */
@@ -425,6 +442,7 @@ const RULE_LOG_NAMES: Record<TableRule, string> = {
   turnOrder: 'the turn order',
   boardLimit: 'the board limit',
   ownSideOnly: 'the own-side rule',
+  defeatAtZero: 'defeat at 0 HP',
 }
 
 /** Whether this draft has a pick order: only "Take turns", and only while the turn order rule is on. */
@@ -487,6 +505,8 @@ export interface GameState {
   startEnergy: number
   /** How many of `ROW_KINDS` each player's board uses, from the front. */
   rowCount: number
+  /** Energy each character on a player's board gains when the turn marker passes to them. 0 is off. */
+  turnEnergy: number
   /** What each zone is called. A new game or card set keeps them. */
   zoneNames: Record<ZoneKind, string>
   /** Which extra piles are in use, and which are secret. A new game or card set keeps them (empty). */
@@ -529,6 +549,7 @@ export type Action =
       teamSize?: number | null
       startEnergy?: number
       rowCount?: number
+      turnEnergy?: number
       screenSync?: ScreenSync
     }
   /** Rename a kind of zone, on both sides of the table. */
@@ -601,6 +622,7 @@ export interface GameOptions {
   teamSize?: number | null
   startEnergy?: number
   rowCount?: number
+  turnEnergy?: number
   zoneNames?: Record<ZoneKind, string>
   piles?: Record<PileKind, PileSetup>
   screenSync?: ScreenSync
@@ -613,7 +635,7 @@ export interface GameOptions {
 
 export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
   const { mode, slotsPerRow = DEFAULT_SLOTS_PER_ROW, boardLimit = DEFAULT_BOARD_LIMIT, screenSync = 'together' } = options
-  const { teamSize = null, startEnergy = 0, rowCount = DEFAULT_ROW_COUNT } = options
+  const { teamSize = null, startEnergy = 0, rowCount = DEFAULT_ROW_COUNT, turnEnergy = 0 } = options
   const names = options.names ?? { p1: { name: 'Player 1' }, p2: { name: 'Player 2' } }
   const state: GameState = {
     mode,
@@ -622,6 +644,7 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     teamSize,
     startEnergy,
     rowCount,
+    turnEnergy,
     zoneNames: { ...(options.zoneNames ?? DEFAULT_ZONE_NAMES) },
     piles: structuredClone(options.piles ?? DEFAULT_PILES),
     draftTurn: 'p1',
@@ -670,6 +693,7 @@ export function upgradeGame(state: GameState): GameState {
     old.teamSize !== undefined &&
     old.startEnergy !== undefined &&
     old.rowCount !== undefined &&
+    old.turnEnergy !== undefined &&
     ZONE_KINDS.every((kind) => typeof old.zoneNames?.[kind] === 'string') &&
     PILE_KINDS.every((kind) => old.piles?.[kind]) &&
     ALL_ZONES.every((zone) => Array.isArray(old.zones?.[zone]))
@@ -684,11 +708,13 @@ export function upgradeGame(state: GameState): GameState {
   // Older games drafted as many as the board limit, and every card started with no energy.
   next.teamSize ??= null
   next.startEnergy ??= 0
+  // Older games added no energy by themselves, and (through `rules` below) defeated nobody.
+  next.turnEnergy ??= 0
   next.markerTypes ??= []
   next.trackers ??= []
   next.turnMarker ??= null
   next.lastRandom ??= null
-  // Rooms saved before table rules played with every rule on.
+  // Rooms saved before table rules played with every limit on, and before automations with none.
   next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
   return next
@@ -838,6 +864,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       if (after === before) return false
       card[field] = after
       logCount(state, ctx, card.id, field, field === 'hp' ? 'HP' : 'energy', before, after)
+      if (field === 'hp' && after === 0) defeatAtZero(state, card.id)
       return true
     }
 
@@ -957,7 +984,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const seat = first === 'random' ? (ctx.random() < 0.5 ? 'p1' : 'p2') : first
       state.turnMarker = { seat, number: 1 }
       const how = first === 'random' ? 'picked who goes first at random' : 'started counting turns'
-      log(state, ctx, `${how}. ${turnLabel(state)}`)
+      // The first player's turn begins, so they gain the energy like anyone whose turn comes.
+      log(state, ctx, `${how}. ${turnLabel(state)}${giveTurnEnergy(state)}`)
       return true
     }
 
@@ -969,7 +997,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const whose = marker.seat === ctx.seat ? 'their' : `${state.players[marker.seat].name}'s`
       marker.seat = otherSeat(marker.seat)
       marker.number++
-      log(state, ctx, `ended ${whose} turn. ${turnLabel(state)}`)
+      log(state, ctx, `ended ${whose} turn. ${turnLabel(state)}${giveTurnEnergy(state)}`)
       return true
     }
 
@@ -977,6 +1005,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const { seat, number } = action
       if (!SEATS.includes(seat) || !isIntBetween(number, 1, MAX_TURN)) return false
       if (state.turnMarker?.seat === seat && state.turnMarker.number === number) return false
+      // A correction, not a turn passing: no energy, or fixing the marker would pay a player twice.
       state.turnMarker = { seat, number }
       log(state, ctx, `set the turn marker. ${turnLabel(state)}`)
       return true
@@ -1074,6 +1103,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const teamSize = action.teamSize !== undefined && isSettingValue('teamSize', action.teamSize) ? action.teamSize : state.teamSize
       const startEnergy = isSettingValue('startEnergy', action.startEnergy) ? (action.startEnergy as number) : state.startEnergy
       const rowCount = isSettingValue('rowCount', action.rowCount) ? (action.rowCount as number) : state.rowCount
+      const turnEnergy = isSettingValue('turnEnergy', action.turnEnergy) ? (action.turnEnergy as number) : state.turnEnergy
       const fresh = createGame(
         Object.values(state.defs),
         {
@@ -1083,6 +1113,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
           teamSize,
           startEnergy,
           rowCount,
+          turnEnergy,
           zoneNames: state.zoneNames,
           piles: state.piles,
           screenSync,
@@ -1100,6 +1131,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         ...(rowCount !== DEFAULT_ROW_COUNT ? [rowCount === 1 ? '1 row' : `${rowCount} rows`] : []),
         ...(teamSize !== null ? [`teams of ${teamSize}`] : []),
         ...(startEnergy > 0 ? [`${startEnergy} starting energy`] : []),
+        ...(turnEnergy > 0 ? [`${turnEnergy} energy each turn`] : []),
       ]
       const settings = [`${slotsPerRow} slots per row`, `${boardLimit} on the board`, ...extras].join(', ')
       log(state, ctx, `started a new game (${modeName}, ${settings})`)
@@ -1133,6 +1165,10 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         }
         state.startEnergy = number
         log(state, ctx, `set the starting energy to ${number}`)
+      } else if (setting === 'turnEnergy') {
+        // Only from the next time the turn passes: nobody gains energy now.
+        state.turnEnergy = number
+        log(state, ctx, number === 0 ? 'turned off energy each turn' : `set energy each turn to ${number}`)
       } else if (setting === 'rowCount') {
         const benched = setRowCount(state, number)
         // Like slots: cards in a row are face up to both players, so naming them gives nothing away.
@@ -1226,8 +1262,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         taken[def.id] = def
         defs.push(def)
       }
-      const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, zoneNames, piles, screenSync, rules, markerTypes, trackers } = state
-      const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, zoneNames, piles, screenSync, rules, markerTypes, trackers }
+      const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers } = state
+      const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, rowCount, turnEnergy, zoneNames, piles, screenSync, rules, markerTypes, trackers }
       const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
@@ -1390,6 +1426,38 @@ function showResult(state: GameState, ctx: ActionContext, result: Omit<RandomRes
   log(state, ctx, result.text)
   const taken = state.lastRandom ? { [state.lastRandom.id]: true } : {}
   state.lastRandom = { id: newRandomId('rr', taken, ctx.random), at: ctx.now, seat: ctx.seat, ...result }
+}
+
+/**
+ * With the defeat rule on, moves a card that just dropped to 0 HP from a board row to its owner's
+ * Defeated pile, and says so in the HP line just logged (merged taps too). That line then stops
+ * merging, so a later tap on the card starts a line of its own. A card on a row is face up and the
+ * Defeated pile is open, so the line names nothing secret.
+ */
+function defeatAtZero(state: GameState, cardId: string) {
+  const zone = findZone(state, cardId)!
+  const owner = zoneOwner(zone)
+  if (!state.rules.defeatAtZero || !owner || !rowsInUse(state, owner).includes(zone)) return
+  removeFrom(state.zones[zone], cardId)
+  delete state.cards[cardId].slot
+  const defeated = zoneId(owner, 'defeated')
+  state.zones[defeated].push(cardId)
+  const line = state.log.at(-1)!
+  line.text += `, moved to ${zoneLabel(state, defeated)}`
+  delete line.merge
+}
+
+/**
+ * Gives every character on the board of the player whose turn it now is the energy each turn, and
+ * returns what to add to the turn line: " (+1 energy: Aldric, Marla)", or nothing. Cards on rows are
+ * face up to both players, so naming them gives nothing away. Energy has no cap, as by hand.
+ */
+function giveTurnEnergy(state: GameState): string {
+  const amount = state.turnEnergy
+  const ids = rowsInUse(state, state.turnMarker!.seat).flatMap((zone) => state.zones[zone])
+  if (amount === 0 || ids.length === 0) return ''
+  for (const id of ids) state.cards[id].energy += amount
+  return ` (+${amount} energy: ${ids.map((id) => cardName(state, id)).join(', ')})`
 }
 
 /** "Turn 3: Josh". */

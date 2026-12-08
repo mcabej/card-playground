@@ -109,6 +109,18 @@ describe('parseClientMessage', () => {
     }
   })
 
+  it('accepts the automations as a rule and a setting, strictly', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    expect(action({ type: 'setRule', rule: 'defeatAtZero', on: true })).toEqual({ type: 'action', action: { type: 'setRule', rule: 'defeatAtZero', on: true } })
+    expect(action({ type: 'setSetting', setting: 'turnEnergy', value: 0 })).toEqual({ type: 'action', action: { type: 'setSetting', setting: 'turnEnergy', value: 0 } })
+    expect(action({ type: 'newGame', mode: 'sharedPool', turnEnergy: 5 })).toEqual({ type: 'action', action: { type: 'newGame', mode: 'sharedPool', turnEnergy: 5 } })
+    for (const value of [-1, 6, 1.5, null, '2']) {
+      expect(action({ type: 'setSetting', setting: 'turnEnergy', value })).toBeNull()
+      expect(action({ type: 'newGame', mode: 'sharedPool', turnEnergy: value })).toBeNull()
+    }
+    expect(action({ type: 'setRule', rule: 'defeatAtZero', on: 1 })).toBeNull()
+  })
+
   it('accepts a move to a new zone, and not to a made-up one', () => {
     for (const to of ['p1.support', 'p2.pile2', 'sharedPile1']) {
       expect(parse({ type: 'action', action: { type: 'move', cardId: 'c1', to } })).toEqual({ type: 'action', action: { type: 'move', cardId: 'c1', to } })

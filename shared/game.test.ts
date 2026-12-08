@@ -20,6 +20,8 @@ import {
   SLOT_CHOICES,
   START_ENERGY_CHOICES,
   TEAM_SIZE_CHOICES,
+  TABLE_RULE_INFO,
+  TURN_ENERGY_CHOICES,
   MARKER_COLORS,
   MARKER_LIMITS,
   DIE_SIDES,
@@ -998,13 +1000,13 @@ describe('table rules', () => {
 
   it('starts with every rule on, and keeps them through a new game or card set', () => {
     let state = sharedGame()
-    expect(state.rules).toEqual({ turnOrder: true, boardLimit: true, ownSideOnly: true })
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: true, ownSideOnly: true, defeatAtZero: false })
     state = off(off(state, 'boardLimit'), 'ownSideOnly')
     state = applyAction(state, { type: 'newGame', mode: 'ownDecks' }, ctx())
-    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false })
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false, defeatAtZero: false })
     const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
     state = applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx())
-    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false })
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: false, defeatAtZero: false })
   })
 
   it('logs a switch in plain words and ignores a switch that changes nothing or an unknown rule', () => {
@@ -1243,11 +1245,11 @@ describe('table rules', () => {
     const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
     delete old.rules
     const state = upgradeGame(old as unknown as GameState)
-    expect(state.rules).toEqual({ turnOrder: true, boardLimit: true, ownSideOnly: true })
+    expect(state.rules).toEqual({ turnOrder: true, boardLimit: true, ownSideOnly: true, defeatAtZero: false })
     expect(state.screenSync).toBe('together')
     const partly = structuredClone(sharedGame()) as unknown as { rules: Record<string, boolean> }
     partly.rules = { boardLimit: false }
-    expect(upgradeGame(partly as unknown as GameState).rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: true })
+    expect(upgradeGame(partly as unknown as GameState).rules).toEqual({ turnOrder: true, boardLimit: false, ownSideOnly: true, defeatAtZero: false })
   })
 })
 
@@ -2136,6 +2138,156 @@ describe('notes', () => {
       expect(logToText(state, 'p1', time)).toBe('t1000  Player 1 edited Aldric: renamed to Al dric')
       expect(logToText(state, 'p1')).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}Player 1 edited/)
     })
+  })
+})
+
+describe('automations', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  const run = (state: GameState, at: ActionContext, ...actions: Action[]) =>
+    actions.reduce((current, action) => applyAction(current, action, at), state)
+  // Josh has Aldric in his Vanguard (slot 2) and Marla in his team; Player 2 has Grull in their Rearguard and Vex in their team.
+  const setup = () => {
+    let state = applyAction(sharedGame(), { type: 'setName', seat: 'p1', name: 'Josh' }, ctx())
+    state = applyAction(state, { type: 'setRule', rule: 'turnOrder', on: false }, ctx())
+    const ids = Object.fromEntries(state.zones.pool.map((id) => [state.cards[id].defId, id]))
+    state = run(state, ctx(), { type: 'move', cardId: ids.aldric, to: 'p1.vanguard', slot: 1 }, { type: 'move', cardId: ids.marla, to: 'p1.team' })
+    state = run(state, asP2, { type: 'move', cardId: ids.grull, to: 'p2.rearguard' }, { type: 'move', cardId: ids.vex, to: 'p2.team' })
+    return { state, aldric: ids.aldric, marla: ids.marla, grull: ids.grull, vex: ids.vex }
+  }
+  const hp = (cardId: string, delta: number): Action => ({ type: 'adjustHp', cardId, delta })
+  const defeatOn = (state: GameState) => applyAction(state, { type: 'setRule', rule: 'defeatAtZero', on: true }, ctx())
+  const energyEachTurn = (state: GameState, value: number) => applyAction(state, { type: 'setSetting', setting: 'turnEnergy', value }, ctx())
+
+  it('are off in a new room, with a name and description for each', () => {
+    const state = sharedGame()
+    expect(state.rules.defeatAtZero).toBe(false)
+    expect(state.turnEnergy).toBe(0)
+    expect(TABLE_RULE_INFO.defeatAtZero.name).toBe('Defeat at 0 HP')
+    expect(GAME_SETTING_INFO.turnEnergy).toMatchObject({ name: 'Energy each turn', min: 0, max: 5 })
+    expect(TURN_ENERGY_CHOICES).toEqual([0, 1, 2, 3, 4, 5])
+    // Off: a character at 0 HP stays on the board, and a turn gives no energy.
+    const { state: table, aldric, grull } = setup()
+    const hit = applyAction(table, hp(aldric, -99), asP2)
+    expect(findZone(hit, aldric)).toBe('p1.vanguard')
+    const turns = run(hit, ctx(), { type: 'startTurns', first: 'p1' }, { type: 'endTurn', turn: 1 })
+    expect(turns.cards[grull].energy).toBe(0)
+    expect(turns.log.at(-1)?.text).toBe('ended their turn. Turn 2: Player 2')
+  })
+
+  describe('defeat at 0 HP', () => {
+    it("moves a character on the board that drops to 0 HP to its owner's Defeated pile, in the same line, for both players", () => {
+      const { state: before, aldric } = setup()
+      const state = defeatOn(before)
+      expect(state.log.at(-1)?.text).toBe('turned on defeat at 0 HP')
+      const next = applyAction(state, hp(aldric, -99), asP2)
+      expect(findZone(next, aldric)).toBe('p1.defeated')
+      expect(next.cards[aldric]).toMatchObject({ hp: 0 })
+      expect(next.cards[aldric]).not.toHaveProperty('slot')
+      expect(boardCount(next, 'p1')).toBe(0)
+      const text = "Aldric HP 12 → 0, moved to Josh's Defeated"
+      expect(next.log.at(-1)).toMatchObject({ seat: 'p2', text })
+      expect(next.log.at(-1)).not.toHaveProperty('merge')
+      expect(viewFor(next, 'p1').log.at(-1)?.text).toBe(text)
+      expect(viewFor(next, 'p2').log.at(-1)?.text).toBe(text)
+      // One action: undo (the state before it) puts the card back with its HP.
+      expect(findZone(state, aldric)).toBe('p1.vanguard')
+      expect(state.cards[aldric].hp).toBe(12)
+      // A HP drop that leaves some HP does nothing more.
+      expect(findZone(applyAction(state, hp(aldric, -11), ctx()), aldric)).toBe('p1.vanguard')
+    })
+
+    it('says so in a line of quick taps merged together, and a later tap starts a new line', () => {
+      const { state: table, aldric } = setup()
+      let state = applyAction(defeatOn(table), hp(aldric, -9), ctx({ now: 1000 }))
+      for (const now of [2000, 3000, 4000]) state = applyAction(state, hp(aldric, -1), ctx({ now }))
+      expect(state.log.at(-1)?.text).toBe("Aldric HP 12 → 0, moved to Josh's Defeated")
+      expect(state.log.at(-2)?.text).toBe('turned on defeat at 0 HP')
+      state = applyAction(state, hp(aldric, 1), ctx({ now: 5000 }))
+      expect(state.log.at(-1)?.text).toBe('Aldric HP 0 → 1')
+      expect(state.log.at(-2)?.text).toBe("Aldric HP 12 → 0, moved to Josh's Defeated")
+      expect(findZone(state, aldric)).toBe('p1.defeated')
+    })
+
+    it("uses the row's owner and the pile's name, on any row in use", () => {
+      let { state, aldric, grull } = setup()
+      state = run(defeatOn(state), ctx(), { type: 'setRule', rule: 'ownSideOnly', on: false }, { type: 'renameZone', kind: 'defeated', name: 'Graveyard' })
+      state = run(state, ctx(), { type: 'setSetting', setting: 'rowCount', value: 3 }, { type: 'move', cardId: aldric, to: 'p2.support' })
+      state = applyAction(state, hp(aldric, -12), ctx())
+      expect(findZone(state, aldric)).toBe('p2.defeated')
+      expect(state.log.at(-1)?.text).toBe("Aldric HP 12 → 0, moved to Player 2's Graveyard")
+      state = applyAction(state, hp(grull, -99), ctx())
+      expect(findZone(state, grull)).toBe('p2.defeated')
+    })
+
+    it('leaves a card off the board where it is, and touches nothing when turned on or by a character edit', () => {
+      let { state, aldric, marla } = setup()
+      state = applyAction(state, hp(aldric, -99), ctx())
+      state = defeatOn(state)
+      // Already at 0 when the rule came on: it stays until a player moves it.
+      expect(findZone(state, aldric)).toBe('p1.vanguard')
+      const team = applyAction(state, hp(marla, -99), ctx())
+      expect(findZone(team, marla)).toBe('p1.team')
+      const pool = firstPoolCard(state)
+      expect(findZone(applyAction(state, hp(pool, -99), ctx()), pool)).toBe('pool')
+      // A lower max HP never takes a card to 0 (HP is at least 1, and a damaged card keeps its HP).
+      const def = { ...SAMPLE_CHARACTERS[1], hp: 1 }
+      const edited = applyAction(team, { type: 'editCharacter', defId: def.id, def }, ctx())
+      expect(findZone(edited, marla)).toBe('p1.team')
+    })
+  })
+
+  describe('energy each turn', () => {
+    it('is set like any setting, gives nothing at once, and is kept by a new game or card set', () => {
+      const { state: table, aldric } = setup()
+      let state = energyEachTurn(table, 2)
+      expect(state.turnEnergy).toBe(2)
+      expect(state.log.at(-1)?.text).toBe('set energy each turn to 2')
+      expect(state.cards[aldric].energy).toBe(0)
+      expect(energyEachTurn(state, 6)).toBe(state)
+      expect(energyEachTurn(state, 2)).toBe(state)
+      expect(energyEachTurn(state, 0).log.at(-1)?.text).toBe('turned off energy each turn')
+      state = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx())
+      expect(state.turnEnergy).toBe(2)
+      expect(state.log.at(-1)?.text).toBe('started a new game (take turns, 5 slots per row, 5 on the board, 2 energy each turn)')
+      expect(applyAction(state, { type: 'newGame', mode: 'sharedPool', turnEnergy: 0 }, ctx()).turnEnergy).toBe(0)
+      const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+      expect(applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx()).turnEnergy).toBe(2)
+    })
+
+    it("gives every character on the board of the player whose turn comes that energy, in the turn line", () => {
+      let { state, aldric, marla, grull, vex } = setup()
+      state = run(state, ctx(), { type: 'setSetting', setting: 'rowCount', value: 3 }, { type: 'move', cardId: marla, to: 'p1.support' })
+      state = energyEachTurn(state, 2)
+      state = applyAction(state, { type: 'startTurns', first: 'p1' }, ctx())
+      expect(state.log.at(-1)?.text).toBe('started counting turns. Turn 1: Josh (+2 energy: Aldric, Marla)')
+      expect([aldric, marla, grull].map((id) => state.cards[id].energy)).toEqual([2, 2, 0])
+      state = applyAction(state, { type: 'endTurn', turn: 1 }, ctx())
+      expect(state.log.at(-1)?.text).toBe('ended their turn. Turn 2: Player 2 (+2 energy: Grull)')
+      expect([aldric, grull, vex].map((id) => state.cards[id].energy)).toEqual([2, 2, 0])
+      // A second press for the same turn gives nothing more.
+      expect(applyAction(state, { type: 'endTurn', turn: 1 }, ctx())).toBe(state)
+      // Setting the marker is a correction, not a turn passing.
+      const set = applyAction(state, { type: 'setTurn', seat: 'p1', number: 5 }, ctx())
+      expect(set.cards[aldric].energy).toBe(2)
+      expect(set.log.at(-1)?.text).toBe('set the turn marker. Turn 5: Josh')
+      // Nothing on the board: nothing to add to the line.
+      const empty = applyAction(state, { type: 'move', cardId: aldric, to: 'p1.defeated' }, ctx())
+      const marlaGone = applyAction(empty, { type: 'move', cardId: marla, to: 'p1.team' }, ctx())
+      expect(applyAction(marlaGone, { type: 'endTurn', turn: 2 }, asP2).log.at(-1)?.text).toBe('ended their turn. Turn 3: Josh')
+      // The other player's hidden team card is never touched or named.
+      expect(viewFor(state, 'p1').log.every((entry) => !entry.text.includes('Vex'))).toBe(true)
+    })
+  })
+
+  it('fills in both, off, for a game or undo snapshot saved before they existed', () => {
+    const old = structuredClone(sharedGame()) as unknown as Record<string, unknown> & { rules: Record<string, boolean> }
+    delete old.turnEnergy
+    delete old.rules.defeatAtZero
+    const state = upgradeGame(old as unknown as GameState)
+    expect(state.turnEnergy).toBe(0)
+    expect(state.rules.defeatAtZero).toBe(false)
+    const current = energyEachTurn(defeatOn(sharedGame()), 1)
+    expect(upgradeGame(current)).toBe(current)
   })
 })
 
