@@ -46,6 +46,18 @@ describe('a note being sent', () => {
     expect(settleNotes(typedOn, answers({ 1: 'changed' })).p1).toEqual({ text: 'Mage too strong, and the healer', sending: null, problem: null })
   })
 
+  it('keeps an edit made since sending, even one that cleans to the same note', () => {
+    const { notes } = typedAndSent('Check turn')
+    // A trailing space typed while waiting: the player is still writing.
+    const typedOn = typeNote(notes, 'p1', 'Check turn ')
+    expect(settleNotes(typedOn, answers({ 1: 'changed' })).p1).toEqual({ text: 'Check turn ', sending: null, problem: null })
+  })
+
+  it('clears a box sent with extra spaces once it lands, when nothing was typed since', () => {
+    const { notes } = typedAndSent('  Check   turn ')
+    expect(settleNotes(notes, answers({ 1: 'changed' })).p1.text).toBe('')
+  })
+
   it('keeps the text and says it was not sent when there is no connection', () => {
     const { send } = sender(false)
     const notes = sendNote(typeNote(NO_NOTES, 'p1', 'hello'), 'p1', send)

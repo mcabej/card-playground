@@ -16,8 +16,11 @@ export type NoteProblem =
 
 export interface SeatNote {
   text: string
-  /** The note sent and not answered yet: the number dispatch gave it, and its words as sent. */
-  sending: { id: number; text: string } | null
+  /**
+   * The note sent and not answered yet: the number dispatch gave it, its words as sent, and the box
+   * exactly as it was then, to tell whether the player has typed since.
+   */
+  sending: { id: number; text: string; typed: string } | null
   problem: NoteProblem | null
 }
 
@@ -39,7 +42,7 @@ export function sendNote(notes: Notes, seat: Seat, send: (action: Action) => num
   if (!text || note.sending) return notes
   const id = send({ type: 'addNote', text })
   if (id === null) return { ...notes, [seat]: { ...note, problem: 'notSent' } }
-  return { ...notes, [seat]: { ...note, sending: { id, text }, problem: null } }
+  return { ...notes, [seat]: { ...note, sending: { id, text, typed: note.text }, problem: null } }
 }
 
 /**
@@ -54,8 +57,8 @@ export function settleNotes(notes: Notes, outcomeOf: (id: number) => ActionOutco
     if (!note.sending) continue
     const outcome = outcomeOf(note.sending.id)
     if (outcome === 'waiting') continue
-    // Typed on since sending: that is a new note, so it stays.
-    const text = outcome === 'changed' && cleanNote(note.text) === note.sending.text ? '' : note.text
+    // Any edit since sending stays, even a space that cleans away: the player may be mid-word.
+    const text = outcome === 'changed' && note.text === note.sending.typed ? '' : note.text
     const problem = outcome === 'changed' ? null : outcome === 'unchanged' ? 'refused' : 'unknown'
     next = { ...next, [seat]: { text, sending: null, problem } }
   }
