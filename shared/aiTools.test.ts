@@ -67,6 +67,70 @@ describe('AI tool definitions', () => {
   })
 })
 
+/**
+ * Every action the game has, and whether the helper reaches it: setup has a tool, play never does.
+ * Typed by the Action union, so a new action fails to compile until it is sorted here.
+ */
+const ACTION_REACH: Record<Action['type'], { tool: string; input: Record<string, unknown> } | { not: string }> = {
+  newGame: { tool: 'new_game', input: { slots_per_row: 4 } },
+  setSetting: { tool: 'set_setting', input: { setting: 'row_count', value: 3 } },
+  setRule: { tool: 'set_rule', input: { rule: 'defeatAtZero', on: true } },
+  setScreenSync: { tool: 'set_screen_sync', input: { sync: 'separate' } },
+  renameZone: { tool: 'rename_zone', input: { zone: 'team', name: 'Hand' } },
+  setPile: { tool: 'set_pile', input: { pile: 'pile1', on: true, secret: true } },
+  editCharacter: { tool: 'edit_character', input: { character_id: 'orrin', role: 'Wizard' } },
+  addCharacter: { tool: 'add_character', input: healer },
+  removeCharacter: { tool: 'remove_character', input: { character_id: 'orrin' } },
+  loadCharacters: { tool: 'replace_characters', input: { set_name: 'Pirates', characters: [healer] } },
+  addMarkerType: { tool: 'add_marker_type', input: { name: 'Stunned', kind: 'tag' } },
+  renameMarkerType: { tool: 'rename_marker_type', input: { marker_id: 'SHIELD', name: 'Ward' } },
+  removeMarkerType: { tool: 'remove_marker_type', input: { marker_id: 'SHIELD' } },
+  addTracker: { tool: 'add_tracker', input: { name: 'Round', scope: 'shared', start: 1 } },
+  renameTracker: { tool: 'rename_tracker', input: { tracker_id: 'LIFE', name: 'HP' } },
+  removeTracker: { tool: 'remove_tracker', input: { tracker_id: 'LIFE' } },
+  startTurns: { tool: 'start_turns', input: { first: 'p2' } },
+  stopTurns: { tool: 'stop_turns', input: {} },
+  // Play: moves, values on cards and trackers, the turn passing, chance, notes and results.
+  move: { not: 'play' },
+  adjustHp: { not: 'play' },
+  adjustEnergy: { not: 'play' },
+  randomPick: { not: 'play' },
+  draw: { not: 'play' },
+  offer: { not: 'play' },
+  setScreen: { not: 'play: going to the battle or back to the draft' },
+  adjustMarker: { not: 'play' },
+  setTag: { not: 'play' },
+  adjustTracker: { not: 'play: a value, not the tracker' },
+  endTurn: { not: 'play' },
+  setTurn: { not: 'play: fixes where the turns are, like a tracker value' },
+  rollDice: { not: 'play' },
+  flipCoin: { not: 'play' },
+  pickAtRandom: { not: 'play' },
+  addNote: { not: 'play: a note is a player writing' },
+  recordResult: { not: 'play' },
+  removeLastResult: { not: 'play' },
+  clearResults: { not: 'play' },
+  // Not the game's setup.
+  setName: { not: "a player's own name, which only they can set" },
+  loadScenario: { not: 'saved scenarios live in the room, out of the tool loop' },
+}
+
+describe('what the helper can reach', () => {
+  it('has a tool for every setup action and none for play', () => {
+    const state = configured()
+    const ids = (input: Record<string, unknown>) =>
+      JSON.parse(JSON.stringify(input).replace('"SHIELD"', JSON.stringify(shield(state))).replace('"LIFE"', JSON.stringify(life(state))))
+    const tools = new Set<string>()
+    for (const [type, reach] of Object.entries(ACTION_REACH)) {
+      if (!('tool' in reach)) continue
+      tools.add(reach.tool)
+      expect(toolCallToAction(reach.tool, ids(reach.input), state), type).toMatchObject({ action: { type } })
+    }
+    // Every tool is one of these, so no tool reaches a play action.
+    expect(AI_TOOLS.map((tool) => tool.name).sort()).toEqual([...tools].sort())
+  })
+})
+
 describe('toolCallToAction', () => {
   it('starts a new game, keeping the mode when none is given', () => {
     expect(toolCallToAction('new_game', { slots_per_row: 4, board_limit: 3 }, game())).toEqual({
@@ -126,6 +190,7 @@ describe('toolCallToAction', () => {
       action: { type: 'setPile', pile: 'pile1', on: true, secret: true, name: 'Hand' },
     })
     expect(made('set_pile', { pile: 'sharedPile1', on: false })).toEqual({ action: { type: 'setPile', pile: 'sharedPile1', on: false } })
+    expect(made('set_screen_sync', { sync: 'separate' })).toEqual({ action: { type: 'setScreenSync', sync: 'separate' } })
   })
 
   it('turns bad model output for the setup tools into a short reason', () => {
@@ -163,6 +228,8 @@ describe('toolCallToAction', () => {
     expect(error('set_pile', { pile: 'pile1', on: true, secret: 'yes' })).toBe('secret must be true or false, or left out')
     expect(error('set_pile', { pile: 'sharedPile2', on: true, secret: true })).toBe('a shared pile cannot be secret')
     expect(error('set_pile', { pile: 'pile2', on: true, name: '' })).not.toBeNull()
+    expect(error('set_screen_sync', { sync: 'sometimes' })).toBe('sync must be one of together, separate')
+    expect(error('set_screen_sync', {})).toBe('sync must be one of together, separate')
     // A name another zone has is the game's call too.
     const named = toolCallToAction('rename_zone', { zone: 'team', name: 'pool' }, state)
     expect('action' in named && applyAction(state, named.action, ctx)).toBe(state)
@@ -536,6 +603,8 @@ describe('replaying a setup tool on a table the other player changed', () => {
       ['set_pile', { pile: 'pile1', on: true, secret: false }, 'table'],
       ['set_pile', { pile: 'pile1', on: true, name: 'Hand' }, 'narrow'],
       ['set_pile', { pile: 'pile2', on: true }, 'narrow'],
+      ['set_screen_sync', { sync: 'together' }, 'table'],
+      ['set_screen_sync', { sync: 'separate' }, 'narrow'],
     ]
     for (const tool of AI_TOOLS) {
       expect(typeof tool.takesAway === 'boolean' || typeof tool.takesAway === 'function', tool.name).toBe(true)
@@ -576,6 +645,23 @@ describe('replaying a setup tool on a table the other player changed', () => {
     expect((replay('set_pile', { pile: 'pile1', on: true, name: 'Hand' }, before, hurt) as GameState).zoneNames.pile1).toBe('Hand')
   })
 
+  it("leaves out screens together when anything changed meantime, since it moves the other player to the asker's screen", () => {
+    const before = by(game(), { type: 'setScreenSync', sync: 'separate' })
+    // Meanwhile the other player goes to the battle: together would take them back to the draft.
+    const battle = by(before, { type: 'setScreen', screen: 'battle' })
+    expect(replay('set_screen_sync', { sync: 'together' }, before, battle)).toBe('the table changed in the meantime')
+    expect((replay('set_screen_sync', { sync: 'together' }, before, before) as GameState).screenSync).toBe('together')
+  })
+
+  it('leaves out screens each on their own only when the other player changed the screen sync meantime', () => {
+    const before = game()
+    const separate = by(before, { type: 'setScreenSync', sync: 'separate' })
+    expect(replay('set_screen_sync', { sync: 'separate' }, before, separate)).toBe('the table changed in the meantime')
+    // Another change meantime is no reason to leave it out.
+    const ruled = by(before, { type: 'setRule', rule: 'boardLimit', on: false })
+    expect((replay('set_screen_sync', { sync: 'separate' }, before, ruled) as GameState).screenSync).toBe('separate')
+  })
+
   it("counts the players' screens as the table, since a new game sends them back to the draft", () => {
     const before = game()
     const battle = by(before, { type: 'setScreen', screen: 'battle' })
@@ -585,6 +671,8 @@ describe('replaying a setup tool on a table the other player changed', () => {
 })
 
 describe('aiGameSummary', () => {
+  const by = (state: GameState, action: Action) => applyAction(state, action, { ...ctx, seat: 'p2' })
+
   it('tells the settings, players and characters, but not where any card is', () => {
     const state = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
     state.log.push({ id: 1, at: 0, seat: 'p2', text: 'drew Vex', publicText: 'drew a character' })
@@ -605,7 +693,7 @@ describe('aiGameSummary', () => {
     const summary = aiGameSummary(state, 'p1')
     expect(summary).toContain('team_size 8,')
     expect(summary).toContain('Table rules: turnOrder on, boardLimit off, ownSideOnly on, defeatAtZero off.')
-    expect(summary).toContain('Turn marker: on.')
+    expect(summary).toContain('Turn marker: on, turn 1, p1 to play.')
     expect(summary).toContain(`Marker types (1 of at most ${MARKER_LIMITS.types}): [{"id":"${shield(state)}","name":"Shield","kind":"counter"}]`)
     expect(summary).toContain(`Trackers (1 of at most ${TRACKER_LIMITS.trackers}): [{"id":"${life(state)}","name":"Life","scope":"perPlayer","start":20}]`)
     expect(summary).not.toContain(card)
@@ -640,6 +728,32 @@ describe('aiGameSummary', () => {
       expect(summary).not.toContain(`"${card}"`)
       expect(summary).not.toContain(state.cards[card].id)
     }
+  })
+
+  it('tells the game number, the screen sync and which screen each player is on', () => {
+    let state = by(game(), { type: 'setScreenSync', sync: 'separate' })
+    state = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx)
+    state = by(state, { type: 'setScreen', screen: 'battle' })
+    const summary = aiGameSummary(state, 'p1')
+    expect(summary).toContain('Game number: 2.')
+    expect(summary).toContain('Screen sync: separate. Screens now: p1 draft, p2 battle.')
+  })
+
+  it('tells nothing of a card hidden from the asker, and no more to one seat than to the other', () => {
+    let state = configured()
+    state = applyAction(state, { type: 'setPile', pile: 'pile1', on: true, secret: true, name: 'Hand' }, ctx)
+    state = structuredClone(state)
+    // A card in the other player's secret pile and one in their team, with a marker and new values.
+    const [inPile, inTeam] = state.zones.pool.splice(0, 2)
+    state.zones['p2.pile1'].push(inPile)
+    state.zones['p2.team'].push(inTeam)
+    for (const id of [inPile, inTeam]) Object.assign(state.cards[id], { hp: 1, energy: 7, markers: { [shield(state)]: 3 } })
+    const summary = aiGameSummary(state, 'p1')
+    for (const id of [inPile, inTeam]) expect(summary).not.toContain(`"${id}"`)
+    expect(summary).not.toMatch(/"energy"|"markers"|p2\.pile1|p2\.team/)
+    // Only who is asking differs between the two seats' summaries.
+    const unmarked = (text: string) => text.replace(' (asking)', '')
+    expect(unmarked(aiGameSummary(state, 'p2'))).toBe(unmarked(summary))
   })
 
   it('quotes every name a player chose, so none can pose as part of the summary', () => {

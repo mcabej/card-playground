@@ -213,6 +213,7 @@ const tracker = (state: GameState, id: unknown) => state.trackers.find((t) => t.
  * | stop_turns         | yes: takes the count away                      | whole table                |
  * | rename_zone        | no                                             | its name                   |
  * | set_pile           | switched off or made open: its cards move      | whole table, else the pile |
+ * | set_screen_sync    | together: moves the other player's screen      | whole table, else the sync |
  */
 export const AI_TOOLS: AiTool[] = [
   {
@@ -561,6 +562,27 @@ export const AI_TOOLS: AiTool[] = [
     toAction: () => ({ action: { type: 'stopTurns' } }),
     takesAway: true,
   },
+  {
+    name: 'set_screen_sync',
+    description:
+      'Changes how the players go from the draft to the battle, now, for both players, keeping the table. ' +
+      `Choices: ${SYNCS_TEXT}. Changing to "together" also puts the other player on the screen the asking ` +
+      'player is on now (the game summary says who is on which); say so in your reply when that moves them. ' +
+      'Use new_game with screen_sync only when the player wants a new game.',
+    input_schema: {
+      type: 'object',
+      properties: { sync: { type: 'string', enum: [...SCREEN_SYNCS] } },
+      required: ['sync'],
+    },
+    toAction: (input) => {
+      if (!isOneOf(input.sync, SCREEN_SYNCS)) return { error: `sync must be one of ${SCREEN_SYNCS.join(', ')}` }
+      return { action: { type: 'setScreenSync', sync: input.sync } }
+    },
+    // Together moves the other player's screen, so it needs the table as the model saw it.
+    takesAway: (input) => input.sync === 'together',
+    // Otherwise, the sync as the model saw it: one the other player changed meantime is theirs to keep.
+    basis: (_input, state) => state.screenSync,
+  },
 ]
 
 function isOneOf(value: unknown, choices: readonly unknown[]): boolean {
@@ -638,9 +660,10 @@ function withoutBasis(input: Record<string, unknown>): Record<string, unknown> {
 }
 
 /**
- * What the AI is told about the game: only what both players already know. The settings, rules,
- * layout, marker types, trackers, characters and player names, but not where any card is, what any
- * pile holds, which markers a card has, or the log (which can name secret cards).
+ * What the AI is told about the game: only what both players already know. The game number, settings,
+ * rules, layout, screens, turn marker, marker types, trackers, characters and player names, but not
+ * where any card is, what any pile holds, which markers a card has, tracker values, results, saved
+ * scenarios, or the log (which can name secret cards). Its reply goes to both players.
  */
 export function aiGameSummary(state: GameState, asker: Seat): string {
   const players = SEATS.map((seat) => `${seat}: ${JSON.stringify(state.players[seat].name)}${seat === asker ? ' (asking)' : ''}`)
@@ -660,16 +683,20 @@ export function aiGameSummary(state: GameState, asker: Seat): string {
   })
   const markerTypes = state.markerTypes.map(({ id, name, kind }) => ({ id, name, kind }))
   const trackers = state.trackers.map(({ id, name, scope, start }) => ({ id, name, scope, start }))
+  // Both players see the screens and the turn marker, so they say nothing secret.
+  const screens = SEATS.map((seat) => `${seat} ${state.players[seat].screen}`).join(', ')
+  const marker = state.turnMarker
   return [
     'Current game:',
     `Players: ${players.join(', ')}`,
+    `Game number: ${state.gameNumber}.`,
     `Draft mode: ${state.mode} (${DRAFT_MODE_INFO[state.mode].name})`,
-    `Settings: ${settings.join(', ')}. Screen sync: ${state.screenSync}.`,
+    `Settings: ${settings.join(', ')}. Screen sync: ${state.screenSync}. Screens now: ${screens}.`,
     `Table rules: ${rules.join(', ')}.`,
     `Board rows in use, front to back: ${rows.join(', ')}.`,
     `Extra piles: ${piles.join('; ')}.`,
     `Zone names: ${JSON.stringify(state.zoneNames)}`,
-    `Turn marker: ${state.turnMarker ? 'on' : 'off'}.`,
+    `Turn marker: ${marker ? `on, turn ${marker.number}, ${marker.seat} to play` : 'off'}.`,
     `Marker types (${markerTypes.length} of at most ${MARKER_LIMITS.types}): ${JSON.stringify(markerTypes)}`,
     `Trackers (${trackers.length} of at most ${TRACKER_LIMITS.trackers}): ${JSON.stringify(trackers)}`,
     `Characters (${characters.length} of at most ${MAX_CHARACTERS}):`,
