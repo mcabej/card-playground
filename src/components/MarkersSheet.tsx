@@ -30,22 +30,19 @@ export function MarkersSheet({ state, dispatch, onClose }: Props) {
   const full = types.length >= MARKER_LIMITS.types
   const [name, setName] = useState('')
   const [kind, setKind] = useState<MarkerKind>('counter')
-  const [error, setError] = useState<string | null>(null)
-  const [renaming, setRenaming] = useState<{ id: string; name: string; error: string | null } | null>(null)
+  const [addRefused, setAddRefused] = useState(false)
+  const [renaming, setRenaming] = useState<{ id: string; name: string; refused: boolean } | null>(null)
   // The marker whose Remove was tapped once, waiting for Confirm.
   const [confirming, setConfirming] = useState<string | null>(null)
-  if (renaming && !types.some((t) => t.id === renaming.id)) setRenaming(null)
-  if (confirming && !types.some((t) => t.id === confirming)) setConfirming(null)
-  // A refusal ("There is already a marker called Shield") may stop being true once a name in the list
-  // changes, say the other player renames or removes Shield: clear it rather than leave it wrong.
-  // By names, not by the list itself: a room sends a new list with every move.
-  const names = types.map((t) => `${t.id}:${t.name}`).join('\n')
-  const [namesSeen, setNamesSeen] = useState(names)
-  if (namesSeen !== names) {
-    setNamesSeen(names)
-    setError(null)
-    if (renaming?.error) setRenaming({ ...renaming, error: null })
+  const addProblem = addRefused ? nameProblem(state, name) : null
+  const renameProblem = renaming?.refused ? nameProblem(state, renaming.name, renaming.id) : null
+  // Keep a refusal while the actual name is still taken. An unrelated marker rename changes nothing.
+  if (addRefused && !addProblem) setAddRefused(false)
+  if (renaming) {
+    if (!types.some((t) => t.id === renaming.id)) setRenaming(null)
+    else if (renaming.refused && !renameProblem) setRenaming({ ...renaming, refused: false })
   }
+  if (confirming && !types.some((t) => t.id === confirming)) setConfirming(null)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
@@ -55,21 +52,20 @@ export function MarkersSheet({ state, dispatch, onClose }: Props) {
 
   const add = (event: FormEvent) => {
     event.preventDefault()
-    const problem = nameProblem(state, name)
-    if (problem) return setError(problem)
-    setError(null)
-    dispatch({ type: 'addMarkerType', name: cleanMarkerName(name)!, kind })
+    const clean = cleanMarkerName(name)
+    if (!clean || nameTaken(state, clean)) return setAddRefused(true)
+    setAddRefused(false)
+    dispatch({ type: 'addMarkerType', name: clean, kind })
     setName('')
   }
 
   const rename = (event: FormEvent) => {
     event.preventDefault()
     if (!renaming) return
-    const type = types.find((t) => t.id === renaming.id)
-    if (cleanMarkerName(renaming.name) === type?.name) return setRenaming(null)
-    const problem = nameProblem(state, renaming.name, renaming.id)
-    if (problem) return setRenaming({ ...renaming, error: problem })
-    dispatch({ type: 'renameMarkerType', markerId: renaming.id, name: cleanMarkerName(renaming.name)! })
+    const clean = cleanMarkerName(renaming.name)
+    if (clean === types.find((t) => t.id === renaming.id)?.name) return setRenaming(null)
+    if (!clean || nameTaken(state, clean, renaming.id)) return setRenaming({ ...renaming, refused: true })
+    dispatch({ type: 'renameMarkerType', markerId: renaming.id, name: clean })
     setRenaming(null)
   }
 
@@ -103,7 +99,7 @@ export function MarkersSheet({ state, dispatch, onClose }: Props) {
                         value={renaming.name}
                         maxLength={MARKER_LIMITS.name}
                         autoFocus
-                        onChange={(event) => setRenaming({ ...renaming, name: event.target.value, error: null })}
+                        onChange={(event) => setRenaming({ ...renaming, name: event.target.value, refused: false })}
                       />
                       <button type="submit" className="btn btn-primary">
                         Save
@@ -112,7 +108,7 @@ export function MarkersSheet({ state, dispatch, onClose }: Props) {
                         Cancel
                       </button>
                     </form>
-                    {renaming.error && <p className="sheet-note markers-error" role="alert">{renaming.error}</p>}
+                    {renameProblem && <p className="sheet-note markers-error" role="alert">{renameProblem}</p>}
                   </li>
                 ) : confirming === type.id ? (
                   <li key={type.id} className="markers-row is-confirming">
@@ -147,7 +143,7 @@ export function MarkersSheet({ state, dispatch, onClose }: Props) {
                       className="btn"
                       onClick={() => {
                         setConfirming(null)
-                        setRenaming({ id: type.id, name: type.name, error: null })
+                        setRenaming({ id: type.id, name: type.name, refused: false })
                       }}
                     >
                       Rename
@@ -199,7 +195,7 @@ export function MarkersSheet({ state, dispatch, onClose }: Props) {
                     placeholder="Shield, Burn, Stunned…"
                     onChange={(event) => {
                       setName(event.target.value)
-                      setError(null)
+                      setAddRefused(false)
                     }}
                   />
                 </label>
@@ -220,7 +216,7 @@ export function MarkersSheet({ state, dispatch, onClose }: Props) {
                   </div>
                 </div>
                 <p className="sheet-hint">Each new marker gets the next free colour, so they look different on the cards.</p>
-                {error && <p className="sheet-note markers-error" role="alert">{error}</p>}
+                {addProblem && <p className="sheet-note markers-error" role="alert">{addProblem}</p>}
                 <button type="submit" className="btn btn-primary">
                   Add marker
                 </button>

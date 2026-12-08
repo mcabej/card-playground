@@ -18,7 +18,7 @@ interface Props {
   onClose: () => void
 }
 
-// The layout screen owns the rows: the table can't draw a third one yet.
+// The Layout sheet owns row count.
 const SHOWN = GAME_SETTINGS.filter((setting) => setting !== 'rowCount')
 
 /** A choice: a number, or null for "Board limit" (the team size only). */

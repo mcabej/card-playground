@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react'
 import {
   boardCount,
-  boardFull,
+  boardHasRoom,
   seatLayout,
   sharedPiles,
   zoneId,
@@ -150,11 +150,11 @@ function Piles({ piles, state, onSelect }: PilesProps) {
 function BoardCounts({ state, seat, opponent }: { state: GameState; seat: Seat; opponent: Seat }) {
   const side = (who: Seat, name: string) => {
     // As for your own: with the own-side rule off, you may be the one trying to place a card there.
-    const full = boardFull(state, who)
+    const full = !boardHasRoom(state, who)
     return (
       <span className={full ? 'is-full' : ''}>
         {name}: {onBoard(state, boardCount(state, who))} on the board
-        {full && ' · limit reached'}
+        {full && ' · no room left'}
       </span>
     )
   }

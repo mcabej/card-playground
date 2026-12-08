@@ -4,6 +4,10 @@ A shared online card table for prototyping our card game. It's built for an iPad
 
 The table enforces almost no rules. Players move cards between areas and change HP and energy by hand, the same way they would with paper cards. Rules get automated later, once they stop changing. It keeps a few table rules, each of which can be switched on or off (see **Table rules** below).
 
+Pick teams on **Draft**, then place characters and play on **Battle**. The buttons in the top bar switch screens. In **New game**, choose whether both players switch together or each on their own. The AI helper can change this during the game.
+
+The top bar menu (☰) opens the table's sheets. Tab stays inside an open sheet, and Escape closes it. Use **Cancel** to leave the card editor without saving. The **AI helper** opens beside the table so you can keep using it.
+
 **Undo** in the top bar (or Ctrl+Z / Cmd+Z) takes back your own last move, never the other player's.
 
 To try a design idea, tap a card and press **Edit card**. You can change its name, role, max HP, trait and abilities. The change applies to every copy of that character, for both players, and shows in the game log.
@@ -95,7 +99,7 @@ Keep score across games. **Results** in the menu (☰) has it all, for both play
 - A result keeps who won, the players' names then, the draft mode, the turn number (if turns are counted) and the characters each side had on the board and in Defeated.
 - The sheet lists the games, newest first, with the wins for each player and the draws, and a table per character: games, won, lost, drawn, and how often its cards ended up in Defeated. A game where both sides had the same character counts twice for it, once per side. If a winner's seat has another name now, it also shows wins by the name at the time.
 - **Remove last** takes back the newest result, for a mis-tap. **Clear all** asks once more first: **Keep them** takes its place and the red button appears to its left, so a double tap can't confirm it. If the results change before then, it stops asking and has to be tapped again. Both are moves, so Undo brings results back.
-- Both name the results the player saw (how many, and the newest one's number: every result and every correction gets a number no result had before), and the room refuses them if those changed first: the other player's new or corrected result is never cleared unseen, and the second tap of a double tap on **Remove last** removes nothing more. A refused one says so in the sheet, so the player knows every result was kept and can check the list and try again.
+- Both name the results the player saw. If those results have changed, the room refuses the change and the sheet asks you to check the list. Two taps on **Remove last** against the same list remove one result. Once the updated list appears, **Remove last** acts on that list.
 - A room keeps the last 50 results, and they go when the room is deleted after 3 hours idle.
 
 ## AI helper
@@ -104,7 +108,8 @@ Players can ask an AI (Claude) to change the game in plain words, for example "m
 
 - **AI helper** in the menu (☰) opens the chat beside the table (under it on an upright iPad), so you can watch the table change and keep playing while it is open. **Close** hides it; what you typed stays. Tap an example to start from it. On a computer, Enter sends and Shift+Enter starts a new line; on an iPad's on-screen keyboard, Return starts a new line and **Send** sends.
 - The first time you send, it asks for the passcode. This browser remembers it, so you enter it once; a wrong one is forgotten and asked for again, and **Forget passcode** at the top of the chat clears it. Practice alone has no room, so the helper only explains that it needs one.
-- It only sets the game up. It can change every setting (now, or as a new game), including the rows on each side; switch each table rule; switch the draft between both players going to the battle together or each on their own; rename any zone; switch the extra piles on or off and make each secret or open; add, rename and remove marker types (counter or tag) and trackers (per player or shared, with a starting value); start the turn marker with a chosen or random first player (only while it is off and nobody is on a board, and not in a request that began with it on, so it never moves the turn or gives energy in a game being played), or stop it; and edit, add, remove or replace characters. A new game or replacing the characters clears the table, as it does by hand.
+- It can change the settings, rows, rules, screen sync, zone names and piles. It can add, rename and remove marker types and trackers, and edit, add, remove or replace characters. A new game or replacing the characters clears the table.
+- The helper can stop counting turns. It can start turns with a chosen or random first player while the marker is off and both boards are empty. It can start turns once per game in a request, including in a fresh game it starts during that request.
 - It never plays. It can't see where cards are or what is in a pile, move or draft cards, put markers on cards, change HP, energy or a tracker's value, end a turn or set whose turn it is, roll dice, write notes or record who won. It can't save, load, rename or delete scenarios either. A marker type's colour and kind, and a tracker's start and scope, are set when it is added and can't be changed later, by hand or by the helper.
 - It is told what both players already know: the settings, rules, layout and zone names, which piles are secret, which screen each player is on, the turn marker, marker types, trackers (not their values), the characters, the players' names and the game number. Never where a card is, what a pile holds, the log, results or saved scenarios. Its replies go to both players.
 - Every change goes through the same checks as a player's. While the AI works, its changes stay on its own copy of the game; when it finishes, they all reach the table at once, after a line in the game log saying who asked. Moves made in the meantime stay, and the whole request is one undo step for the player who asked. A change that no longer fits (say its character was deleted meanwhile) is left out, and the reply says which. If the request fails, times out or is cut short, nothing changes.
@@ -152,7 +157,7 @@ Card ids never go back, not on undo, a new game, a card set or a scenario: a mov
 npm install
 npm run dev        # http://localhost:5173
 npm run dev:ipad   # same, but reachable from an iPad on the same Wi-Fi (use the Network URL it prints)
-npm test           # game model tests
+npm test           # game model, room protocol and app logic tests
 ```
 
 ## Playing together

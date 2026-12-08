@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   cleanZoneName,
   LAYOUT_LIMITS,
+  PILE_KINDS,
   ROW_COUNT_CHOICES,
   ROW_KINDS,
   rowsRemoved,
@@ -37,6 +38,8 @@ type Pending =
   | { kind: 'rows'; value: number; seen: SeenRowChange }
   | { kind: 'pile'; pile: SeatPileKind; change: PileChange; seen: SeenPileChange }
 type LayoutControl = 'rows' | PileKind
+const LAYOUT_CONTROLS: readonly LayoutControl[] = ['rows', ...PILE_KINDS]
+type LayoutFeedback = { kind: 'waiting'; id: number } | { kind: 'notice'; text: string }
 
 /** What each zone is for, beside its name field. The extra piles are named in their own section. */
 const ZONE_HINTS: Partial<Record<ZoneKind, string>> = {
@@ -55,20 +58,24 @@ const NAMED_KINDS = ZONE_KINDS.filter((kind) => ZONE_HINTS[kind] !== undefined)
 /** The table's layout for both players: how many rows, what each zone is called, and the extra piles. */
 export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
   const [pending, setPending] = useState<Pending | null>(null)
-  const [request, setRequest] = useState<{ id: number; where: LayoutControl } | null>(null)
-  const [notice, setNotice] = useState<{ where: LayoutControl; text: string } | null>(null)
+  const [feedback, setFeedback] = useState<Partial<Record<LayoutControl, LayoutFeedback>>>({})
+  let settled: typeof feedback | undefined
+  for (const where of LAYOUT_CONTROLS) {
+    const request = feedback[where]
+    if (request?.kind !== 'waiting') continue
+    const outcome = outcomeOf(request.id)
+    if (outcome !== 'waiting') {
+      settled ??= { ...feedback }
+      settled[where] = outcome === 'changed' ? undefined : { kind: 'notice', text: 'Change not applied. Check the table and try again.' }
+    }
+  }
   if (pending && !stillApplies(state, pending)) {
     setPending(null)
     const where = pending.kind === 'rows' ? 'rows' : pending.pile
-    setNotice({ where, text: 'The table changed before you confirmed. Choose again to see what would move now.' })
+    settled ??= { ...feedback }
+    settled[where] = { kind: 'notice', text: 'The table changed before you confirmed. Choose again to see what would move now.' }
   }
-  if (request) {
-    const outcome = outcomeOf(request.id)
-    if (outcome !== 'waiting') {
-      setRequest(null)
-      if (outcome !== 'changed') setNotice({ where: request.where, text: 'Change not applied. Check the table and try again.' })
-    }
-  }
+  if (settled) setFeedback(settled)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
@@ -81,11 +88,14 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
   const send = (where: LayoutControl, action: Action) => {
     setPending(null)
     const id = dispatch(action)
-    setRequest(id === null ? null : { id, where })
-    setNotice(id === null ? { where, text: 'Change not sent. Reconnect and try again.' } : null)
+    const next: LayoutFeedback = id === null ? { kind: 'notice', text: 'Change not sent. Reconnect and try again.' } : { kind: 'waiting', id }
+    setFeedback((previous) => ({ ...previous, [where]: next }))
+  }
+  const clearNotice = (where: LayoutControl) => {
+    setFeedback((previous) => previous[where]?.kind === 'notice' ? { ...previous, [where]: undefined } : previous)
   }
   const setRows = (value: number) => {
-    setNotice(null)
+    clearNotice('rows')
     if (value === state.rowCount) return setPending(null)
     const seen = seenRowChange(state, value)
     if (seen.p1 + seen.p2 > 0) return setPending({ kind: 'rows', value, seen })
@@ -93,7 +103,7 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
   }
 
   const setSeatPile = (pile: SeatPileKind, change: PileChange) => {
-    setNotice(null)
+    clearNotice(pile)
     // Switching on or making secret cannot move cards. Both controls preserve the other setting.
     if ('on' in change ? change.on : change.secret) return send(pile, { type: 'setPile', pile, ...change })
     const seen = seenPileChange(state, pile, change)
@@ -110,7 +120,10 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
   const rowNames = ROW_KINDS.slice(0, state.rowCount).map((kind) => state.zoneNames[kind])
   const pendingRows = pending?.kind === 'rows' ? pending.value : null
   const shownRows = pendingRows ?? state.rowCount
-  const noticeFor = (where: LayoutControl) => notice?.where === where ? <p className="sheet-note layout-notice" role="status">{notice.text}</p> : null
+  const noticeFor = (where: LayoutControl) => {
+    const status = feedback[where]
+    return status?.kind === 'notice' ? <p className="sheet-note layout-notice" role="status">{status.text}</p> : null
+  }
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
