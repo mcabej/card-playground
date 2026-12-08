@@ -37,6 +37,35 @@ describe('parseClientMessage', () => {
     })
   })
 
+  it('accepts settings in a new game and on their own, strictly in range', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    expect(action({ type: 'newGame', mode: 'sharedPool', slotsPerRow: 1, boardLimit: 10, teamSize: 20, startEnergy: 0, extra: 1 })).toEqual({
+      type: 'action',
+      action: { type: 'newGame', mode: 'sharedPool', slotsPerRow: 1, boardLimit: 10, teamSize: 20, startEnergy: 0 },
+    })
+    expect(action({ type: 'newGame', mode: 'sharedPool', teamSize: null })).toEqual({
+      type: 'action',
+      action: { type: 'newGame', mode: 'sharedPool', teamSize: null },
+    })
+    for (const bad of [{ slotsPerRow: 7 }, { boardLimit: 0 }, { teamSize: 21 }, { startEnergy: -1 }, { startEnergy: null }, { slotsPerRow: '3' }]) {
+      expect(action({ type: 'newGame', mode: 'sharedPool', ...bad })).toBeNull()
+    }
+    expect(action({ type: 'setSetting', setting: 'startEnergy', value: 3, extra: 1 })).toEqual({
+      type: 'action',
+      action: { type: 'setSetting', setting: 'startEnergy', value: 3 },
+    })
+    expect(action({ type: 'setSetting', setting: 'teamSize', value: null })).toEqual({
+      type: 'action',
+      action: { type: 'setSetting', setting: 'teamSize', value: null },
+    })
+    expect(action({ type: 'setSetting', setting: 'boardLimit', value: null })).toBeNull()
+    expect(action({ type: 'setSetting', setting: 'boardLimit', value: 11 })).toBeNull()
+    expect(action({ type: 'setSetting', setting: 'slotsPerRow', value: 2.5 })).toBeNull()
+    expect(action({ type: 'setSetting', setting: 'slotsPerRow' })).toBeNull()
+    expect(action({ type: 'setSetting', setting: 'gravity', value: 1 })).toBeNull()
+    expect(action({ type: 'setSetting', setting: 'toString', value: 1 })).toBeNull()
+  })
+
   it('accepts a table rule switch, and nothing loose', () => {
     expect(parse({ type: 'action', action: { type: 'setRule', rule: 'boardLimit', on: false, extra: 1 } })).toEqual({
       type: 'action',

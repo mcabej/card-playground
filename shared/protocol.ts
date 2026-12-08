@@ -8,6 +8,8 @@ import {
   cleanTrackerName,
   DIE_SIDES,
   DRAFT_MODES,
+  GAME_SETTINGS,
+  isSettingValue,
   MARKER_KINDS,
   MARKER_LIMITS,
   MAX_CHARACTERS,
@@ -22,6 +24,7 @@ import {
   TRACKER_SCOPES,
   type Action,
   type CharacterEdit,
+  type GameSetting,
   type GameState,
   type Seat,
   type ZoneId,
@@ -152,17 +155,24 @@ function parseAction(value: unknown): Action | null {
     case 'newGame': {
       const mode = DRAFT_MODES.find((m) => m === value.mode)
       if (!mode) return null
-      if (value.slotsPerRow !== undefined && !isInt(value.slotsPerRow, 1, 10)) return null
-      if (value.boardLimit !== undefined && !isInt(value.boardLimit, 1, 10)) return null
+      const settings: Partial<Record<GameSetting, number | null>> = {}
+      for (const setting of GAME_SETTINGS) {
+        if (value[setting] === undefined) continue
+        if (!isSettingValue(setting, value[setting])) return null
+        settings[setting] = value[setting]
+      }
       const screenSync = SCREEN_SYNCS.find((sync) => sync === value.screenSync)
       if (value.screenSync !== undefined && !screenSync) return null
       return {
         type: 'newGame',
         mode,
-        ...(value.slotsPerRow !== undefined ? { slotsPerRow: value.slotsPerRow as number } : {}),
-        ...(value.boardLimit !== undefined ? { boardLimit: value.boardLimit as number } : {}),
+        ...(settings as Omit<Extract<Action, { type: 'newGame' }>, 'type' | 'mode'>),
         ...(screenSync ? { screenSync } : {}),
       }
+    }
+    case 'setSetting': {
+      const setting = GAME_SETTINGS.find((s) => s === value.setting)
+      return setting && isSettingValue(setting, value.value) ? { type: 'setSetting', setting, value: value.value } : null
     }
     case 'setScreen': {
       const screen = SCREENS.find((s) => s === value.screen)

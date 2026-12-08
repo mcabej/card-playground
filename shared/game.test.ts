@@ -9,9 +9,17 @@ import {
   cardInSlot,
   cardName,
   createGame,
+  BOARD_LIMIT_CHOICES,
   draftDone,
+  draftSize,
   findZone,
+  GAME_SETTING_INFO,
+  GAME_SETTINGS,
   hasTurns,
+  SEATS,
+  SLOT_CHOICES,
+  START_ENERGY_CHOICES,
+  TEAM_SIZE_CHOICES,
   MARKER_COLORS,
   MARKER_LIMITS,
   DIE_SIDES,
@@ -25,6 +33,7 @@ import {
   type Action,
   type ActionContext,
   type CharacterEdit,
+  type GameSetting,
   type GameState,
 } from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
@@ -1731,6 +1740,256 @@ describe('dice, coin and random pick', () => {
     delete old.lastRandom
     expect(upgradeGame(old as unknown as GameState).lastRandom).toBeNull()
     const current = applyAction(sharedGame(), { type: 'flipCoin' }, ctx())
+    expect(upgradeGame(current)).toBe(current)
+  })
+})
+
+describe('settings', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  const set = (state: GameState, setting: GameSetting, value: number | null, at = ctx()) =>
+    applyAction(state, { type: 'setSetting', setting, value }, at)
+  const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+  /** `count` random picks from the shared pool, each by whoever holds the pick. */
+  const pick = (state: GameState, count: number) => {
+    for (let i = 0; i < count; i++) {
+      state = applyAction(state, { type: 'randomPick', seat: state.draftTurn }, ctx({ seat: state.draftTurn }))
+    }
+    return state
+  }
+
+  it('starts with no team size of its own and no starting energy', () => {
+    const state = sharedGame()
+    expect(state).toMatchObject({ teamSize: null, startEnergy: 0, boardLimit: 5 })
+    expect(draftSize(state)).toBe(5)
+    expect(Object.values(state.cards).every((card) => card.energy === 0)).toBe(true)
+  })
+
+  it('exports a name, description and range for each setting, and the choices in that range', () => {
+    expect(GAME_SETTINGS.every((s) => GAME_SETTING_INFO[s].name && GAME_SETTING_INFO[s].description)).toBe(true)
+    expect(SLOT_CHOICES).toEqual([1, 2, 3, 4, 5, 6])
+    expect(BOARD_LIMIT_CHOICES).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    expect(TEAM_SIZE_CHOICES.at(-1)).toBe(GAME_SETTING_INFO.teamSize.max)
+    expect(START_ENERGY_CHOICES[0]).toBe(0)
+  })
+
+  describe('starting energy', () => {
+    it('gives every card that energy in a new game, and says so in the log', () => {
+      const state = applyAction(sharedGame(), { type: 'newGame', mode: 'ownDecks', startEnergy: 2 }, ctx())
+      expect(state.startEnergy).toBe(2)
+      expect(Object.values(state.cards).every((card) => card.energy === 2)).toBe(true)
+      expect(state.log.at(-1)?.text).toBe('started a new game (own deck, 5 slots per row, 5 on the board, 2 starting energy)')
+      // A new character's cards too.
+      const added = applyAction(state, { type: 'addCharacter', def: quill, to: 'team' }, ctx())
+      expect(added.cards[added.zones['p1.team'][0]].energy).toBe(2)
+    })
+
+    it('resets a card to it, not to 0, back in a pool, a deck or with unkept choices', () => {
+      let state = applyAction(sharedGame(), { type: 'newGame', mode: 'sharedPool', startEnergy: 3 }, ctx())
+      const cardId = firstPoolCard(state)
+      state = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard' }, ctx())
+      state = applyAction(state, { type: 'adjustEnergy', cardId, delta: -3 }, ctx())
+      expect(state.cards[cardId].energy).toBe(0)
+      state = applyAction(state, { type: 'move', cardId, to: 'pool' }, ctx())
+      expect(state.cards[cardId].energy).toBe(3)
+
+      let keep = applyAction(sharedGame(), { type: 'newGame', mode: 'drawKeep', startEnergy: 1 }, ctx())
+      keep = applyAction(keep, { type: 'offer', seat: 'p1', count: 2 }, ctx())
+      const [kept, other] = keep.zones['p1.offer']
+      keep = applyAction(keep, { type: 'adjustEnergy', cardId: other, delta: 4 }, ctx())
+      keep = applyAction(keep, { type: 'move', cardId: kept, to: 'p1.team' }, ctx())
+      expect(keep.cards[other].energy).toBe(1)
+    })
+
+    it('mid-game, moves undrafted cards still at the old start and leaves drafted ones alone', () => {
+      let state = sharedGame()
+      const [drafted, touched] = state.zones.pool
+      state = applyAction(state, { type: 'move', cardId: drafted, to: 'p1.team' }, ctx())
+      // A pool card whose energy someone already changed keeps it.
+      state = applyAction(state, { type: 'adjustEnergy', cardId: touched, delta: 5 }, asP2)
+      state = set(state, 'startEnergy', 2, asP2)
+      expect(state.startEnergy).toBe(2)
+      expect(state.cards[drafted].energy).toBe(0)
+      expect(state.cards[touched].energy).toBe(5)
+      expect(state.zones.pool.filter((id) => id !== touched).every((id) => state.cards[id].energy === 2)).toBe(true)
+      expect(state.log.at(-1)).toMatchObject({ seat: 'p2', text: 'set the starting energy to 2' })
+      const decks = set(createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0), 'startEnergy', 1)
+      expect(decks.zones['p2.deck'].every((id) => decks.cards[id].energy === 1)).toBe(true)
+    })
+  })
+
+  describe('team size', () => {
+    it('ends the draft at the team size, not the board limit, and moves both players on then', () => {
+      let state = applyAction(sharedGame(), { type: 'newGame', mode: 'sharedPool', boardLimit: 2, teamSize: 3 }, ctx())
+      expect(state.log.at(-1)?.text).toBe('started a new game (take turns, 5 slots per row, 2 on the board, teams of 3)')
+      state = pick(state, 4)
+      expect(draftDone(state, 'p1')).toBe(false)
+      expect(state.players.p1.screen).toBe('draft')
+      state = pick(state, 2)
+      expect(SEATS.every((seat) => draftDone(state, seat))).toBe(true)
+      expect(state.players.p1.screen).toBe('battle')
+      // The board limit still caps the board: the third character waits in the team.
+      const [a, b, c] = state.zones['p1.team']
+      for (const cardId of [a, b]) state = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard' }, ctx())
+      expect(applyAction(state, { type: 'move', cardId: c, to: 'p1.vanguard' }, ctx())).toBe(state)
+    })
+
+    it('can be smaller than the board limit', () => {
+      let state = applyAction(sharedGame(), { type: 'newGame', mode: 'ownDecks', teamSize: 2, screenSync: 'separate' }, ctx())
+      state = applyAction(state, { type: 'draw', seat: 'p1', count: 2 }, ctx())
+      expect(state.players.p1.screen).toBe('battle')
+    })
+
+    it('keeps the draft size with the board limit rule off', () => {
+      let state = applyAction(sharedGame(), { type: 'newGame', mode: 'sharedPool', boardLimit: 2, teamSize: 3 }, ctx())
+      state = applyAction(state, { type: 'setRule', rule: 'boardLimit', on: false }, ctx())
+      state = pick(state, 4)
+      expect(draftDone(state, 'p1')).toBe(false)
+      state = pick(state, 2)
+      expect(draftDone(state, 'p1')).toBe(true)
+    })
+
+    it('mid-game, only moves where the draft ends: no screen change, nobody loses a card, and the pick passes on', () => {
+      let state = pick(sharedGame(), 3)
+      expect(state.draftTurn).toBe('p2')
+      // p1 has 2, p2 has 1. A team of 2 finishes p1's draft but not p2's, so the pick stays with p2.
+      state = set(state, 'teamSize', 2)
+      expect(draftDone(state, 'p1')).toBe(true)
+      expect(state.players.p1.screen).toBe('draft')
+      expect(state.log.at(-1)?.text).toBe('set the team size to 2')
+      // A team of 1 finishes both; nobody is sent to the battle by a setting.
+      state = set(state, 'teamSize', 1, asP2)
+      expect(SEATS.every((seat) => draftDone(state, seat))).toBe(true)
+      expect(state.zones['p1.team']).toHaveLength(2)
+      expect(SEATS.every((seat) => state.players[seat].screen === 'draft')).toBe(true)
+      // Back to following the board limit.
+      state = set(state, 'teamSize', null)
+      expect(state.teamSize).toBeNull()
+      expect(draftDone(state, 'p1')).toBe(false)
+      expect(state.log.at(-1)?.text).toBe('made the team size match the board limit (5)')
+    })
+
+    it('passes the pick from a player a smaller team size finishes', () => {
+      let state = pick(sharedGame(), 3)
+      // p2 holds the pick and makes two new characters for their own team: 3 against p1's 2.
+      for (let i = 0; i < 2; i++) state = applyAction(state, { type: 'addCharacter', def: quill, to: 'team' }, asP2)
+      expect(state.draftTurn).toBe('p2')
+      state = set(state, 'teamSize', 3)
+      expect(draftDone(state, 'p2')).toBe(true)
+      expect(draftDone(state, 'p1')).toBe(false)
+      expect(state.draftTurn).toBe('p1')
+    })
+  })
+
+  describe('board limit', () => {
+    it('mid-game, takes nobody off the board, refuses new arrivals over it, and moves the draft size with it', () => {
+      let state = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0)
+      state = applyAction(state, { type: 'setRule', rule: 'turnOrder', on: false }, ctx())
+      for (let i = 0; i < 3; i++) state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx())
+      const [a, b, c] = state.zones['p1.team']
+      for (const cardId of [a, b]) state = applyAction(state, { type: 'move', cardId, to: 'p1.vanguard' }, ctx())
+      state = set(state, 'boardLimit', 1, asP2)
+      expect(state.log.at(-1)?.text).toBe('set the board limit to 1')
+      expect(boardCount(state, 'p1')).toBe(2)
+      expect(applyAction(state, { type: 'move', cardId: c, to: 'p1.rearguard' }, ctx())).toBe(state)
+      expect(draftSize(state)).toBe(1)
+      expect(draftDone(state, 'p1')).toBe(true)
+      // A set team size stays put.
+      expect(draftSize(set(set(state, 'teamSize', 4), 'boardLimit', 8))).toBe(4)
+    })
+
+    it('takes the full new range in a new game', () => {
+      for (const [slotsPerRow, boardLimit] of [[1, 1], [6, 10]]) {
+        const state = applyAction(sharedGame(), { type: 'newGame', mode: 'sharedPool', slotsPerRow, boardLimit }, ctx())
+        expect(state).toMatchObject({ slotsPerRow, boardLimit })
+      }
+      // Out of range keeps the current value, as before.
+      const state = applyAction(sharedGame(), { type: 'newGame', mode: 'sharedPool', slotsPerRow: 7, boardLimit: 11, teamSize: 0, startEnergy: 11 }, ctx())
+      expect(state).toMatchObject({ slotsPerRow: 5, boardLimit: 5, teamSize: null, startEnergy: 0 })
+    })
+  })
+
+  describe('slots per row', () => {
+    // Player 1 has three cards in their Vanguard (slots 0, 2, 4) and one in their Rearguard (slot 3).
+    const setup = () => {
+      let state = applyAction(sharedGame(), { type: 'setRule', rule: 'turnOrder', on: false }, ctx())
+      state = applyAction(state, { type: 'setName', seat: 'p1', name: 'Josh' }, ctx())
+      const [a, b, c, d] = state.zones.pool
+      state = applyAction(state, { type: 'move', cardId: a, to: 'p1.vanguard', slot: 0 }, ctx())
+      state = applyAction(state, { type: 'move', cardId: b, to: 'p1.vanguard', slot: 2 }, ctx())
+      state = applyAction(state, { type: 'move', cardId: c, to: 'p1.vanguard', slot: 4 }, ctx())
+      state = applyAction(state, { type: 'move', cardId: d, to: 'p1.rearguard', slot: 3 }, ctx())
+      return { state, a, b, c, d }
+    }
+
+    it('mid-game, adds empty slots', () => {
+      const { state, c } = setup()
+      const next = set(state, 'slotsPerRow', 6)
+      expect(next.slotsPerRow).toBe(6)
+      expect(next.cards[c].slot).toBe(4)
+      expect(next.log.at(-1)?.text).toBe('set slots per row to 6')
+    })
+
+    it('mid-game, packs cards past the end into free slots in order, and sends what does not fit to its team', () => {
+      const { state, a, b, c, d } = setup()
+      const three = set(state, 'slotsPerRow', 3)
+      expect([a, b, c].map((id) => three.cards[id].slot)).toEqual([0, 2, 1])
+      expect(three.cards[d].slot).toBe(0)
+      expect(three.log.at(-1)?.text).toBe('set slots per row to 3')
+      const one = set(three, 'slotsPerRow', 1, asP2)
+      expect(one.zones['p1.vanguard']).toEqual([a])
+      // The one in slot 1 goes first, then slot 2: the order they sat in.
+      expect(one.zones['p1.team']).toEqual([c, b])
+      expect(one.cards[c]).not.toHaveProperty('slot')
+      expect(one.zones['p1.rearguard']).toEqual([d])
+      expect(boardCount(one, 'p1')).toBe(2)
+      const text = `set slots per row to 1 (no room left: moved ${cardName(one, c)} to Josh's Team, ${cardName(one, b)} to Josh's Team)`
+      expect(viewFor(one, 'p1').log.at(-1)?.text).toBe(text)
+      expect(viewFor(one, 'p2').log.at(-1)?.text).toBe(text)
+      expect(viewFor(one, 'p2').cards[b].hidden).toBe(true)
+    })
+  })
+
+  it('keeps every setting through a card set, and fills cards with the starting energy', () => {
+    let state = applyAction(sharedGame(), { type: 'newGame', mode: 'ownDecks', slotsPerRow: 2, boardLimit: 7, teamSize: 4, startEnergy: 1 }, ctx())
+    state = applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx())
+    expect(state).toMatchObject({ slotsPerRow: 2, boardLimit: 7, teamSize: 4, startEnergy: 1 })
+    expect(Object.values(state.cards).every((card) => card.energy === 1)).toBe(true)
+    // A new game keeps them unless changed, and can unset the team size.
+    state = applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx())
+    expect(state).toMatchObject({ teamSize: 4, startEnergy: 1 })
+    expect(applyAction(state, { type: 'newGame', mode: 'sharedPool', teamSize: null }, ctx()).teamSize).toBeNull()
+  })
+
+  it('refuses an unknown setting, a value out of range or not whole, null for anything but the team size, or no change', () => {
+    const state = sharedGame()
+    expect(set(state, 'gravity' as GameSetting, 3)).toBe(state)
+    expect(set(state, 'toString' as GameSetting, 3)).toBe(state)
+    for (const [setting, value] of [
+      ['slotsPerRow', 0],
+      ['slotsPerRow', 7],
+      ['boardLimit', 11],
+      ['teamSize', 0],
+      ['teamSize', 21],
+      ['startEnergy', -1],
+      ['startEnergy', 11],
+      ['startEnergy', 1.5],
+      ['slotsPerRow', null],
+      ['startEnergy', null],
+      ['slotsPerRow', 5],
+      ['teamSize', null],
+    ] as const) {
+      expect(set(state, setting, value)).toBe(state)
+    }
+    expect(applyAction(state, { type: 'setSetting', setting: 'boardLimit', value: '3' } as unknown as Action, ctx())).toBe(state)
+  })
+
+  it('fills in the settings for a game saved before they existed', () => {
+    const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
+    delete old.teamSize
+    delete old.startEnergy
+    const state = upgradeGame(old as unknown as GameState)
+    expect(state).toMatchObject({ teamSize: null, startEnergy: 0 })
+    const current = set(sharedGame(), 'teamSize', 3)
     expect(upgradeGame(current)).toBe(current)
   })
 })

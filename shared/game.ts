@@ -177,12 +177,63 @@ export function isRowZone(zone: ZoneId): boolean {
   return kind === 'vanguard' || kind === 'rearguard'
 }
 
-export const SLOT_CHOICES = [3, 4, 5] as const
+/** Numbers a designer can turn without code. Each can be set for a new game, or mid-game by `setSetting`. */
+export type GameSetting = 'slotsPerRow' | 'boardLimit' | 'teamSize' | 'startEnergy'
+export const GAME_SETTINGS: readonly GameSetting[] = ['slotsPerRow', 'boardLimit', 'teamSize', 'startEnergy']
+
+/**
+ * What each setting is called, what it does, and its range. The model has no reason to limit the
+ * rows or the board more than this; the caps only keep the table usable on a screen.
+ */
+export const GAME_SETTING_INFO: Record<GameSetting, { name: string; description: string; min: number; max: number }> = {
+  slotsPerRow: {
+    name: 'Slots per row',
+    description: 'How many slots each Vanguard and Rearguard row has.',
+    min: 1,
+    max: 6,
+  },
+  boardLimit: {
+    name: 'Characters on the board',
+    description: 'Most characters one player can have on the board at once, while the board limit rule is on.',
+    min: 1,
+    max: 10,
+  },
+  teamSize: {
+    name: 'Team size',
+    description: 'How many characters each player drafts. Unset, it is the same as the board limit.',
+    min: 1,
+    max: 20,
+  },
+  startEnergy: {
+    name: 'Starting energy',
+    description: 'The energy every card starts with, and goes back to in a pool or deck.',
+    min: 0,
+    max: 10,
+  },
+}
+
+/** Every whole number a setting can take, for a picker. */
+const settingChoices = (setting: GameSetting): readonly number[] => {
+  const { min, max } = GAME_SETTING_INFO[setting]
+  return Array.from({ length: max - min + 1 }, (_, i) => min + i)
+}
+
+export const SLOT_CHOICES = settingChoices('slotsPerRow')
 export const DEFAULT_SLOTS_PER_ROW = 5
 
 /** How many characters one player can have on the board (Vanguard + Rearguard) at once. */
-export const BOARD_LIMIT_CHOICES = [3, 4, 5, 6] as const
+export const BOARD_LIMIT_CHOICES = settingChoices('boardLimit')
 export const DEFAULT_BOARD_LIMIT = 5
+
+export const TEAM_SIZE_CHOICES = settingChoices('teamSize')
+export const START_ENERGY_CHOICES = settingChoices('startEnergy')
+
+/** Whether `value` is a value `setting` can take. A team size may also be null: the same as the board limit. */
+export function isSettingValue(setting: GameSetting, value: unknown): value is number | null {
+  if (value === null) return setting === 'teamSize'
+  const { min, max } = GAME_SETTING_INFO[setting]
+  return isIntBetween(value, min, max)
+}
 
 /** How the draft works for this game: one shared pool, or a full copy of every character per player. */
 export type DraftMode = 'sharedPool' | 'drawKeep' | 'ownDecks'
@@ -292,6 +343,10 @@ export interface GameState {
   slotsPerRow: number
   /** Most characters one player can have in their Vanguard and Rearguard together. */
   boardLimit: number
+  /** How many characters each player drafts, or null for the same as `boardLimit`. Use `draftSize`. */
+  teamSize: number | null
+  /** The energy every card starts with, and goes back to in a pool or deck. */
+  startEnergy: number
   /** Whose pick it is in a "Take turns" draft. Only that player can take a card from the pool. */
   draftTurn: Seat
   screenSync: ScreenSync
@@ -322,7 +377,17 @@ export type Action =
   | { type: 'draw'; seat: Seat; count: number }
   /** Draw & keep: deal `count` random pool cards to the player's choices. */
   | { type: 'offer'; seat: Seat; count: number }
-  | { type: 'newGame'; mode: DraftMode; slotsPerRow?: number; boardLimit?: number; screenSync?: ScreenSync }
+  | {
+      type: 'newGame'
+      mode: DraftMode
+      slotsPerRow?: number
+      boardLimit?: number
+      teamSize?: number | null
+      startEnergy?: number
+      screenSync?: ScreenSync
+    }
+  /** Change one setting mid-game, keeping the table. `value` null is only for a team size: the same as the board limit. */
+  | { type: 'setSetting'; setting: GameSetting; value: number | null }
   | { type: 'setName'; seat: Seat; name: string }
   /** Rewrite a character. Every card of that character changes, for both players. */
   | { type: 'editCharacter'; defId: string; def: CharacterEdit }
@@ -379,6 +444,8 @@ export interface GameOptions {
   mode: DraftMode
   slotsPerRow?: number
   boardLimit?: number
+  teamSize?: number | null
+  startEnergy?: number
   screenSync?: ScreenSync
   rules?: TableRules
   markerTypes?: MarkerType[]
@@ -389,11 +456,14 @@ export interface GameOptions {
 
 export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
   const { mode, slotsPerRow = DEFAULT_SLOTS_PER_ROW, boardLimit = DEFAULT_BOARD_LIMIT, screenSync = 'together' } = options
+  const { teamSize = null, startEnergy = 0 } = options
   const names = options.names ?? { p1: { name: 'Player 1' }, p2: { name: 'Player 2' } }
   const state: GameState = {
     mode,
     slotsPerRow,
     boardLimit,
+    teamSize,
+    startEnergy,
     draftTurn: 'p1',
     screenSync,
     rules: { ...(options.rules ?? DEFAULT_RULES) },
@@ -436,10 +506,15 @@ export function upgradeGame(state: GameState): GameState {
     Array.isArray(old.markerTypes) &&
     Array.isArray(old.trackers) &&
     old.turnMarker !== undefined &&
-    old.lastRandom !== undefined
+    old.lastRandom !== undefined &&
+    old.teamSize !== undefined &&
+    old.startEnergy !== undefined
   if (current && SEATS.every((seat) => old.players[seat].screen)) return state
   const next = structuredClone(state)
   next.screenSync ??= 'together'
+  // Older games drafted as many as the board limit, and every card started with no energy.
+  next.teamSize ??= null
+  next.startEnergy ??= 0
   next.markerTypes ??= []
   next.trackers ??= []
   next.turnMarker ??= null
@@ -475,6 +550,7 @@ function passPickFromFinishedDrafter(state: GameState) {
  */
 const NOT_DRAFT_MOVES = new Set<Action['type']>([
   'newGame',
+  'setSetting',
   'setScreen',
   'setScreenSync',
   'setRule',
@@ -811,12 +887,17 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const slotsPerRow = SLOT_CHOICES.find((n) => n === action.slotsPerRow) ?? state.slotsPerRow
       const boardLimit = BOARD_LIMIT_CHOICES.find((n) => n === action.boardLimit) ?? state.boardLimit
       const screenSync = SCREEN_SYNCS.find((sync) => sync === action.screenSync) ?? state.screenSync
+      // Left out or out of range keeps the current value, like the others. Null is a team size of "same as the board limit".
+      const teamSize = action.teamSize !== undefined && isSettingValue('teamSize', action.teamSize) ? action.teamSize : state.teamSize
+      const startEnergy = isSettingValue('startEnergy', action.startEnergy) ? (action.startEnergy as number) : state.startEnergy
       const fresh = createGame(
         Object.values(state.defs),
         {
           mode: action.mode,
           slotsPerRow,
           boardLimit,
+          teamSize,
+          startEnergy,
           screenSync,
           rules: state.rules,
           markerTypes: state.markerTypes,
@@ -827,7 +908,49 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       )
       Object.assign(state, fresh, { log: state.log })
       const modeName = DRAFT_MODE_INFO[action.mode].name.toLowerCase()
-      log(state, ctx, `started a new game (${modeName}, ${slotsPerRow} slots per row, ${boardLimit} on the board)`)
+      // Settings still at their defaults go unmentioned, so the usual line stays short.
+      const extras = [
+        ...(teamSize !== null ? [`teams of ${teamSize}`] : []),
+        ...(startEnergy > 0 ? [`${startEnergy} starting energy`] : []),
+      ]
+      const settings = [`${slotsPerRow} slots per row`, `${boardLimit} on the board`, ...extras].join(', ')
+      log(state, ctx, `started a new game (${modeName}, ${settings})`)
+      return true
+    }
+
+    case 'setSetting': {
+      const { setting, value } = action
+      if (!GAME_SETTINGS.includes(setting) || !isSettingValue(setting, value) || state[setting] === value) return false
+      if (setting === 'teamSize') {
+        // Only where the draft ends moves. Nobody loses a character when it goes down, and a player
+        // already in the battle can go back to the draft for more when it goes up.
+        state.teamSize = value
+        log(state, ctx, value === null ? `made the team size match the board limit (${state.boardLimit})` : `set the team size to ${value}`)
+        return true
+      }
+      const number = value as number
+      if (setting === 'boardLimit') {
+        // Like turning the board limit rule back on: nobody over the new limit is taken off the board,
+        // only new arrivals wait for a place. With no team size set, the draft now ends at the new limit too.
+        state.boardLimit = number
+        log(state, ctx, `set the board limit to ${number}`)
+      } else if (setting === 'startEnergy') {
+        // Cards not drafted yet are as good as new, so those still at the old start take the new one.
+        // A drafted card keeps its energy: its game has started. Like a full-HP card when a character's HP is edited.
+        for (const zone of ALL_ZONES) {
+          if (!isDraftSource(zone) && zoneKind(zone) !== 'deck') continue
+          for (const id of state.zones[zone]) {
+            if (state.cards[id].energy === state.startEnergy) state.cards[id].energy = number
+          }
+        }
+        state.startEnergy = number
+        log(state, ctx, `set the starting energy to ${number}`)
+      } else {
+        const benched = setSlotsPerRow(state, number)
+        // Cards in a row are face up to both players, so naming them gives nothing away.
+        const moved = benched.map((id) => `${cardName(state, id)} to ${zoneLabel(state, findZone(state, id)!)}`)
+        log(state, ctx, `set slots per row to ${number}${moved.length > 0 ? ` (no room left: moved ${moved.join(', ')})` : ''}`)
+      }
       return true
     }
 
@@ -910,8 +1033,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         taken[def.id] = def
         defs.push(def)
       }
-      const { mode, slotsPerRow, boardLimit, screenSync, rules, markerTypes, trackers } = state
-      const options = { mode, slotsPerRow, boardLimit, screenSync, rules, markerTypes, trackers }
+      const { mode, slotsPerRow, boardLimit, teamSize, startEnergy, screenSync, rules, markerTypes, trackers } = state
+      const options = { mode, slotsPerRow, boardLimit, teamSize, startEnergy, screenSync, rules, markerTypes, trackers }
       const fresh = createGame(defs, { ...options, names: state.players }, ctx.random)
       Object.assign(state, fresh, { log: state.log })
       const name = cleanSetName(action.name)
@@ -1183,14 +1306,20 @@ export function draftedCount(state: GameState, seat: Seat): number {
   return boardCount(state, seat) + state.zones[zoneId(seat, 'team')].length
 }
 
+/** How many characters each player drafts: the team size, or the board limit while no team size is set. */
+export function draftSize(state: GameState): number {
+  return state.teamSize ?? state.boardLimit
+}
+
 /**
- * A player's draft is done once they have enough characters to fill the board, or nothing is left to take.
- * With the board limit rule off the limit still sets the team size for the draft, so the draft ends
- * as it always did; players who want more can go back to the draft and keep taking cards.
+ * A player's draft is done once they have a full team (`draftSize`), or nothing is left to take.
+ * The board limit rule doesn't change it: with the rule off and no team size set, the limit still
+ * sets the size of the draft, so it ends as it always did; players who want more can go back to the
+ * draft and keep taking cards. A team bigger than the board limit simply keeps the rest off the board.
  */
 export function draftDone(state: GameState, seat: Seat): boolean {
   const left = state.zones[reserveZone(state.mode, seat)].length + state.zones[zoneId(seat, 'offer')].length
-  return draftedCount(state, seat) >= state.boardLimit || left === 0
+  return draftedCount(state, seat) >= draftSize(state) || left === 0
 }
 
 /** The card locked into a row slot, if any. */
@@ -1203,6 +1332,33 @@ export function firstFreeSlot(state: GameState, zone: ZoneId): number | null {
     if (!cardInSlot(state, zone, slot)) return slot
   }
   return null
+}
+
+/**
+ * Gives every row `count` slots. More slots just adds empty ones. With fewer, each card left past
+ * the end of a row takes the row's first free slot, in their order, so the board keeps as many as
+ * it can; one that no longer fits goes to its owner's team, where they can play it again.
+ * Returns the cards that went to a team.
+ */
+function setSlotsPerRow(state: GameState, count: number): string[] {
+  state.slotsPerRow = count
+  const benched: string[] = []
+  for (const zone of ALL_ZONES.filter(isRowZone)) {
+    const outside = state.zones[zone].filter((id) => state.cards[id].slot! >= count)
+    outside.sort((a, b) => state.cards[a].slot! - state.cards[b].slot!)
+    for (const id of outside) {
+      const slot = firstFreeSlot(state, zone)
+      if (slot !== null) {
+        state.cards[id].slot = slot
+        continue
+      }
+      removeFrom(state.zones[zone], id)
+      delete state.cards[id].slot
+      state.zones[zoneId(zoneOwner(zone)!, 'team')].push(id)
+      benched.push(id)
+    }
+  }
+  return benched
 }
 
 export function cardName(state: GameState, cardId: string): string {
@@ -1220,19 +1376,19 @@ export function zoneLabel(state: GameState, zone: ZoneId): string {
 /** Makes a fresh card of a character at the end of a zone. */
 function addCard(state: GameState, def: CharacterDef, zone: ZoneId): string {
   const id = `c${state.nextId++}`
-  state.cards[id] = { id, defId: def.id, hp: def.hp, energy: 0 }
+  state.cards[id] = { id, defId: def.id, hp: def.hp, energy: state.startEnergy }
   state.zones[zone].push(id)
   return id
 }
 
 /**
- * Puts a card at the end of the pool or a deck as good as new: full HP, no energy, no markers.
+ * Puts a card at the end of the pool or a deck as good as new: full HP, starting energy, no markers.
  * Every way back into a pool or deck goes through here, so nothing carries over to whoever draws it next.
  */
 function putInReserve(state: GameState, cardId: string, zone: ZoneId) {
   const card = state.cards[cardId]
   card.hp = state.defs[card.defId].hp
-  card.energy = 0
+  card.energy = state.startEnergy
   delete card.markers
   delete card.slot
   state.zones[zone].push(cardId)
