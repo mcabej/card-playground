@@ -589,7 +589,7 @@ export type Action =
   | { type: 'adjustHp'; cardId: string; delta: number }
   | { type: 'adjustEnergy'; cardId: string; delta: number }
   | { type: 'randomPick'; seat: Seat }
-  /** Own deck: take `count` cards from the top of the player's deck into their team. Not in Draw & keep. */
+  /** Own deck only: take `count` cards from the top of the player's deck into their team. */
   | { type: 'draw'; seat: Seat; count: number }
   /** Draw & keep: deal `count` random pool cards to the player's choices. */
   | { type: 'offer'; seat: Seat; count: number }
@@ -676,6 +676,15 @@ export interface ActionContext {
 
 /** How many log lines a game keeps. Older ones are dropped. */
 export const MAX_LOG = 200
+
+/**
+ * Longest log line, in each player's words, so a full log has a known size. A list of names shows the
+ * first few (`nameList`), which keeps every line the game writes under it; anything longer is cut.
+ */
+export const LOG_LINE_MAX = 500
+
+/** How many names a log line lists before "and 3 more". */
+const LIST_NAMES_SHOWN = 5
 const MERGE_WINDOW_MS = 8000
 
 /** Longest player name. */
@@ -751,8 +760,9 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
 }
 
 /**
- * Fills in fields added since a game was saved, so a room created by an older version still loads.
- * Returns the same object when nothing was missing.
+ * Fills in fields added since a game was saved, so a room created by an older version still loads,
+ * cleans names stored before they were single lines, and places cards left in a zone the table does
+ * not use. Returns the same object when there was nothing to do.
  */
 export function upgradeGame(state: GameState): GameState {
   const old = state as Partial<GameState> & Pick<GameState, 'players'>
@@ -776,7 +786,7 @@ export function upgradeGame(state: GameState): GameState {
   // Names stored before they were single lines are cleaned too (`oneLine`), so none reaches the log
   // or the AI helper's summary, and the table still saves as a scenario.
   const namesClean = () => gameNames(state).every((name) => typeof name !== 'string' || oneLine(name) === name)
-  if (current && SEATS.every((seat) => old.players[seat].screen) && namesClean()) return state
+  if (current && SEATS.every((seat) => old.players[seat].screen) && namesClean() && !hasStrandedCards(state)) return state
   const next = structuredClone(state)
   next.screenSync ??= 'together'
   // Older games had the Vanguard and Rearguard, the zones' first names and no extra piles.
@@ -799,7 +809,45 @@ export function upgradeGame(state: GameState): GameState {
   next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
   cleanGameNames(next)
+  // Cards a draft mode, row count or pile setup of an older version left in a zone the table does
+  // not use come back to where players see them: no screen shows such a zone, and no move takes
+  // cards out of one. Only the room's own state changes, so a reload finds nothing left to place.
+  if (hasStrandedCards(next)) {
+    next.zones = placeCards(next)
+    for (const zone of ALL_ZONES) {
+      if (!isRowZone(zone)) for (const id of next.zones[zone]) delete next.cards[id].slot
+    }
+  }
   return next
+}
+
+/** Whether any card is in a zone the table does not use, which only a room saved by an older version can have. */
+function hasStrandedCards(state: GameState): boolean {
+  return ALL_ZONES.some((zone) => state.zones[zone].length > 0 && !zoneInUse(state, zone))
+}
+
+/**
+ * Each zone's card ids, with every card in a zone the table does not use placed where the game puts
+ * cards it takes back: from a draft zone (pool, deck, choices) to their player's pool or deck, as
+ * unkept choices go; from anywhere else to their owner's team, as from a row or pile taken away.
+ * A card in the pool has no owner: with a set per player it goes to a player short of that character.
+ * Placed cards go at the end, so a deck's top cards stay as they were. A card keeps any slot it had.
+ */
+export function placeCards(state: GameState): Record<ZoneId, string[]> {
+  const zones = Object.fromEntries(ALL_ZONES.map((zone) => [zone, zoneInUse(state, zone) ? [...state.zones[zone]] : []])) as Record<ZoneId, string[]>
+  for (const zone of ALL_ZONES) {
+    if (zoneInUse(state, zone)) continue
+    for (const id of state.zones[zone]) {
+      const defId = state.cards[id].defId
+      const held = (seat: Seat) =>
+        ALL_ZONES.filter((z) => zoneOwner(z) === seat).reduce((n, z) => n + zones[z].filter((c) => state.cards[c].defId === defId).length, 0)
+      const seat = zoneOwner(zone) ?? (held('p2') < held('p1') ? 'p2' : 'p1')
+      const kind = zoneKind(zone)
+      const draft = kind === 'pool' || kind === 'deck' || kind === 'offer'
+      zones[draft ? reserveZone(state.mode, seat) : zoneId(seat, 'team')].push(id)
+    }
+  }
+  return zones
 }
 
 /** Returns the next state, or the same object when the action changes nothing. */
@@ -1216,14 +1264,13 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     case 'draw': {
       if (action.seat !== ctx.seat) return false
       // Draw is "Own deck"'s. In "Draw & keep" the deck is a hidden pool, reached only by `offer`:
-      // drawing straight into the team would skip choosing. A "Take turns" game uses no deck, but
-      // a room saved earlier may have cards in one, and drawing is the only way out of it.
-      if (state.mode === 'drawKeep') return false
+      // drawing straight into the team would skip choosing. "Take turns" uses no deck at all.
+      if (state.mode !== 'ownDecks') return false
       const deck = state.zones[zoneId(action.seat, 'deck')]
       const drawn = deck.splice(0, Math.max(0, action.count))
       if (drawn.length === 0) return false
       state.zones[zoneId(action.seat, 'team')].push(...drawn)
-      log(state, ctx, `drew ${drawn.map((id) => cardName(state, id)).join(', ')}`, {
+      log(state, ctx, `drew ${nameList(drawn.map((id) => cardName(state, id)))}`, {
         publicText: `drew ${drawn.length === 1 ? 'a character' : `${drawn.length} characters`}`,
       })
       return true
@@ -1310,12 +1357,12 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         // Like slots: cards in a row are face up to both players, so naming them gives nothing away.
         const moved = benched.map((id) => `${cardName(state, id)} to ${zoneLabel(state, findZone(state, id)!)}`)
         const rows = number === 1 ? '1 row' : `${number} rows`
-        log(state, ctx, `set the board to ${rows}${moved.length > 0 ? ` (row taken away: moved ${moved.join(', ')})` : ''}`)
+        log(state, ctx, `set the board to ${rows}${moved.length > 0 ? ` (row taken away: moved ${nameList(moved)})` : ''}`)
       } else {
         const benched = setSlotsPerRow(state, number)
         // Cards in a row are face up to both players, so naming them gives nothing away.
         const moved = benched.map((id) => `${cardName(state, id)} to ${zoneLabel(state, findZone(state, id)!)}`)
-        log(state, ctx, `set slots per row to ${number}${moved.length > 0 ? ` (no room left: moved ${moved.join(', ')})` : ''}`)
+        log(state, ctx, `set slots per row to ${number}${moved.length > 0 ? ` (no room left: moved ${nameList(moved)})` : ''}`)
       }
       return true
     }
@@ -1472,7 +1519,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         state.zones[zoneId(seat, 'team')].push(...ids)
         const team = zoneLabel(state, zoneId(seat, 'team'))
         // Only a pile both players could see has its cards named, so nothing secret is named to anyone.
-        const what = before.secret ? (ids.length === 1 ? '1 character' : `${ids.length} characters`) : ids.map((id) => cardName(state, id)).join(', ')
+        const what = before.secret ? (ids.length === 1 ? '1 character' : `${ids.length} characters`) : nameList(ids.map((id) => cardName(state, id)))
         moved.push(`${what} to ${team}`)
       }
       state.piles[pile] = { on, secret }
@@ -1685,7 +1732,7 @@ function defeatAtZero(state: GameState, cardId: string) {
   const defeated = zoneId(owner, 'defeated')
   state.zones[defeated].push(cardId)
   const line = state.log.at(-1)!
-  line.text += `, moved to ${zoneLabel(state, defeated)}`
+  line.text = capLine(`${line.text}, moved to ${zoneLabel(state, defeated)}`)
   delete line.merge
 }
 
@@ -1699,7 +1746,7 @@ function giveTurnEnergy(state: GameState): string {
   const ids = rowsInUse(state, state.turnMarker!.seat).flatMap((zone) => state.zones[zone])
   if (amount === 0 || ids.length === 0) return ''
   for (const id of ids) state.cards[id].energy += amount
-  return ` (+${amount} energy: ${ids.map((id) => cardName(state, id)).join(', ')})`
+  return ` (+${amount} energy: ${nameList(ids.map((id) => cardName(state, id)))})`
 }
 
 /** What `seat` has on the board rows in use and in their Defeated pile, by character name. */
@@ -2019,23 +2066,18 @@ export function viewFor(state: GameState, viewer: Seat): GameState {
  * shared piles are open to everyone and every other zone belongs to one player, unless the own-side rule is off.
  */
 export function canUseZone(state: GameState, zone: ZoneId, seat: Seat): boolean {
-  return zoneInUse(state, zone) && onSide(state, zone, seat)
-}
-
-/** Whether this zone is on `seat`'s side: shared, theirs, or anyone's with the own-side rule off. */
-function onSide(state: GameState, zone: ZoneId, seat: Seat): boolean {
+  if (!zoneInUse(state, zone)) return false
   const owner = zoneOwner(zone)
   return owner === null || owner === seat || !state.rules.ownSideOnly
 }
 
 /**
- * Whether `seat` may take cards out of this zone: one on their side, but never a card face down to
+ * Whether `seat` may take cards out of this zone: as `canUseZone`, but never a card face down to
  * them, not even from their own deck. Cards leave a deck only by Draw or Draw & keep. A zone not in
- * use still gives its cards up: a room saved before a draft mode kept to its own zones can have
- * cards in one (choices dealt in "Take turns"), and they must not be stuck there.
+ * use holds no cards (`upgradeGame` places any an older room left there), so it gives none either.
  */
 function canTakeFrom(state: GameState, zone: ZoneId, seat: Seat): boolean {
-  return onSide(state, zone, seat) && !isSecretFrom(state, zone, seat)
+  return canUseZone(state, zone, seat) && !isSecretFrom(state, zone, seat)
 }
 
 /**
@@ -2241,7 +2283,7 @@ function logCount(state: GameState, ctx: ActionContext, cardId: string, field: s
 function logChange(state: GameState, ctx: ActionContext, key: string, subject: string, before: number, after: number, publicText?: string) {
   const last = state.log.at(-1)
   if (last?.merge?.key === key && last.seat === ctx.seat && ctx.now - last.at < MERGE_WINDOW_MS) {
-    last.text = `${subject} ${last.merge.from} → ${after}`
+    last.text = capLine(`${subject} ${last.merge.from} → ${after}`)
     last.at = ctx.now
     return
   }
@@ -2279,9 +2321,24 @@ export function logToText(state: GameState, viewer: Seat, formatTime: (at: numbe
     .join('\n')
 }
 
+/** "Aldric, Marla, Bo", or the first few and "and 7 more" for a long list, so a log line stays short. */
+function nameList(names: readonly string[]): string {
+  const shown = names.slice(0, LIST_NAMES_SHOWN).join(', ')
+  return names.length > LIST_NAMES_SHOWN ? `${shown} and ${names.length - LIST_NAMES_SHOWN} more` : shown
+}
+
+/** A log line cut to `LOG_LINE_MAX`, ending in "…" when cut, never in half a character. */
+function capLine(text: string): string {
+  if (text.length <= LOG_LINE_MAX) return text
+  const cut = text.slice(0, LOG_LINE_MAX - 1)
+  return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`
+}
+
 function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText' | 'note'> = {}) {
   const id = (state.log.at(-1)?.id ?? 0) + 1
-  state.log.push({ id, at: ctx.now, seat: ctx.seat, text, ...extra })
+  // Both players' words are capped, so neither can grow the stored game past its known size.
+  const publicText = extra.publicText === undefined ? {} : { publicText: capLine(extra.publicText) }
+  state.log.push({ id, at: ctx.now, seat: ctx.seat, text: capLine(text), ...extra, ...publicText })
   // Notes are the playtest's record, so moves go first: the oldest line that is not a note, or the
   // oldest note once every older line is one. Never the line just added, or a move made while the
   // log is all notes would vanish at once. What stays keeps its order, so ids still only go up.

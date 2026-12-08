@@ -21,7 +21,7 @@ import {
   MAX_CHARACTERS,
   MAX_TURN,
   PILE_KINDS,
-  reserveZone,
+  placeCards,
   SCREEN_SYNCS,
   SEATS,
   SHARED_PILE_KINDS,
@@ -32,10 +32,7 @@ import {
   trackerSides,
   usesPool,
   ZONE_KINDS,
-  zoneId,
   zoneInUse,
-  zoneKind,
-  zoneOwner,
   type CharacterEdit,
   type DraftMode,
   type GameSetting,
@@ -132,8 +129,9 @@ export type ScenarioResult = { ok: true; scenario: Scenario } | { ok: false; err
 /**
  * The table of a full game as a scenario, or null for a player's view: its face-down cards are
  * blanked, and a scenario of it would silently lose them. Ids in the file are numbered afresh
- * (ch1, mk1...), so the same table always makes the same file. Cards in a zone the table does not
- * use are written where `placeCards` puts them.
+ * (ch1, mk1...), so the same table always makes the same file. A card in a zone the table does not
+ * use is written where `placeCards` puts it, rather than the save failing. A room has none once
+ * `upgradeGame` has run: this is only for a state that skipped it.
  */
 export function scenarioFromState(state: GameState, name: string): Scenario | null {
   if (Object.values(state.cards).some((card) => card.hidden || !Object.hasOwn(state.defs, card.defId))) return null
@@ -183,31 +181,6 @@ export function scenarioFromState(state: GameState, name: string): Scenario | nu
   // Through the same checks as a file, so a saved scenario always loads back.
   const result = readScenario(scenario)
   return result.ok ? result.scenario : null
-}
-
-/**
- * Each zone's card ids for a scenario. A room saved before each draft mode kept to its own zones can
- * hold cards in a zone its table does not use (choices dealt in "Take turns"), which a file can't
- * hold, as no screen would show them. Rather than fail to save, those cards go where the game puts
- * cards it takes back: from a draft zone (pool, deck, choices) to their player's pool or deck, as
- * unkept choices go; from anywhere else to their owner's team, as from a row or pile taken away.
- * A card in the pool has no owner: with a set per player it goes to a player short of that character.
- */
-function placeCards(state: GameState): Record<ZoneId, string[]> {
-  const zones = Object.fromEntries(ALL_ZONES.map((zone) => [zone, zoneInUse(state, zone) ? [...state.zones[zone]] : []])) as Record<ZoneId, string[]>
-  for (const zone of ALL_ZONES) {
-    if (zoneInUse(state, zone)) continue
-    for (const id of state.zones[zone]) {
-      const defId = state.cards[id].defId
-      const held = (seat: Seat) =>
-        ALL_ZONES.filter((z) => zoneOwner(z) === seat).reduce((n, z) => n + zones[z].filter((c) => state.cards[c].defId === defId).length, 0)
-      const seat = zoneOwner(zone) ?? (held('p2') < held('p1') ? 'p2' : 'p1')
-      const kind = zoneKind(zone)
-      const draft = kind === 'pool' || kind === 'deck' || kind === 'offer'
-      zones[draft ? reserveZone(state.mode, seat) : zoneId(seat, 'team')].push(id)
-    }
-  }
-  return zones
 }
 
 /** Checks a scenario from anywhere (a file, browser storage, a browser's message). Null when anything is wrong. */

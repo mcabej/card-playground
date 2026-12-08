@@ -4,12 +4,12 @@ import {
   createGame,
   GAME_SETTING_INFO,
   LAYOUT_LIMITS,
+  LOG_LINE_MAX,
   MARKER_LIMITS,
   MAX_CHARACTERS,
   MAX_LOG,
   MAX_RESULTS,
   MAX_TURN,
-  NOTE_MAX,
   PLAYER_NAME_MAX,
   SEATS,
   TRACKER_LIMITS,
@@ -97,12 +97,8 @@ describe('storage size', () => {
       start: TRACKER_LIMITS.min,
       values: { p1: TRACKER_LIMITS.min, p2: TRACKER_LIMITS.min },
     }))
-    // Log lines have no cap of their own. The longest the game writes is a note, or the line for a row
-    // taken away, which names every card moved off both players' rows ("Aldric to Josh's Team, ...").
-    const movedCard = limits.name + PLAYER_NAME_MAX + LAYOUT_LIMITS.name + 10
-    const longestLine = Math.max(NOTE_MAX, 100 + SEATS.length * GAME_SETTING_INFO.slotsPerRow.max * movedCard)
-    // A full log, every line that long, in both players' words.
-    state.log = Array.from({ length: MAX_LOG }, (_, i) => ({ id: i, at: Date.now(), seat: 'p1', text: text(longestLine), publicText: text(longestLine) }))
+    // A full log, every line as long as the log lets one be, in both players' words.
+    state.log = Array.from({ length: MAX_LOG }, (_, i) => ({ id: i, at: Date.now(), seat: 'p1', text: text(LOG_LINE_MAX), publicText: text(LOG_LINE_MAX) }))
     // Every result kept, each naming every card of the game: a result names the cards on the boards
     // and in the Defeated piles, and with the own-side rule off one side can hold all of them.
     const onBoard = LAYOUT_LIMITS.rows * GAME_SETTING_INFO.slotsPerRow.max
@@ -122,9 +118,9 @@ describe('storage size', () => {
     state.results = Array.from({ length: MAX_RESULTS }, () => result)
     // UTF-8 JSON is at least as big as the stored form: that stores these letters in 2 bytes, not 3.
     const bytes = new TextEncoder().encode(JSON.stringify({ state, by: 'p1' })).length
-    // About 2.3 MB with today's caps: the log (1.3 MB), the characters (0.4 MB) and the results
+    // About 1.7 MB with today's caps: the log (0.6 MB), the characters (0.4 MB) and the results
     // (0.55 MB). Under a third of the limit, which leaves room for what later versions add to the game.
-    expect(bytes).toBeGreaterThan(2_000_000)
+    expect(bytes).toBeGreaterThan(1_500_000)
     expect(bytes).toBeLessThan(STORAGE_VALUE_LIMIT / 3)
   })
 })

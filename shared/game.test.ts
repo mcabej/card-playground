@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ALL_ZONES,
   applyAction,
+  CHARACTER_LIMITS,
+  DEFAULT_RULES,
+  DRAFT_MODES,
+  LOG_LINE_MAX,
+  withLogLine,
+  type DraftMode,
   boardCount,
   boardFull,
   canChangeEnergy,
@@ -629,37 +636,116 @@ describe('screens', () => {
   })
 })
 
-describe('cards stored in a zone their draft mode does not use', () => {
-  // Rooms saved before each draft mode kept to its own zones: choices dealt in a "Take turns" game,
-  // a card put in the pool of an "Own deck" game, a card put in a deck in a "Take turns" game.
-  it('can be moved out, but nothing more can go in', () => {
-    const state = sharedGame()
-    const [kept, other] = state.zones.pool.splice(0, 2)
+describe('cards in a zone the table does not use', () => {
+  /** Zones not in use that hold cards. Never any, once a room is loaded. */
+  const stranded = (state: GameState) => ALL_ZONES.filter((zone) => !zoneInUse(state, zone) && state.zones[zone].length > 0)
+  const cardCount = (state: GameState) => ALL_ZONES.reduce((sum, zone) => sum + state.zones[zone].length, 0)
+
+  /**
+   * A room saved before each draft mode kept to its own zones, with cards where nothing shows them:
+   * choices dealt in "Take turns", a card put in a deck, one on a row past the row count and one in
+   * a pile that is off.
+   */
+  const storedTable = () => {
+    const state = structuredClone(sharedGame())
+    const [kept, other, decked, rowed, piled] = state.zones.pool.splice(0, 5)
     state.zones['p1.offer'].push(kept, other)
-    expect(canMoveCard(state, kept, 'p1')).toBe(true)
-    // Taking one is a pick from choices, as it was when they were dealt: the rest go back.
-    const next = applyAction(state, { type: 'move', cardId: kept, to: 'p1.team' }, ctx())
-    expect(next.zones['p1.team']).toEqual([kept])
-    expect(next.zones['p1.offer']).toEqual([])
-    expect(next.zones.pool).toContain(other)
-    expect(next.log.at(-1)?.text).toMatch(/^kept .+ \(1 went back to the pool\)$/)
-    expect(applyAction(next, { type: 'move', cardId: kept, to: 'p1.offer' }, ctx())).toBe(next)
+    state.zones['p2.deck'].push(decked)
+    state.zones['p1.support'].push(rowed)
+    state.cards[rowed].slot = 1
+    state.zones['p2.pile1'].push(piled)
+    return { state, kept, other, decked, rowed, piled }
+  }
+
+  it('are put back where players can see them when the room loads, once', () => {
+    const { state, kept, other, decked, rowed, piled } = storedTable()
+    expect(stranded(state)).toHaveLength(4)
+    const loaded = upgradeGame(state)
+    expect(stranded(loaded)).toEqual([])
+    // Choices and a deck card go back to the pool they came from, as unkept choices do.
+    expect(loaded.zones.pool.slice(-3)).toEqual([kept, other, decked])
+    // A row or pile card goes to its owner's team, as when a row or pile is taken away, without its slot.
+    expect(loaded.zones['p1.team']).toEqual([rowed])
+    expect(loaded.cards[rowed].slot).toBeUndefined()
+    expect(loaded.zones['p2.team']).toEqual([piled])
+    expect(cardCount(loaded)).toBe(cardCount(state))
+    // Nothing left to place: the same object back.
+    expect(upgradeGame(loaded)).toBe(loaded)
   })
 
-  it('can be moved out of the pool of an own-deck game', () => {
+  it("puts a pool card of a game with a set per player in the deck of the player short of it", () => {
     const state = createGame(SAMPLE_CHARACTERS, { mode: 'ownDecks' }, () => 0)
-    const cardId = state.zones['p1.deck'].shift()!
+    const cardId = state.zones['p2.deck'].shift()!
     state.zones.pool.push(cardId)
-    const next = applyAction(state, { type: 'move', cardId, to: 'p1.team' }, ctx())
-    expect(next.zones['p1.team']).toEqual([cardId])
-    expect(applyAction(next, { type: 'move', cardId, to: 'pool' }, ctx())).toBe(next)
+    const loaded = upgradeGame(state)
+    expect(loaded.zones.pool).toEqual([])
+    expect(loaded.zones['p2.deck'].at(-1)).toBe(cardId)
   })
 
-  it('can be drawn from a deck in a shared-pool game, the only way out of a face-down pile', () => {
-    const state = sharedGame()
-    const cardId = state.zones.pool.shift()!
-    state.zones['p1.deck'].push(cardId)
-    expect(applyAction(state, { type: 'draw', seat: 'p1', count: 1 }, ctx()).zones['p1.team']).toEqual([cardId])
+  it('cannot be moved out of such a zone, nor into one', () => {
+    const { state, kept, rowed } = storedTable()
+    // One strict rule: a zone not in use neither gives nor takes cards.
+    expect(canMoveCard(state, kept, 'p1')).toBe(false)
+    expect(applyAction(state, { type: 'move', cardId: kept, to: 'pool' }, ctx())).toBe(state)
+    expect(applyAction(state, { type: 'move', cardId: rowed, to: 'p1.vanguard', slot: 0 }, ctx())).toBe(state)
+    const loaded = upgradeGame(state)
+    expect(applyAction(loaded, { type: 'move', cardId: kept, to: 'p1.offer' }, ctx())).toBe(loaded)
+    expect(applyAction(loaded, { type: 'move', cardId: rowed, to: 'p1.support', slot: 0 }, ctx())).toBe(loaded)
+  })
+
+  it('cannot be drawn from a deck a "Take turns" game does not use', () => {
+    const { state } = storedTable()
+    expect(applyAction(state, { type: 'draw', seat: 'p2', count: 1 }, ctx({ seat: 'p2' }))).toBe(state)
+  })
+
+  /** A table using every zone its mode has: 3 rows, every pile on, cards on rows and piles, and choices in "Draw & keep". */
+  const busyTable = (mode: DraftMode) => {
+    const piles = { pile1: { on: true, secret: false }, pile2: { on: true, secret: true }, sharedPile1: { on: true, secret: false }, sharedPile2: { on: true, secret: false } }
+    let state = createGame(SAMPLE_CHARACTERS, { mode, rowCount: 3, piles, rules: { ...DEFAULT_RULES, turnOrder: false } }, () => 0)
+    const run = (action: Action, seat: 'p1' | 'p2') => {
+      const next = applyAction(state, action, ctx({ seat }))
+      expect(next, JSON.stringify(action)).not.toBe(state)
+      state = next
+    }
+    for (const seat of SEATS) {
+      for (let i = 0; i < 5; i++) {
+        if (mode === 'sharedPool') run({ type: 'move', cardId: state.zones.pool[0], to: `${seat}.team` }, seat)
+        else if (mode === 'ownDecks') run({ type: 'draw', seat, count: 1 }, seat)
+        else {
+          run({ type: 'offer', seat, count: 1 }, seat)
+          run({ type: 'move', cardId: state.zones[`${seat}.offer`][0], to: `${seat}.team` }, seat)
+        }
+      }
+      const [a, b, c, d] = state.zones[`${seat}.team`]
+      run({ type: 'move', cardId: a, to: `${seat}.vanguard`, slot: 0 }, seat)
+      run({ type: 'move', cardId: b, to: `${seat}.support`, slot: 2 }, seat)
+      run({ type: 'move', cardId: c, to: `${seat}.pile1` }, seat)
+      run({ type: 'move', cardId: d, to: `${seat}.pile2` }, seat)
+      if (mode === 'drawKeep') run({ type: 'offer', seat, count: 2 }, seat)
+    }
+    return state
+  }
+
+  it.each(DRAFT_MODES)('never stay in one after an action that changes the mode, rows or piles, in a %s game', (mode) => {
+    const table = busyTable(mode)
+    expect(stranded(table)).toEqual([])
+    const scenario = scenarioFromState(table, 'x')!
+    const actions: Action[] = [
+      ...DRAFT_MODES.map((to): Action => ({ type: 'newGame', mode: to })),
+      { type: 'setSetting', setting: 'rowCount', value: 1 },
+      { type: 'setSetting', setting: 'slotsPerRow', value: 1 },
+      ...(['pile1', 'pile2', 'sharedPile2'] as const).map((pile): Action => ({ type: 'setPile', pile, on: false })),
+      { type: 'setPile', pile: 'pile2', on: true, secret: false },
+      { type: 'loadCharacters', name: 'Set', characters: SAMPLE_CHARACTERS },
+      { type: 'loadScenario', scenario },
+    ]
+    for (const action of actions) {
+      for (const seat of SEATS) {
+        const next = applyAction(table, action, ctx({ seat }))
+        expect(next, JSON.stringify(action)).not.toBe(table)
+        expect(stranded(next), JSON.stringify(action)).toEqual([])
+      }
+    }
   })
 })
 
@@ -2170,6 +2256,36 @@ describe('names on one line', () => {
     expect(logToText(moved, 'p1', () => 'T')).toBe('T  Player 1 drafted Aldric')
     expect(applyAction(old, { type: 'renameZone', kind: 'team', name: 'Old\nTeam' }, ctx()).zoneNames.team).toBe('Old Team')
     expect(applyAction(old, { type: 'setName', seat: 'p2', name: 'S\nam' }, ctx({ seat: 'p2' })).players.p2.name).toBe('S am')
+  })
+})
+
+describe('long log lines', () => {
+  /** Every character a game can have, each with the longest name. */
+  const longNames = () =>
+    Array.from({ length: MAX_CHARACTERS }, (_, i) => ({ ...SAMPLE_CHARACTERS[0], id: `def-${i}`, name: `${i}`.padEnd(CHARACTER_LIMITS.name, 'x') }))
+
+  it('name the first few cards of a long list and count the rest', () => {
+    // Every card of an "Own deck" game in the open personal piles, then the piles taken away.
+    const piles = { ...DEFAULT_PILES, pile1: { on: true, secret: false } }
+    const state = createGame(longNames(), { mode: 'ownDecks', piles }, () => 0)
+    for (const seat of SEATS) state.zones[`${seat}.pile1`] = state.zones[`${seat}.deck`].splice(0)
+    const next = applyAction(state, { type: 'setPile', pile: 'pile1', on: false }, ctx())
+    const line = next.log.at(-1)!
+    const five = String.raw`(\d+x+, ){4}\d+x+`
+    expect(line.text).toMatch(new RegExp(`^took away Pile 1 \\(moved ${five} and 55 more to Player 1's Team, ${five} and 55 more to Player 2's Team\\)$`))
+    expect(line.text.length).toBeLessThanOrEqual(LOG_LINE_MAX)
+  })
+
+  it('cut any line at the cap, in both players\' words', () => {
+    const state = createGame(longNames(), { mode: 'ownDecks' }, () => 0)
+    const drawn = applyAction(state, { type: 'draw', seat: 'p1', count: MAX_CHARACTERS }, ctx())
+    const line = drawn.log.at(-1)!
+    expect(line.text).toMatch(/ and 55 more$/)
+    expect(line.publicText).toBe(`drew ${MAX_CHARACTERS} characters`)
+    // A line from outside the reducer (the AI helper's) is cut too.
+    const long = withLogLine(state, ctx(), 'y'.repeat(LOG_LINE_MAX * 2)).log.at(-1)!
+    expect(long.text).toHaveLength(LOG_LINE_MAX)
+    expect(long.text.endsWith('…')).toBe(true)
   })
 })
 
