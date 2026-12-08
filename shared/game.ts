@@ -96,6 +96,33 @@ export interface TurnMarker {
 /** The highest turn number. */
 export const MAX_TURN = 999
 
+/** Most dice in one roll, and the dice there are. */
+export const MAX_DICE = 10
+export const DIE_SIDES = [4, 6, 8, 10, 12, 20, 100] as const
+
+/** Where a random pick looks: one player's board (Vanguard + Rearguard), or both. */
+export type PickFrom = Seat | 'both'
+
+/**
+ * The latest roll, coin flip or random pick, for a result banner both players see. The room makes
+ * it with its own randomness, so neither player can steer it.
+ */
+export interface RandomResult {
+  /** The id of its log line. A new result always has a new id, so the UI can tell it from the last one. */
+  id: number
+  at: number
+  /** Who rolled, flipped or picked. */
+  seat: Seat
+  kind: 'dice' | 'coin' | 'pick'
+  /** What happened, as in the log: "rolled 2d6: 3 + 5 = 8". */
+  text: string
+  /** A roll: each die and the total. */
+  dice?: { sides: number; rolls: number[]; total: number }
+  coin?: 'heads' | 'tails'
+  /** A pick: the card, which was face up on a board for both players when it was picked. */
+  cardId?: string
+}
+
 export interface CardInstance {
   id: string
   defId: string
@@ -276,6 +303,8 @@ export interface GameState {
   trackers: Tracker[]
   /** Whose turn it is, or null while nobody has started the turn marker. A new game or card set turns it off. */
   turnMarker: TurnMarker | null
+  /** The latest roll, coin flip or random pick, or null. A new game or card set clears it. */
+  lastRandom: RandomResult | null
   defs: Record<string, CharacterDef>
   cards: Record<string, CardInstance>
   zones: Record<ZoneId, string[]>
@@ -330,6 +359,10 @@ export type Action =
   /** Put the marker on any player and turn number, turning it on if it was off. */
   | { type: 'setTurn'; seat: Seat; number: number }
   | { type: 'stopTurns' }
+  | { type: 'rollDice'; count: number; sides: number }
+  | { type: 'flipCoin' }
+  /** Pick one character at random from a board, e.g. for "hits a random enemy". */
+  | { type: 'pickAtRandom'; from: PickFrom }
 
 export interface ActionContext {
   /** Who did it. */
@@ -367,6 +400,7 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     markerTypes: structuredClone(options.markerTypes ?? []),
     trackers: (options.trackers ?? []).map((tracker) => freshTracker(tracker)),
     turnMarker: null,
+    lastRandom: null,
     defs: Object.fromEntries(defs.map((def) => [def.id, def])),
     cards: {},
     zones: Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>,
@@ -396,13 +430,20 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
 export function upgradeGame(state: GameState): GameState {
   const old = state as Partial<GameState> & Pick<GameState, 'players'>
   const hasRules = old.rules && TABLE_RULES.every((rule) => typeof old.rules![rule] === 'boolean')
-  const current = old.screenSync && hasRules && Array.isArray(old.markerTypes) && Array.isArray(old.trackers) && old.turnMarker !== undefined
+  const current =
+    old.screenSync &&
+    hasRules &&
+    Array.isArray(old.markerTypes) &&
+    Array.isArray(old.trackers) &&
+    old.turnMarker !== undefined &&
+    old.lastRandom !== undefined
   if (current && SEATS.every((seat) => old.players[seat].screen)) return state
   const next = structuredClone(state)
   next.screenSync ??= 'together'
   next.markerTypes ??= []
   next.trackers ??= []
   next.turnMarker ??= null
+  next.lastRandom ??= null
   // Rooms saved before table rules played with every rule on.
   next.rules = { ...DEFAULT_RULES, ...next.rules }
   for (const seat of SEATS) next.players[seat].screen ??= 'draft'
@@ -691,6 +732,36 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       return true
     }
 
+    case 'rollDice': {
+      const { count, sides } = action
+      if (!isIntBetween(count, 1, MAX_DICE) || !DIE_SIDES.some((n) => n === sides)) return false
+      const rolls = Array.from({ length: count }, () => Math.floor(ctx.random() * sides) + 1)
+      const total = rolls.reduce((sum, n) => sum + n, 0)
+      const sum = count === 1 ? `${total}` : `${rolls.join(' + ')} = ${total}`
+      showResult(state, ctx, { kind: 'dice', text: `rolled ${count}d${sides}: ${sum}`, dice: { sides, rolls, total } })
+      return true
+    }
+
+    case 'flipCoin': {
+      const coin = ctx.random() < 0.5 ? 'heads' : 'tails'
+      showResult(state, ctx, { kind: 'coin', text: `flipped a coin: ${coin}`, coin })
+      return true
+    }
+
+    case 'pickAtRandom': {
+      const { from } = action
+      if (from !== 'both' && !SEATS.includes(from)) return false
+      // Only cards on a board: they are face up for both players, so the result names nothing secret.
+      const seats = from === 'both' ? SEATS : [from]
+      const zones = seats.flatMap((seat) => [zoneId(seat, 'vanguard'), zoneId(seat, 'rearguard')])
+      const candidates = zones.flatMap((zone) => state.zones[zone])
+      if (candidates.length === 0) return false
+      const cardId = candidates[Math.floor(ctx.random() * candidates.length)]
+      const text = `picked at random: ${cardName(state, cardId)} (${zoneLabel(state, findZone(state, cardId)!)})`
+      showResult(state, ctx, { kind: 'pick', text, cardId })
+      return true
+    }
+
     case 'stopTurns': {
       if (!state.turnMarker) return false
       state.turnMarker = null
@@ -942,6 +1013,12 @@ function trackerNameTaken(state: GameState, name: string, exceptId?: string): bo
 function freshTracker(tracker: Tracker): Tracker {
   const values = Object.fromEntries(trackerSides(tracker.scope).map((side) => [side, tracker.start]))
   return { ...structuredClone(tracker), values }
+}
+
+/** Logs a roll, flip or pick and keeps it as the latest result, under the id of its log line. */
+function showResult(state: GameState, ctx: ActionContext, result: Omit<RandomResult, 'id' | 'at' | 'seat'>) {
+  log(state, ctx, result.text)
+  state.lastRandom = { id: state.log.at(-1)!.id, at: ctx.now, seat: ctx.seat, ...result }
 }
 
 /** "Turn 3: Josh". */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isRoomId, MAX_AI_PASSCODE, MAX_AI_TEXT, MAX_MESSAGE_LENGTH, newRoomId, parseClientMessage } from './protocol.ts'
-import { CHARACTER_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_TURN, TRACKER_LIMITS } from './game.ts'
+import { CHARACTER_LIMITS, MARKER_LIMITS, MAX_CHARACTERS, MAX_DICE, MAX_TURN, TRACKER_LIMITS } from './game.ts'
 
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value))
 
@@ -134,6 +134,22 @@ describe('parseClientMessage', () => {
     expect(action({ type: 'setTurn', seat: 'p1', number: 1.5 })).toBeNull()
     expect(action({ type: 'setTurn', number: 2 })).toBeNull()
     expect(action({ type: 'stopTurns', sneaky: 1 })).toEqual({ type: 'action', action: { type: 'stopTurns' } })
+  })
+
+  it('accepts dice, a coin and a random pick, and rejects loose ones', () => {
+    const action = (value: object) => parse({ type: 'action', action: value })
+    expect(action({ type: 'rollDice', count: 2, sides: 6, extra: 1 })).toEqual({ type: 'action', action: { type: 'rollDice', count: 2, sides: 6 } })
+    expect(action({ type: 'rollDice', count: MAX_DICE, sides: 100 })).not.toBeNull()
+    expect(action({ type: 'rollDice', count: MAX_DICE + 1, sides: 6 })).toBeNull()
+    expect(action({ type: 'rollDice', count: 0, sides: 6 })).toBeNull()
+    expect(action({ type: 'rollDice', count: 1, sides: 7 })).toBeNull()
+    expect(action({ type: 'rollDice', count: 1, sides: '6' })).toBeNull()
+    expect(action({ type: 'rollDice', count: 1.5, sides: 6 })).toBeNull()
+    expect(action({ type: 'flipCoin', result: 'heads' })).toEqual({ type: 'action', action: { type: 'flipCoin' } })
+    expect(action({ type: 'pickAtRandom', from: 'both' })).toEqual({ type: 'action', action: { type: 'pickAtRandom', from: 'both' } })
+    expect(action({ type: 'pickAtRandom', from: 'p2', cardId: 'c1' })).toEqual({ type: 'action', action: { type: 'pickAtRandom', from: 'p2' } })
+    expect(action({ type: 'pickAtRandom', from: 'pool' })).toBeNull()
+    expect(action({ type: 'pickAtRandom' })).toBeNull()
   })
 
   it('accepts an edited character and tidies it', () => {

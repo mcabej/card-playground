@@ -14,7 +14,9 @@ import {
   hasTurns,
   MARKER_COLORS,
   MARKER_LIMITS,
+  DIE_SIDES,
   MAX_CHARACTERS,
+  MAX_DICE,
   MAX_TURN,
   TRACKER_LIMITS,
   mergeCharacterEdit,
@@ -1623,6 +1625,112 @@ describe('turn marker', () => {
     expect(state.trackers).toEqual([])
     expect(state.turnMarker).toBeNull()
     const current = applyAction(sharedGame(), { type: 'startTurns', first: 'p1' }, ctx())
+    expect(upgradeGame(current)).toBe(current)
+  })
+})
+
+describe('dice, coin and random pick', () => {
+  const asP2 = ctx({ seat: 'p2' })
+  /** A random that returns these values in turn. */
+  const sequence = (...values: number[]) => {
+    let i = 0
+    return () => values[i++ % values.length]
+  }
+
+  it('rolls dice, logs each die and the total, and keeps the result for both players', () => {
+    const state = applyAction(sharedGame(), { type: 'rollDice', count: 2, sides: 6 }, ctx({ random: sequence(0.4, 0.7), now: 5000 }))
+    const entry = state.log.at(-1)!
+    expect(entry.text).toBe('rolled 2d6: 3 + 5 = 8')
+    expect(state.lastRandom).toEqual({
+      id: entry.id,
+      at: 5000,
+      seat: 'p1',
+      kind: 'dice',
+      text: 'rolled 2d6: 3 + 5 = 8',
+      dice: { sides: 6, rolls: [3, 5], total: 8 },
+    })
+    expect(viewFor(state, 'p2').lastRandom).toEqual(state.lastRandom)
+    const one = applyAction(state, { type: 'rollDice', count: 1, sides: 20 }, ctx({ random: () => 0.99 }))
+    expect(one.log.at(-1)?.text).toBe('rolled 1d20: 20')
+    expect(one.lastRandom?.id).toBeGreaterThan(state.lastRandom!.id)
+  })
+
+  it('gives the same result again a new id, so the UI shows it as new', () => {
+    const roll = (state: GameState) => applyAction(state, { type: 'rollDice', count: 1, sides: 6 }, ctx())
+    const first = roll(sharedGame())
+    const second = roll(first)
+    expect(second.lastRandom?.text).toBe(first.lastRandom?.text)
+    expect(second.lastRandom?.id).not.toBe(first.lastRandom?.id)
+  })
+
+  it('refuses too many dice, no dice or an odd die', () => {
+    const state = sharedGame()
+    for (const [count, sides] of [[MAX_DICE + 1, 6], [0, 6], [1.5, 6], [1, 7], [1, 1]]) {
+      expect(applyAction(state, { type: 'rollDice', count, sides }, ctx())).toBe(state)
+    }
+    expect(applyAction(state, { type: 'rollDice', count: MAX_DICE, sides: DIE_SIDES.at(-1)! }, ctx()).lastRandom?.dice?.rolls).toHaveLength(MAX_DICE)
+  })
+
+  it('flips a coin', () => {
+    const heads = applyAction(sharedGame(), { type: 'flipCoin' }, asP2)
+    expect(heads.log.at(-1)).toMatchObject({ seat: 'p2', text: 'flipped a coin: heads' })
+    expect(heads.lastRandom).toMatchObject({ seat: 'p2', kind: 'coin', coin: 'heads', text: 'flipped a coin: heads' })
+    expect(applyAction(sharedGame(), { type: 'flipCoin' }, ctx({ random: () => 0.5 })).lastRandom?.coin).toBe('tails')
+  })
+
+  describe('random pick', () => {
+    // Josh has Aldric in his Vanguard and Grull hidden in his team; Player 2 has Marla in their Rearguard.
+    const setup = () => {
+      let state = applyAction(sharedGame(), { type: 'setName', seat: 'p1', name: 'Josh' }, ctx())
+      const [aldric, marla] = state.zones.pool
+      state = applyAction(state, { type: 'move', cardId: aldric, to: 'p1.vanguard' }, ctx())
+      state = applyAction(state, { type: 'move', cardId: marla, to: 'p2.rearguard' }, asP2)
+      state = applyAction(state, { type: 'randomPick', seat: 'p1' }, ctx({ random: () => 0.99 }))
+      return { state, aldric, marla }
+    }
+    const pick = (state: GameState, from: 'p1' | 'p2' | 'both', random = 0) =>
+      applyAction(state, { type: 'pickAtRandom', from }, ctx({ seat: 'p2', random: () => random }))
+
+    it("picks from one side's board, naming the card and where it is", () => {
+      const { state, aldric, marla } = setup()
+      const mine = pick(state, 'p1')
+      expect(mine.lastRandom).toMatchObject({ kind: 'pick', seat: 'p2', cardId: aldric, text: "picked at random: Aldric (Josh's Vanguard)" })
+      expect(mine.log.at(-1)?.text).toBe("picked at random: Aldric (Josh's Vanguard)")
+      expect(pick(state, 'p2').lastRandom?.cardId).toBe(marla)
+      expect(pick(state, 'both', 0.99).lastRandom?.text).toBe("picked at random: Marla (Player 2's Rearguard)")
+    })
+
+    it('never picks a card off the board, so nothing secret is named to either player', () => {
+      const { state, aldric, marla } = setup()
+      for (let r = 0; r < 1; r += 0.1) {
+        expect([aldric, marla]).toContain(pick(state, 'both', r).lastRandom?.cardId)
+      }
+      const next = pick(state, 'p1', 0.99)
+      expect(viewFor(next, 'p1').log.at(-1)?.text).toBe(viewFor(next, 'p2').log.at(-1)?.text)
+    })
+
+    it('does nothing when there is no candidate, and refuses an unknown side', () => {
+      const state = sharedGame()
+      expect(pick(state, 'both')).toBe(state)
+      const { state: placed } = setup()
+      const p2Empty = applyAction(placed, { type: 'move', cardId: placed.zones['p2.rearguard'][0], to: 'p2.defeated' }, asP2)
+      expect(pick(p2Empty, 'p2')).toBe(p2Empty)
+      expect(applyAction(placed, { type: 'pickAtRandom', from: 'pool' } as unknown as Action, ctx())).toBe(placed)
+    })
+  })
+
+  it('clears the latest result for a new game or card set', () => {
+    const state = applyAction(sharedGame(), { type: 'flipCoin' }, ctx())
+    expect(applyAction(state, { type: 'newGame', mode: 'sharedPool' }, ctx()).lastRandom).toBeNull()
+    const quill: CharacterEdit = { name: 'Quill', role: 'Rogue', hp: 9, trait: '', abilities: [] }
+    expect(applyAction(state, { type: 'loadCharacters', name: 'Set', characters: [quill] }, ctx()).lastRandom).toBeNull()
+  })
+
+  it('fills in no result for a game saved before results existed', () => {
+    const old = structuredClone(sharedGame()) as unknown as Record<string, unknown>
+    delete old.lastRandom
+    expect(upgradeGame(old as unknown as GameState).lastRandom).toBeNull()
+    const current = applyAction(sharedGame(), { type: 'flipCoin' }, ctx())
     expect(upgradeGame(current)).toBe(current)
   })
 })

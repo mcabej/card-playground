@@ -6,10 +6,12 @@ import {
   cleanMarkerName,
   cleanSetName,
   cleanTrackerName,
+  DIE_SIDES,
   DRAFT_MODES,
   MARKER_KINDS,
   MARKER_LIMITS,
   MAX_CHARACTERS,
+  MAX_DICE,
   MAX_TURN,
   NEW_CHARACTER_PLACES,
   SCREEN_SYNCS,
@@ -224,6 +226,14 @@ function parseAction(value: unknown): Action | null {
         : null
     case 'stopTurns':
       return { type: 'stopTurns' }
+    case 'rollDice': {
+      const sides = DIE_SIDES.find((n) => n === value.sides)
+      return sides && isInt(value.count, 1, MAX_DICE) ? { type: 'rollDice', count: value.count as number, sides } : null
+    }
+    case 'flipCoin':
+      return { type: 'flipCoin' }
+    case 'pickAtRandom':
+      return isSeat(value.from) || value.from === 'both' ? { type: 'pickAtRandom', from: value.from } : null
     case 'setName':
       return isSeat(value.seat) && typeof value.name === 'string'
         ? { type: 'setName', seat: value.seat, name: value.name.slice(0, 40) }
