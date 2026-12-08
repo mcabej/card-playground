@@ -31,6 +31,8 @@ export interface CardInstance {
   energy: number
   /** Which slot the card is locked into, while it sits in a Vanguard or Rearguard row. */
   slot?: number
+  /** Set only in a player's view (`viewFor`): a face-down card whose character they may not know. */
+  hidden?: true
 }
 
 export const SEAT_ZONE_KINDS = ['deck', 'offer', 'team', 'vanguard', 'rearguard', 'defeated'] as const
@@ -113,11 +115,39 @@ export const reserveName = (mode: DraftMode) => (mode === 'ownDecks' ? 'deck' : 
 /** Only "Take turns" has a pick order; in the other modes both players draft whenever they like. */
 export const hasTurns = (mode: DraftMode) => mode === 'sharedPool'
 
+/** Each player is either drafting characters or playing on the board. */
+export type Screen = 'draft' | 'battle'
+export const SCREENS: readonly Screen[] = ['draft', 'battle']
+
+/** Whether both players change screen at the same moment, or each one on their own. */
+export type ScreenSync = 'together' | 'separate'
+export const SCREEN_SYNCS: readonly ScreenSync[] = ['together', 'separate']
+
+export const SCREEN_SYNC_INFO: Record<ScreenSync, { name: string; description: string }> = {
+  together: {
+    name: 'Together',
+    description: 'Both players move to the battle at the same moment, once both teams are drafted.',
+  },
+  separate: {
+    name: 'Each on their own',
+    description: 'Each player moves to the battle as soon as their own team is drafted.',
+  },
+}
+
+export interface PlayerState {
+  name: string
+  /** Which screen this player is looking at. */
+  screen: Screen
+}
+
 export interface LogEntry {
   id: number
   at: number
   seat: Seat
+  /** What the player who did it sees. */
   text: string
+  /** What the other player sees instead, when `text` names a character they may not know. */
+  publicText?: string
   /** Lets repeated taps (HP -1, -1, -1) merge into one entry. */
   merge?: { key: string; from: number }
 }
@@ -130,10 +160,11 @@ export interface GameState {
   boardLimit: number
   /** Whose pick it is in a "Take turns" draft. Only that player can take a card from the pool. */
   draftTurn: Seat
+  screenSync: ScreenSync
   defs: Record<string, CharacterDef>
   cards: Record<string, CardInstance>
   zones: Record<ZoneId, string[]>
-  players: Record<Seat, { name: string }>
+  players: Record<Seat, PlayerState>
   log: LogEntry[]
   nextId: number
 }
@@ -147,8 +178,11 @@ export type Action =
   | { type: 'draw'; seat: Seat; count: number }
   /** Draw & keep: deal `count` random pool cards to the player's choices. */
   | { type: 'offer'; seat: Seat; count: number }
-  | { type: 'newGame'; mode: DraftMode; slotsPerRow?: number; boardLimit?: number }
+  | { type: 'newGame'; mode: DraftMode; slotsPerRow?: number; boardLimit?: number; screenSync?: ScreenSync }
   | { type: 'setName'; seat: Seat; name: string }
+  /** Switch to the draft or the battle screen: both players, or just this one, depending on `screenSync`. */
+  | { type: 'setScreen'; screen: Screen }
+  | { type: 'setScreenSync'; sync: ScreenSync }
 
 export interface ActionContext {
   /** Who did it. */
@@ -165,21 +199,26 @@ export interface GameOptions {
   mode: DraftMode
   slotsPerRow?: number
   boardLimit?: number
+  screenSync?: ScreenSync
   names?: Record<Seat, { name: string }>
 }
 
 export function createGame(defs: CharacterDef[], options: GameOptions, random: () => number): GameState {
-  const { mode, slotsPerRow = DEFAULT_SLOTS_PER_ROW, boardLimit = DEFAULT_BOARD_LIMIT } = options
+  const { mode, slotsPerRow = DEFAULT_SLOTS_PER_ROW, boardLimit = DEFAULT_BOARD_LIMIT, screenSync = 'together' } = options
   const names = options.names ?? { p1: { name: 'Player 1' }, p2: { name: 'Player 2' } }
   const state: GameState = {
     mode,
     slotsPerRow,
     boardLimit,
     draftTurn: 'p1',
+    screenSync,
     defs: Object.fromEntries(defs.map((def) => [def.id, def])),
     cards: {},
     zones: Object.fromEntries(ALL_ZONES.map((zone) => [zone, []])) as unknown as Record<ZoneId, string[]>,
-    players: structuredClone(names),
+    players: {
+      p1: { name: names.p1.name, screen: 'draft' },
+      p2: { name: names.p2.name, screen: 'draft' },
+    },
     log: [],
     nextId: 1,
   }
@@ -194,18 +233,56 @@ export function createGame(defs: CharacterDef[], options: GameOptions, random: (
     defs.forEach((def) => addCard(def, 'pool'))
   } else {
     for (const seat of SEATS) {
-      defs.forEach((def) => addCard(def, zoneId(seat, 'deck')))
-      shuffle(state.zones[zoneId(seat, 'deck')], random)
+      // Shuffle before handing out ids, so a hidden card's id says nothing about its character.
+      shuffle([...defs], random).forEach((def) => addCard(def, zoneId(seat, 'deck')))
     }
   }
   return state
+}
+
+/**
+ * Fills in fields added since a game was saved, so a room created by an older version still loads.
+ * Returns the same object when nothing was missing.
+ */
+export function upgradeGame(state: GameState): GameState {
+  const old = state as Partial<GameState> & Pick<GameState, 'players'>
+  if (old.screenSync && SEATS.every((seat) => old.players[seat].screen)) return state
+  const next = structuredClone(state)
+  next.screenSync ??= 'together'
+  for (const seat of SEATS) next.players[seat].screen ??= 'draft'
+  return next
 }
 
 /** Returns the next state, or the same object when the action changes nothing. */
 export function applyAction(state: GameState, action: Action, ctx: ActionContext): GameState {
   const next = structuredClone(state)
   const changed = reduce(next, action, ctx)
-  return changed ? next : state
+  if (!changed) return state
+  if (action.type !== 'newGame' && action.type !== 'setScreen' && action.type !== 'setScreenSync') {
+    moveFinishedDrafters(state, next, ctx)
+  }
+  return next
+}
+
+/**
+ * Sends players to the battle screen the moment their draft is done: both players once both
+ * teams are done (when they switch together), or each player once their own team is done.
+ * Only the action that finishes a draft does this, so going back to the draft afterwards sticks.
+ */
+function moveFinishedDrafters(before: GameState, after: GameState, ctx: ActionContext) {
+  if (after.screenSync === 'together') {
+    const wasDone = SEATS.every((seat) => draftDone(before, seat))
+    const isDone = SEATS.every((seat) => draftDone(after, seat))
+    if (wasDone || !isDone || SEATS.every((seat) => after.players[seat].screen === 'battle')) return
+    for (const seat of SEATS) after.players[seat].screen = 'battle'
+    log(after, ctx, 'made the last pick. On to the battle!')
+    return
+  }
+  for (const seat of SEATS) {
+    if (draftDone(before, seat) || !draftDone(after, seat) || after.players[seat].screen === 'battle') continue
+    after.players[seat].screen = 'battle'
+    log(after, { ...ctx, seat }, 'finished drafting and moved to the battle')
+  }
 }
 
 function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
@@ -233,7 +310,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         if (drafting) {
           finishDraft(state, ctx, card.id, from, to)
         } else if (zoneKind(from) === 'team' && (to === 'pool' || zoneKind(to) === 'deck')) {
-          log(state, ctx, `put ${cardName(state, card.id)} back in ${reserveLabel(state, to)}`)
+          const where = reserveLabel(state, to)
+          log(state, ctx, `put ${cardName(state, card.id)} back in ${where}`, { publicText: `put a character back in ${where}` })
         } else {
           log(state, ctx, `moved ${cardName(state, card.id)} to ${zoneLabel(state, to)}`)
         }
@@ -277,6 +355,8 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     case 'adjustEnergy': {
       const card = state.cards[action.cardId]
       if (!card || action.delta === 0) return false
+      // A card you can't see can't be edited: the log would name it.
+      if (isSecretFrom(findZone(state, card.id)!, ctx.seat)) return false
       // Anyone can change HP (attacks hit the other side); energy belongs to the card's owner.
       if (action.type === 'adjustEnergy' && !canMoveCard(state, card.id, ctx.seat)) return false
       const field = action.type === 'adjustHp' ? 'hp' : 'energy'
@@ -291,7 +371,11 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
         last.text = `${cardName(state, card.id)} ${label} ${last.merge.from} → ${after}`
         last.at = ctx.now
       } else {
-        log(state, ctx, `${cardName(state, card.id)} ${label} ${before} → ${after}`, { key, from: before })
+        const secret = isSecretFrom(findZone(state, card.id)!, otherSeat(ctx.seat))
+        log(state, ctx, `${cardName(state, card.id)} ${label} ${before} → ${after}`, {
+          merge: { key, from: before },
+          ...(secret ? { publicText: `changed a hidden character's ${label}` } : {}),
+        })
       }
       return true
     }
@@ -301,7 +385,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       if (pool.length === 0 || action.seat !== ctx.seat || state.draftTurn !== ctx.seat) return false
       const [cardId] = pool.splice(Math.floor(ctx.random() * pool.length), 1)
       state.zones[zoneId(action.seat, 'team')].push(cardId)
-      log(state, ctx, `randomly picked ${cardName(state, cardId)}`)
+      log(state, ctx, `randomly picked ${cardName(state, cardId)}`, { publicText: 'randomly picked a character' })
       state.draftTurn = otherSeat(action.seat)
       return true
     }
@@ -327,16 +411,19 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const drawn = deck.splice(0, Math.max(0, action.count))
       if (drawn.length === 0) return false
       state.zones[zoneId(action.seat, 'team')].push(...drawn)
-      log(state, ctx, `drew ${drawn.map((id) => cardName(state, id)).join(', ')}`)
+      log(state, ctx, `drew ${drawn.map((id) => cardName(state, id)).join(', ')}`, {
+        publicText: `drew ${drawn.length === 1 ? 'a character' : `${drawn.length} characters`}`,
+      })
       return true
     }
 
     case 'newGame': {
       const slotsPerRow = SLOT_CHOICES.find((n) => n === action.slotsPerRow) ?? state.slotsPerRow
       const boardLimit = BOARD_LIMIT_CHOICES.find((n) => n === action.boardLimit) ?? state.boardLimit
+      const screenSync = SCREEN_SYNCS.find((sync) => sync === action.screenSync) ?? state.screenSync
       const fresh = createGame(
         Object.values(state.defs),
-        { mode: action.mode, slotsPerRow, boardLimit, names: state.players },
+        { mode: action.mode, slotsPerRow, boardLimit, screenSync, names: state.players },
         ctx.random,
       )
       Object.assign(state, fresh, { log: state.log })
@@ -351,6 +438,32 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
       const name = action.name.trim().slice(0, 20)
       if (!name || state.players[action.seat].name === name) return false
       state.players[action.seat].name = name
+      return true
+    }
+
+    case 'setScreen': {
+      if (!SCREENS.includes(action.screen)) return false
+      const together = state.screenSync === 'together'
+      const seats = together ? SEATS : [ctx.seat]
+      if (seats.every((seat) => state.players[seat].screen === action.screen)) return false
+      for (const seat of seats) state.players[seat].screen = action.screen
+      const battle = action.screen === 'battle'
+      if (together) log(state, ctx, battle ? 'started the battle for both players' : 'took both players back to the draft')
+      else log(state, ctx, battle ? 'moved to the battle' : 'went back to the draft')
+      return true
+    }
+
+    case 'setScreenSync': {
+      if (!SCREEN_SYNCS.includes(action.sync) || state.screenSync === action.sync) return false
+      state.screenSync = action.sync
+      if (action.sync === 'together') {
+        // From now on both players share one screen: the one whoever switched is looking at.
+        const screen = state.players[ctx.seat].screen
+        for (const seat of SEATS) state.players[seat].screen = screen
+        log(state, ctx, 'made both players switch screens together')
+      } else {
+        log(state, ctx, 'let each player switch screens on their own')
+      }
       return true
     }
   }
@@ -370,13 +483,43 @@ function finishDraft(state: GameState, ctx: ActionContext, cardId: string, from:
   const card = state.cards[cardId]
   const where =
     zoneKind(to) === 'team' ? '' : ` into ${zoneLabel(state, to)}${card.slot !== undefined ? ` slot ${card.slot + 1}` : ''}`
-  log(state, ctx, `${from === 'pool' ? 'drafted' : 'kept'} ${cardName(state, cardId)}${where}${rest}`)
+  const verb = from === 'pool' ? 'drafted' : 'kept'
+  // A pick that goes straight onto the board is face up; one that goes to the team stays secret.
+  const publicText = zoneKind(to) === 'team' ? `${verb} a character${rest}` : undefined
+  log(state, ctx, `${verb} ${cardName(state, cardId)}${where}${rest}`, publicText ? { publicText } : {})
   if (hasTurns(state.mode)) state.draftTurn = otherSeat(ctx.seat)
 }
 
 /** "the pool", or "their pool" / "their deck" for a player's own one (the log already names who did it). */
 function reserveLabel(state: GameState, zone: ZoneId): string {
   return zone === 'pool' ? 'the pool' : `their ${reserveName(state.mode)}`
+}
+
+/**
+ * Whether `viewer` must not see which characters are in this zone. Decks (and "Draw & keep"
+ * pools) are face down for everyone; a player's team and choices are secret from the other player.
+ */
+export function isSecretFrom(zone: ZoneId, viewer: Seat): boolean {
+  const kind = zoneKind(zone)
+  if (kind === 'deck') return true
+  return (kind === 'team' || kind === 'offer') && zoneOwner(zone) !== viewer
+}
+
+/**
+ * The game as one player may see it: secret cards turned face down and the log in the words
+ * meant for them. The room sends each player only this, so the browser never has the secrets.
+ */
+export function viewFor(state: GameState, viewer: Seat): GameState {
+  const view = structuredClone(state)
+  for (const zone of ALL_ZONES) {
+    if (!isSecretFrom(zone, viewer)) continue
+    for (const id of view.zones[zone]) view.cards[id] = { id, defId: '', hp: 0, energy: 0, hidden: true }
+  }
+  // `merge` is only for the room's own bookkeeping, and names the card by id.
+  view.log = view.log.map(({ publicText, merge: _merge, ...entry }) =>
+    publicText !== undefined && entry.seat !== viewer ? { ...entry, text: publicText } : entry,
+  )
+  return view
 }
 
 /** The shared pool is open to everyone; every other zone belongs to one player. */
@@ -408,6 +551,17 @@ export function boardFull(state: GameState, seat: Seat): boolean {
   return boardCount(state, seat) >= state.boardLimit
 }
 
+/** Characters `seat` has drafted so far and not lost: their team plus the board. */
+export function draftedCount(state: GameState, seat: Seat): number {
+  return boardCount(state, seat) + state.zones[zoneId(seat, 'team')].length
+}
+
+/** A player's draft is done once they have enough characters to fill the board, or nothing is left to take. */
+export function draftDone(state: GameState, seat: Seat): boolean {
+  const left = state.zones[reserveZone(state.mode, seat)].length + state.zones[zoneId(seat, 'offer')].length
+  return draftedCount(state, seat) >= state.boardLimit || left === 0
+}
+
 /** The card locked into a row slot, if any. */
 export function cardInSlot(state: GameState, zone: ZoneId, slot: number): string | null {
   return state.zones[zone].find((id) => state.cards[id].slot === slot) ?? null
@@ -432,9 +586,9 @@ export function zoneLabel(state: GameState, zone: ZoneId): string {
   return owner ? `${state.players[owner].name}'s ${name}` : name
 }
 
-function log(state: GameState, ctx: ActionContext, text: string, merge?: LogEntry['merge']) {
+function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText'> = {}) {
   const id = (state.log.at(-1)?.id ?? 0) + 1
-  state.log.push({ id, at: ctx.now, seat: ctx.seat, text, ...(merge ? { merge } : {}) })
+  state.log.push({ id, at: ctx.now, seat: ctx.seat, text, ...extra })
   if (state.log.length > MAX_LOG) state.log.splice(0, state.log.length - MAX_LOG)
 }
 
@@ -443,9 +597,10 @@ function removeFrom(list: string[], id: string) {
   if (index >= 0) list.splice(index, 1)
 }
 
-function shuffle<T>(list: T[], random: () => number) {
+function shuffle<T>(list: T[], random: () => number): T[] {
   for (let i = list.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1))
     ;[list[i], list[j]] = [list[j], list[i]]
   }
+  return list
 }

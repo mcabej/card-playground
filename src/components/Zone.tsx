@@ -1,4 +1,5 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core'
+import type { ReactNode } from 'react'
 import {
   boardFull,
   canMoveCard,
@@ -24,17 +25,19 @@ interface ZoneProps {
   onQuickAction?: (cardId: string) => void
   /** Small tip under the label, shown only on devices with a mouse. */
   mouseHint?: string
+  /** Shown at the right end of the label. */
+  note?: ReactNode
   className?: string
 }
 
 /** A loose area of the table (team, pool, defeated) that cards can be dropped into. */
-export function Zone({ id, state, label, size, empty, onSelect, onQuickAction, mouseHint, className = '' }: ZoneProps) {
+export function Zone({ id, state, label, size, empty, onSelect, onQuickAction, mouseHint, note, className = '' }: ZoneProps) {
   const seat = useSeat()
   const { setNodeRef, isOver } = useDroppable({ id, disabled: !canUseZone(id, seat) })
   const cards = state.zones[id]
   return (
     <section ref={setNodeRef} className={`zone zone-${size}${isOver ? ' is-over' : ''} ${className}`}>
-      <ZoneLabel label={label} count={cards.length} hint={cards.length > 0 ? mouseHint : undefined} />
+      <ZoneLabel label={label} count={note ? 0 : cards.length} hint={cards.length > 0 ? mouseHint : undefined} note={note} />
       <div className="zone-cards">
         {cards.map((cardId) => (
           <DraggableCard
@@ -56,6 +59,8 @@ interface RowProps {
   id: ZoneId
   state: GameState
   label: string
+  /** Shown at the right end of the label, e.g. how many characters this player has on the board. */
+  note?: ReactNode
   /** Zone of the card being dragged right now, if any. */
   dragFrom: ZoneId | null
   onSelect: (cardId: string) => void
@@ -63,11 +68,12 @@ interface RowProps {
 }
 
 /** A Vanguard or Rearguard row: a fixed number of slots that cards lock into. */
-export function Row({ id, state, label, dragFrom, onSelect, className = '' }: RowProps) {
+export function Row({ id, state, label, note, dragFrom, onSelect, className = '' }: RowProps) {
   const slots = Array.from({ length: state.slotsPerRow }, (_, slot) => slot)
   return (
     <section className={`zone zone-md zone-row ${className}`}>
-      <ZoneLabel label={label} count={state.zones[id].length} />
+      {/* No count badge: the slots already show how full the row is. */}
+      <ZoneLabel label={label} count={0} note={note} />
       <div className="slots">
         {slots.map((slot) => (
           <Slot key={slot} zone={id} slot={slot} state={state} dragFrom={dragFrom} onSelect={onSelect} />
@@ -105,12 +111,20 @@ function Slot({ zone, slot, state, dragFrom, onSelect }: SlotProps) {
   )
 }
 
-function ZoneLabel({ label, count, hint }: { label: string; count: number; hint?: string }) {
+interface ZoneLabelProps {
+  label: string
+  count: number
+  hint?: string
+  note?: ReactNode
+}
+
+function ZoneLabel({ label, count, hint, note }: ZoneLabelProps) {
   return (
     <h3 className="zone-label">
       {label}
       {count > 0 && <span className="zone-count">{count}</span>}
       {hint && <span className="mouse-hint">{hint}</span>}
+      {note && <span className="zone-note">{note}</span>}
     </h3>
   )
 }

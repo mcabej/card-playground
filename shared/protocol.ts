@@ -1,6 +1,16 @@
 // Messages between a browser and its game room (a Durable Object), sent as JSON over a WebSocket.
 
-import { ALL_ZONES, DRAFT_MODES, SEATS, type Action, type GameState, type Seat, type ZoneId } from './game.ts'
+import {
+  ALL_ZONES,
+  DRAFT_MODES,
+  SCREEN_SYNCS,
+  SCREENS,
+  SEATS,
+  type Action,
+  type GameState,
+  type Seat,
+  type ZoneId,
+} from './game.ts'
 
 export type ClientMessage =
   /** Sent on every (re)connect. `token` identifies this browser, so it gets its seat back. */
@@ -85,12 +95,23 @@ function parseAction(value: unknown): Action | null {
       if (!mode) return null
       if (value.slotsPerRow !== undefined && !isInt(value.slotsPerRow, 1, 10)) return null
       if (value.boardLimit !== undefined && !isInt(value.boardLimit, 1, 10)) return null
+      const screenSync = SCREEN_SYNCS.find((sync) => sync === value.screenSync)
+      if (value.screenSync !== undefined && !screenSync) return null
       return {
         type: 'newGame',
         mode,
         ...(value.slotsPerRow !== undefined ? { slotsPerRow: value.slotsPerRow as number } : {}),
         ...(value.boardLimit !== undefined ? { boardLimit: value.boardLimit as number } : {}),
+        ...(screenSync ? { screenSync } : {}),
       }
+    }
+    case 'setScreen': {
+      const screen = SCREENS.find((s) => s === value.screen)
+      return screen ? { type: 'setScreen', screen } : null
+    }
+    case 'setScreenSync': {
+      const sync = SCREEN_SYNCS.find((s) => s === value.sync)
+      return sync ? { type: 'setScreenSync', sync } : null
     }
     case 'setName':
       return isSeat(value.seat) && typeof value.name === 'string'

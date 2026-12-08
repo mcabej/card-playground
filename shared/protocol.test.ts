@@ -11,6 +11,18 @@ describe('parseClientMessage', () => {
       type: 'action',
       action: { type: 'move', cardId: 'c1', to: 'p1.vanguard', slot: 2 },
     })
+    expect(parse({ type: 'action', action: { type: 'setScreen', screen: 'battle' } })).toEqual({
+      type: 'action',
+      action: { type: 'setScreen', screen: 'battle' },
+    })
+    expect(parse({ type: 'action', action: { type: 'setScreenSync', sync: 'separate' } })).toEqual({
+      type: 'action',
+      action: { type: 'setScreenSync', sync: 'separate' },
+    })
+    expect(parse({ type: 'action', action: { type: 'newGame', mode: 'ownDecks', screenSync: 'separate' } })).toEqual({
+      type: 'action',
+      action: { type: 'newGame', mode: 'ownDecks', screenSync: 'separate' },
+    })
   })
 
   it('drops unknown extra fields', () => {
@@ -29,6 +41,9 @@ describe('parseClientMessage', () => {
     expect(parse({ type: 'action', action: { type: 'adjustHp', cardId: 'c1', delta: 1e9 } })).toBeNull()
     expect(parse({ type: 'action', action: { type: 'newGame', mode: 'chaos' } })).toBeNull()
     expect(parse({ type: 'action', action: { type: 'explode' } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'setScreen', screen: 'lobby' } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'setScreenSync', sync: 'sometimes' } })).toBeNull()
+    expect(parse({ type: 'action', action: { type: 'newGame', mode: 'ownDecks', screenSync: 'sometimes' } })).toBeNull()
   })
 })
 

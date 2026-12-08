@@ -1,21 +1,5 @@
 import { useEffect, type CSSProperties } from 'react'
-import {
-  boardFull,
-  canMoveCard,
-  findZone,
-  firstFreeSlot,
-  isRowZone,
-  reserveName,
-  reserveZone,
-  zoneId,
-  zoneName,
-  zoneOwner,
-  type Action,
-  type GameState,
-  type Seat,
-  type SeatZoneKind,
-  type ZoneId,
-} from '../../shared/game.ts'
+import { canMoveCard, findZone, zoneId, zoneOwner, type Action, type GameState, type Seat } from '../../shared/game.ts'
 import { roleColor } from '../roles.ts'
 
 interface Props {
@@ -26,9 +10,7 @@ interface Props {
   onClose: () => void
 }
 
-const MOVE_TARGETS: SeatZoneKind[] = ['vanguard', 'rearguard', 'team', 'defeated']
-
-/** Full card text plus big touch controls for HP, energy and moving the card. */
+/** Full card text plus big touch controls for HP and energy. Cards move by dragging. */
 export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
   const card = state.cards[cardId]
   const zone = findZone(state, cardId)
@@ -41,11 +23,7 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
 
   if (!card || !zone) return null
   const def = state.defs[card.defId]
-  // A card in the pool goes to my side; otherwise it stays on its owner's side.
   const side = zoneOwner(zone) ?? mySeat
-  const sideName = side === mySeat ? 'My' : `${state.players[side].name}'s`
-  const targets: ZoneId[] = MOVE_TARGETS.map((kind) => zoneId(side, kind))
-  targets.push(reserveZone(state.mode, side))
 
   const adjust = (type: 'adjustHp' | 'adjustEnergy', delta: number) => dispatch({ type, cardId, delta })
   // The other player's cards: you can change HP (attacks), but not move them or touch their energy.
@@ -131,39 +109,6 @@ export function CardSheet({ cardId, state, mySeat, dispatch, onClose }: Props) {
             </ul>
           </section>
 
-          {mine && (
-            <section className="sheet-section">
-              <h3>Move to</h3>
-              <div className="move-buttons">
-                {targets.map((target) => {
-                  const rowFull = isRowZone(target) && firstFreeSlot(state, target) === null
-                  // Arriving from off the board also needs room under the board limit.
-                  const boardIsFull = isRowZone(target) && !isRowZone(zone) && boardFull(state, side)
-                  const full = rowFull || boardIsFull
-                  const name =
-                    target === 'pool'
-                      ? 'Pool'
-                      : target === reserveZone(state.mode, side)
-                        ? `${sideName} ${reserveName(state.mode)}`
-                        : `${sideName} ${zoneName(target)}`
-                  return (
-                    <button
-                      key={target}
-                      type="button"
-                      className="btn"
-                      disabled={target === zone || full}
-                      onClick={() => {
-                        dispatch({ type: 'move', cardId, to: target })
-                        onClose()
-                      }}
-                    >
-                      {target === zone || !full ? name : `${name} (${boardIsFull ? 'board full' : 'full'})`}
-                    </button>
-                  )
-                })}
-              </div>
-            </section>
-          )}
         </div>
       </div>
     </div>
