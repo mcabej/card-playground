@@ -9,6 +9,7 @@ import {
   type GameState,
   type Seat,
 } from '../shared/game.ts'
+import { HISTORY_PREFIX, keyLegacyHistory, pushHistory, type StoredEntry } from '../shared/history.ts'
 import { isRoomId, parseClientMessage, type ServerMessage } from '../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../shared/sampleCharacters.ts'
 
@@ -38,7 +39,6 @@ interface HistoryEntry {
   by: Seat
 }
 
-const MAX_HISTORY = 30
 /** A room nobody has connected to or played in for this long is deleted. */
 const ROOM_IDLE_MS = 3 * 60 * 60 * 1000
 
@@ -48,7 +48,8 @@ const ROOM_IDLE_MS = 3 * 60 * 60 * 1000
  */
 export class GameRoom extends DurableObject<Env> {
   private game!: GameState
-  private history: HistoryEntry[] = []
+  /** Oldest first. Each entry has its own storage key. */
+  private history: StoredEntry<HistoryEntry>[] = []
   /** Which browser (by token) holds each seat. */
   private seats: Record<Seat, string | null> = { p1: null, p2: null }
 
@@ -58,11 +59,19 @@ export class GameRoom extends DurableObject<Env> {
       const stored = await ctx.storage.get(['game', 'history', 'seats'])
       const saved = stored.get('game') as GameState | undefined
       this.game = saved ? upgradeGame(saved) : newGame()
+      const legacy = stored.get('history') as HistoryEntry[] | undefined
+      let history: StoredEntry<HistoryEntry>[]
+      if (legacy) {
+        // Saved by an older version as one list: give each entry its own key, in one atomic write.
+        history = keyLegacyHistory(legacy)
+        if (history.length > 0) ctx.storage.put(Object.fromEntries(history.map(({ key, value }) => [key, value])))
+        ctx.storage.delete('history')
+      } else {
+        const listed = await ctx.storage.list<HistoryEntry>({ prefix: HISTORY_PREFIX })
+        history = [...listed].map(([key, value]) => ({ key, value }))
+      }
       // Undo restores old states, so they need the same upgrade.
-      this.history = ((stored.get('history') as HistoryEntry[] | undefined) ?? []).map((entry) => ({
-        ...entry,
-        state: upgradeGame(entry.state),
-      }))
+      this.history = history.map(({ key, value }) => ({ key, value: { ...value, state: upgradeGame(value.state) } }))
       this.seats = (stored.get('seats') as Record<Seat, string | null> | undefined) ?? { p1: null, p2: null }
     })
   }
@@ -104,8 +113,7 @@ export class GameRoom extends DurableObject<Env> {
       ws.serializeAttachment({ token: message.token, seat } satisfies SocketInfo)
       const named = applyAction(this.game, { type: 'setName', seat, name: message.name }, this.context(seat))
       if (named !== this.game) {
-        this.game = named
-        await this.save()
+        if (await this.save(this.ctx.storage.put('game', named))) this.game = named
       }
       this.broadcast()
       return
@@ -117,10 +125,11 @@ export class GameRoom extends DurableObject<Env> {
 
     if (message.type === 'undo') {
       const last = this.history.at(-1)
-      if (!last || last.by !== seat) return
+      if (!last || last.value.by !== seat) return
+      // Storage first: if a write fails, the room keeps the game it has.
+      if (!(await this.save(this.ctx.storage.put('game', last.value.state), this.ctx.storage.delete(last.key)))) return
       this.history.pop()
-      this.game = last.state
-      await this.save()
+      this.game = last.value.state
       this.broadcast()
       return
     }
@@ -131,10 +140,19 @@ export class GameRoom extends DurableObject<Env> {
       this.sendState(ws)
       return
     }
-    this.history.push({ state: this.game, by: seat })
-    if (this.history.length > MAX_HISTORY) this.history.shift()
+    const { history, dropped } = pushHistory(this.history, { state: this.game, by: seat })
+    const added = history.at(-1)!
+    // Only what changed: the game, the new entry and the one that fell off the end.
+    const saved = await this.save(
+      this.ctx.storage.put({ game: next, [added.key]: added.value }),
+      ...(dropped.length > 0 ? [this.ctx.storage.delete(dropped)] : []),
+    )
+    if (!saved) {
+      this.sendState(ws)
+      return
+    }
+    this.history = history
     this.game = next
-    await this.save()
     this.broadcast()
   }
 
@@ -163,9 +181,21 @@ export class GameRoom extends DurableObject<Env> {
     return { seat, random: Math.random, now: Date.now() }
   }
 
-  private async save() {
-    await this.ctx.storage.put({ game: this.game, history: this.history })
+  /**
+   * Waits for writes started together (so they are stored together or not at all) and pushes back
+   * the room's deletion. Returns false when they failed, so the caller leaves the game in memory as
+   * it was. A test keeps the biggest possible game far under the storage limit on one value, so
+   * this is only a safety net.
+   */
+  private async save(...writes: Promise<unknown>[]): Promise<boolean> {
+    try {
+      await Promise.all(writes)
+    } catch (error) {
+      console.error('Saving the game failed', error)
+      return false
+    }
     await this.keepAlive()
+    return true
   }
 
   /** Pushes the room's deletion back to ROOM_IDLE_MS from now. */
@@ -193,7 +223,7 @@ export class GameRoom extends DurableObject<Env> {
       // Only what this player may see: the other player's secret cards stay on the server.
       state: viewFor(this.game, seat),
       seat,
-      canUndo: this.history.at(-1)?.by === seat,
+      canUndo: this.history.at(-1)?.value.by === seat,
       online: [...online],
       taken: SEATS.filter((s) => this.seats[s] !== null),
     })

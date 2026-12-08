@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest'
+import { CHARACTER_LIMITS, createGame, MAX_CHARACTERS, type CharacterDef } from './game.ts'
+import { historyKey, keyLegacyHistory, MAX_HISTORY, pushHistory, STORAGE_VALUE_LIMIT, type StoredEntry } from './history.ts'
+
+const pushMany = (count: number, history: StoredEntry<number>[] = []) => {
+  for (let i = 0; i < count; i++) history = pushHistory(history, i).history
+  return history
+}
+
+describe('pushHistory', () => {
+  it('gives keys that sort in the order the entries were made', () => {
+    const history = pushMany(12)
+    const keys = history.map((entry) => entry.key)
+    expect(keys).toEqual([...keys].sort())
+    expect(keys[9] < keys[10]).toBe(true)
+    expect(history.map((entry) => entry.value)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+  })
+
+  it('drops the oldest entry past the limit and says which key to delete', () => {
+    const full = pushMany(MAX_HISTORY)
+    const { history, dropped } = pushHistory(full, 99)
+    expect(history).toHaveLength(MAX_HISTORY)
+    expect(dropped).toEqual([full[0].key])
+    expect(history[0]).toEqual(full[1])
+    expect(history.at(-1)).toEqual({ key: historyKey(MAX_HISTORY + 1), value: 99 })
+    expect(full).toHaveLength(MAX_HISTORY)
+  })
+
+  it('carries on after the newest entry, also after an undo', () => {
+    const history = pushMany(3).slice(0, -1)
+    expect(pushHistory(history, 7).history.at(-1)?.key).toBe(historyKey(3))
+    expect(pushHistory([], 7)).toEqual({ history: [{ key: historyKey(1), value: 7 }], dropped: [] })
+  })
+})
+
+describe('keyLegacyHistory', () => {
+  it('keys an old single list in order, keeping the newest entries', () => {
+    const list = Array.from({ length: MAX_HISTORY + 2 }, (_, i) => i)
+    const history = keyLegacyHistory(list)
+    expect(history.map((entry) => entry.value)).toEqual(list.slice(2))
+    expect(history[0].key).toBe(historyKey(1))
+    expect(pushHistory(history, 99).history.at(-1)?.key).toBe(historyKey(MAX_HISTORY + 1))
+  })
+})
+
+describe('storage size', () => {
+  it('keeps the biggest possible game far under the limit on one stored value', () => {
+    // Every text field full, in a script that takes more bytes per letter than English.
+    const text = (length: number) => '漢'.repeat(length)
+    const limits = CHARACTER_LIMITS
+    const defs = Array.from({ length: MAX_CHARACTERS }, (_, i): CharacterDef => ({
+      id: `def-${i}`,
+      name: text(limits.name),
+      role: text(limits.role),
+      hp: limits.hp,
+      trait: text(limits.text),
+      abilities: Array.from({ length: limits.abilities }, () => ({ name: text(limits.name), cost: limits.cost, text: text(limits.text) })),
+    }))
+    // Own decks give every player a card of every character.
+    const state = createGame(defs, { mode: 'ownDecks', names: { p1: { name: text(20) }, p2: { name: text(20) } } }, () => 0)
+    // A full log, each line longer than any the game writes.
+    state.log = Array.from({ length: 200 }, (_, i) => ({ id: i, at: Date.now(), seat: 'p1', text: text(1000), publicText: text(1000) }))
+    // UTF-8 JSON is at least as big as the stored form: that stores these letters in 2 bytes, not 3.
+    const bytes = new TextEncoder().encode(JSON.stringify({ state, by: 'p1' })).length
+    // A quarter of the limit, to leave room for what later versions add to the game.
+    expect(bytes).toBeLessThan(STORAGE_VALUE_LIMIT / 4)
+  })
+})
