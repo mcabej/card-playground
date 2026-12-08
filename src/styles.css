@@ -2588,3 +2588,58 @@ button {
 }
 
 /* --- end markers --- */
+
+/* --- scenarios --- */
+
+.scenarios-sheet section + section {
+  margin-top: 8px;
+}
+
+/* Under the intro, so a request that is still out is always in view. */
+.scenarios-busy {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* In line with the first line of a message that wraps. */
+.scenarios-busy .ai-dots {
+  margin-top: 5px;
+}
+
+.scenarios-row .set-row-info {
+  flex: 1 1 160px;
+}
+
+/* The row's buttons keep together and drop under the name when the row is narrow. */
+.scenarios-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.scenarios-actions .btn {
+  min-width: 72px;
+  min-height: 44px;
+}
+
+.scenarios-row .markers-rename .btn {
+  min-height: 44px;
+}
+
+.scenarios-row .scenarios-notice {
+  flex: 1 1 100%;
+  margin: 0 4px 4px 0;
+}
+
+.scenarios-hint {
+  margin-top: 10px;
+}
+
+/* --- end scenarios --- */

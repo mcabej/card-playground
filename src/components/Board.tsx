@@ -39,6 +39,7 @@ import { DraftScreen } from './DraftScreen.tsx'
 import { MarkersSheet } from './MarkersSheet.tsx'
 import { RandomBanner, RandomControl } from './RandomTools.tsx'
 import { RulesSheet } from './RulesSheet.tsx'
+import { ScenariosSheet } from './ScenariosSheet.tsx'
 import { TableStrip } from './TableStrip.tsx'
 import { TrackersSheet } from './TrackersSheet.tsx'
 import { TableMenu, type MenuItem } from './TableMenu.tsx'
@@ -76,6 +77,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [rulesOpen, setRulesOpen] = useState(false)
   const [trackersOpen, setTrackersOpen] = useState(false)
   const [markersOpen, setMarkersOpen] = useState(false)
+  const [scenariosOpen, setScenariosOpen] = useState(false)
   // Tracker taps the strip hasn't sent or seen confirmed yet: Undo sends them first, then takes them back.
   const [tapsPending, setTapsPending] = useState(false)
   const flushTaps = useRef<(() => void) | null>(null)
@@ -91,7 +93,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   // Where focus goes back to when a sheet opened from the menu closes: the ☰ button.
   const menuOpener = useRef<HTMLElement | null>(null)
   // A sheet with a form is open: Ctrl+Z there belongs to the browser's own text undo.
-  const formOpen = cardsOpen || newGameOpen || trackersOpen || markersOpen || editor !== null
+  const formOpen = cardsOpen || newGameOpen || trackersOpen || markersOpen || scenariosOpen || editor !== null
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -144,6 +146,10 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   }, [])
   const closeMarkers = useCallback(() => {
     setMarkersOpen(false)
+    menuOpener.current?.focus()
+  }, [])
+  const closeScenarios = useCallback(() => {
+    setScenariosOpen(false)
     menuOpener.current?.focus()
   }, [])
   const closeAi = useCallback(() => {
@@ -229,6 +235,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                   { label: 'Table rules', onSelect: openFromMenu(setRulesOpen) },
                   { label: 'Trackers & turns', onSelect: openFromMenu(setTrackersOpen) },
                   { label: 'Markers', onSelect: openFromMenu(setMarkersOpen) },
+                  { label: 'Scenarios', onSelect: openFromMenu(setScenariosOpen) },
                   { label: 'New game', onSelect: openFromMenu(setNewGameOpen) },
                   { label: 'AI helper', onSelect: openFromMenu(setAiOpen) },
                   ...menuItems,
@@ -281,6 +288,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         {rulesOpen && <RulesSheet state={state} dispatch={dispatch} onClose={closeRules} />}
         {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
         {markersOpen && <MarkersSheet state={state} dispatch={dispatch} onClose={closeMarkers} />}
+        {scenariosOpen && <ScenariosSheet scenarios={fullGame.scenarios} state={state} seat={seat} onClose={closeScenarios} />}
         {newGameOpen && (
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}

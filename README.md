@@ -84,6 +84,14 @@ A scenario is the whole table saved once ("turn 5, both boards full, Mage at 2 H
 - In practice mode, scenarios are saved in this browser (up to 10, and private browsing may not keep them), and each can be exported as a `.json` file. A scenario file can be imported in practice mode or in a room.
 - A save, load, rename or delete that can't be done says why.
 
+**Scenarios** in the table menu (☰) opens the screen for them:
+
+- **Save the table now**: the name box starts as the turn and the time ("Turn 5 · 8 Dec, 14:32"); change it if you like and tap **Save** or press Enter. A refused name (taken, too long) or a full list says why under the box, and the name stays there until the save shows up in the list.
+- The list shows the newest first, with when each was saved and, in a room, who saved it, and how many there are ("7 of 10"). When it is full, it says to delete one first.
+- **Load** asks first, as it replaces the whole table for both players; **Undo** in the top bar brings the old table back. The screen closes after loading, so the table is in view. **Rename** edits the name in place. **Delete** asks first.
+- **Load from a file** reads a scenario file, says what is wrong with one that isn't a scenario or is too big, and asks before replacing the table. In practice mode each saved scenario also has **Download**; a room says why it has none.
+- In a room, one change to the list is sent at a time: the buttons wait while the room answers, and if the connection drops before the answer comes, the screen says so, so you can check the list and try again.
+
 Card ids never go back, not on undo, a new game, a card set or a scenario: a move the other browser sent just before can't land on a different card that took an old id.
 
 ## Run it
