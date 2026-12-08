@@ -1831,7 +1831,7 @@ button {
   gap: 8px;
   min-width: 0;
   margin: 0 -12px -8px;
-  padding: 4px 12px;
+  padding: 2px 12px;
   border-top: 1px solid var(--border);
   background: var(--surface);
 }
@@ -1839,15 +1839,25 @@ button {
 /* The band adds 49px to the top bar (its row gap and the bar's bottom padding cancel out), taken off the board rows. */
 .board:has(.table-strip) {
   --card-h: clamp(80px, calc((100dvh - 285px - 49px) / 4.7), 150px);
+  /* The sizes made from --card-h must be restated, or they keep the values worked out on :root. */
+  --card-w: calc(var(--card-h) * 0.72);
+  --card-sm-h: calc(var(--card-h) * 0.7);
+  --card-sm-w: calc(var(--card-sm-h) * 0.72);
 }
 
 @media (max-width: 860px) {
   .board:has(.table-strip) {
     --card-h: clamp(76px, calc((66dvh - 285px - 49px) / 4.7), 140px);
+    --card-w: calc(var(--card-h) * 0.72);
+    --card-sm-h: calc(var(--card-h) * 0.7);
+    --card-sm-w: calc(var(--card-sm-h) * 0.72);
   }
 
   .board.has-ai:has(.table-strip) {
     --card-h: clamp(60px, calc((100dvh - var(--ai-h) - 290px - 49px) / 4.7), 140px);
+    --card-w: calc(var(--card-h) * 0.72);
+    --card-sm-h: calc(var(--card-h) * 0.7);
+    --card-sm-w: calc(var(--card-sm-h) * 0.72);
   }
 }
 
@@ -1856,8 +1866,8 @@ button {
   flex: none;
   align-items: center;
   gap: 10px;
-  height: 40px;
-  padding: 0 3px 0 10px;
+  height: 44px;
+  padding: 0 1px 0 10px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-2);
@@ -1897,7 +1907,7 @@ button {
 }
 
 .turn-chip .btn {
-  min-height: 32px;
+  min-height: 40px;
   padding: 0 10px;
   font-size: 13px;
 }
@@ -1920,8 +1930,8 @@ button {
   flex: none;
   align-items: center;
   gap: 2px;
-  height: 40px;
-  padding: 0 2px 0 10px;
+  height: 44px;
+  padding: 0 1px 0 10px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-2);
@@ -1953,8 +1963,8 @@ button {
 
 /* As tall as the chip, so a quick tap near the edge still lands. */
 .tracker-step {
-  width: 34px;
-  height: 38px;
+  width: 40px;
+  height: 42px;
   padding: 0;
   border: none;
   border-radius: 8px;
@@ -2030,6 +2040,14 @@ button {
 .turn-form .segmented {
   flex: 1;
   min-width: 0;
+}
+
+/* A 20-letter name is cut short rather than pushing the turn number out of the sheet. */
+.turn-form .segmented button {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .turn-form .field-number {

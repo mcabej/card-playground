@@ -74,6 +74,14 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [cardsOpen, setCardsOpen] = useState(false)
   const [rulesOpen, setRulesOpen] = useState(false)
   const [trackersOpen, setTrackersOpen] = useState(false)
+  // Tracker taps the strip hasn't sent or seen confirmed yet: Undo sends them first, then takes them back.
+  const [tapsPending, setTapsPending] = useState(false)
+  const flushTaps = useRef<(() => void) | null>(null)
+  const undoMine = useCallback(() => {
+    flushTaps.current?.()
+    undo()
+  }, [undo])
+  const canUndoMine = canUndo || tapsPending
   // Not a sheet: it sits beside the table, which stays in use while it is open.
   const [aiOpen, setAiOpen] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
@@ -81,7 +89,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   // Where focus goes back to when a sheet opened from the menu closes: the ☰ button.
   const menuOpener = useRef<HTMLElement | null>(null)
   // A sheet with a form is open: Ctrl+Z there belongs to the browser's own text undo.
-  const formOpen = cardsOpen || newGameOpen || editor !== null
+  const formOpen = cardsOpen || newGameOpen || trackersOpen || editor !== null
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -91,11 +99,11 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
       event.preventDefault()
       // Holding the keys must undo one move, not several. Mid-drag, the card in hand could vanish.
       if (event.repeat || dragging !== null) return
-      if (canUndo) undo()
+      if (canUndoMine) undoMine()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [formOpen, canUndo, undo, dragging])
+  }, [formOpen, canUndoMine, undoMine, dragging])
 
   // Mouse: drag after moving 6px. Touch: press and hold briefly, so a quick tap opens the card
   // and a swipe still scrolls a full row.
@@ -204,8 +212,8 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                 className="btn"
                 title="Undo my last move"
                 aria-label="Undo my last move"
-                disabled={!canUndo}
-                onClick={undo}
+                disabled={!canUndoMine}
+                onClick={undoMine}
               >
                 Undo
               </button>
@@ -220,7 +228,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                 ]}
               />
             </div>
-            <TableStrip state={state} seat={seat} dispatch={dispatch} />
+            <TableStrip state={state} seat={seat} dispatch={dispatch} flushRef={flushTaps} onPendingChange={setTapsPending} />
           </header>
 
           {screen === 'draft' ? (

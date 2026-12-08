@@ -77,6 +77,7 @@ function TurnSection({ state, seat, dispatch }: Omit<Props, 'onClose'>) {
   const [shown, setShown] = useState(marker)
   if (marker?.seat !== shown?.seat || marker?.number !== shown?.number) {
     setShown(marker)
+    setError(null)
     if (marker) {
       setWhose(marker.seat)
       setNumber(String(marker.number))
@@ -112,7 +113,8 @@ function TurnSection({ state, seat, dispatch }: Omit<Props, 'onClose'>) {
     )
   }
 
-  const unchanged = whose === marker.seat && number === String(marker.number)
+  // "03" is turn 3: nothing to set.
+  const unchanged = whose === marker.seat && Number(number) === marker.number
   return (
     <section>
       <h3 className="sheet-subheading">Turn marker</h3>
@@ -143,7 +145,10 @@ function TurnSection({ state, seat, dispatch }: Omit<Props, 'onClose'>) {
             max={MAX_TURN}
             step={1}
             value={number}
-            onChange={(event) => setNumber(event.target.value)}
+            onChange={(event) => {
+              setNumber(event.target.value)
+              setError(null)
+            }}
           />
         </label>
         <button type="submit" className="btn btn-primary" disabled={unchanged}>
@@ -316,7 +321,6 @@ function TrackerSection({ state, dispatch, confirming, onConfirm }: TrackerSecti
                 <input
                   className="input"
                   type="number"
-                  inputMode="numeric"
                   min={TRACKER_LIMITS.min}
                   max={TRACKER_LIMITS.max}
                   step={1}
