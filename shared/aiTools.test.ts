@@ -30,6 +30,45 @@ const configured = () => {
 const shield = (state: GameState) => state.markerTypes.find((type) => type.name === 'Shield')!.id
 const life = (state: GameState) => state.trackers.find((tracker) => tracker.name === 'Life')!.id
 const healer = { name: 'Mira', role: 'Healer', hp: 5, trait: '', abilities: [{ name: 'Mend', cost: 1, text: 'Heal 2.' }] }
+/** The same, with the turn marker off, so start_turns may run. */
+const unstarted = () => applyAction(configured(), { type: 'stopTurns' }, ctx)
+
+/**
+ * A table in mid-play: turn 7 with 2 energy each turn, cards on both boards (one damaged, one in the
+ * last slot of a back row, one with a marker), a card in a secret pile and in a team, a tracker changed.
+ */
+const midPlay = () => {
+  let state = applyAction(configured(), { type: 'setPile', pile: 'pile1', on: true, secret: true }, ctx)
+  state = structuredClone(applyAction(state, { type: 'setSetting', setting: 'turnEnergy', value: 2 }, ctx))
+  const place = (defId: string, zone: keyof GameState['zones'], slot?: number) => {
+    const id = state.zones.pool.find((cardId) => state.cards[cardId].defId === defId)!
+    state.zones.pool = state.zones.pool.filter((cardId) => cardId !== id)
+    state.zones[zone].push(id)
+    if (slot !== undefined) state.cards[id].slot = slot
+    return state.cards[id]
+  }
+  const aldric = place('aldric', 'p1.vanguard', 0)
+  Object.assign(aldric, { hp: aldric.hp - 2, energy: 3, markers: { [shield(state)]: 2 } })
+  place('marla', 'p1.rearguard', state.slotsPerRow - 1).energy = 1
+  place('orrin', 'p2.vanguard', 0)
+  place('vex', 'p2.pile1')
+  place('tam', 'p1.team')
+  state.trackers[0].values.p2 = 17
+  state.turnMarker = { seat: 'p1', number: 7 }
+  return state
+}
+
+/** What play changes: where each card is, its HP, energy and markers, tracker values, whose turn and pick. */
+const playState = (state: GameState, before: GameState) => ({
+  cards: Object.keys(before.cards).map((id) => {
+    const card = state.cards[id]
+    const zone = Object.entries(state.zones).find(([, ids]) => ids.includes(id))?.[0]
+    return card && { id, zone, slot: card.slot, hp: card.hp, energy: card.energy, markers: card.markers }
+  }),
+  trackers: before.trackers.map((t) => state.trackers.find((now) => now.id === t.id)?.values),
+  turn: state.turnMarker,
+  draftTurn: state.draftTurn,
+})
 
 describe('AI tool definitions', () => {
   it('have unique names, and say the limits in their own words', () => {
@@ -117,7 +156,7 @@ const ACTION_REACH: Record<Action['type'], { tool: string; input: Record<string,
 
 describe('what the helper can reach', () => {
   it('has a tool for every setup action and none for play', () => {
-    const state = configured()
+    const state = unstarted()
     const ids = (input: Record<string, unknown>) =>
       JSON.parse(JSON.stringify(input).replace('"SHIELD"', JSON.stringify(shield(state))).replace('"LIFE"', JSON.stringify(life(state))))
     const tools = new Set<string>()
@@ -128,6 +167,66 @@ describe('what the helper can reach', () => {
     }
     // Every tool is one of these, so no tool reaches a play action.
     expect(AI_TOOLS.map((tool) => tool.name).sort()).toEqual([...tools].sort())
+  })
+
+  it('changes no play state on a table in mid-play, except tools listed with what they change, which are all strict', () => {
+    const state = midPlay()
+    const { slotsPerRow, rowCount } = state
+    // null: must change nothing of play. Text: what it changes, on purpose.
+    const cases: [string, Record<string, unknown>, string | null][] = [
+      ['new_game', { slots_per_row: 4 }, 'clears the table'],
+      ['replace_characters', { set_name: 'Pirates', characters: [healer] }, 'clears the table'],
+      ['edit_character', { character_id: 'orrin', role: 'Wizard' }, null],
+      ['edit_character', { character_id: 'orrin', hp: state.defs.orrin.hp + 1 }, 'cards at full HP, on the board too, follow the new max HP'],
+      ['add_character', healer, null],
+      ['remove_character', { character_id: 'aldric' }, 'deletes every card of it, on the board too'],
+      ['set_setting', { setting: 'row_count', value: rowCount - 1 }, "cards in a row taken away go to their owner's team"],
+      ['set_setting', { setting: 'row_count', value: rowCount + 1 }, null],
+      ['set_setting', { setting: 'slots_per_row', value: slotsPerRow - 1 }, 'cards in a slot taken away move along or to the team'],
+      ['set_setting', { setting: 'slots_per_row', value: slotsPerRow + 1 }, null],
+      ['set_setting', { setting: 'start_energy', value: 2 }, 'cards not drafted yet take the new starting energy'],
+      ['set_setting', { setting: 'board_limit', value: 3 }, 'a player now done drafting passes the draft pick'],
+      ['set_setting', { setting: 'team_size', value: 3 }, 'a player now done drafting passes the draft pick'],
+      ['set_setting', { setting: 'team_size', value: 8 }, null],
+      ['set_setting', { setting: 'turn_energy', value: 1 }, null],
+      ['set_rule', { rule: 'turnOrder', on: false }, null],
+      ['set_rule', { rule: 'boardLimit', on: false }, null],
+      ['set_rule', { rule: 'ownSideOnly', on: false }, null],
+      ['set_rule', { rule: 'defeatAtZero', on: true }, null],
+      ['set_screen_sync', { sync: 'separate' }, null],
+      ['rename_zone', { zone: 'team', name: 'Hand' }, null],
+      ['set_pile', { pile: 'pile2', on: true }, null],
+      ['set_pile', { pile: 'sharedPile1', on: true }, null],
+      ['set_pile', { pile: 'pile1', on: true, name: 'Hand' }, null],
+      ['set_pile', { pile: 'pile1', on: false }, "its cards go to their owner's team"],
+      ['set_pile', { pile: 'pile1', on: true, secret: false }, "its cards go to their owner's team"],
+      ['add_marker_type', { name: 'Stunned', kind: 'tag' }, null],
+      ['rename_marker_type', { marker_id: shield(state), name: 'Ward' }, null],
+      ['remove_marker_type', { marker_id: shield(state) }, 'takes it off every card'],
+      ['add_tracker', { name: 'Round', scope: 'shared', start: 1 }, null],
+      ['rename_tracker', { tracker_id: life(state), name: 'HP' }, null],
+      ['remove_tracker', { tracker_id: life(state) }, 'deletes its values'],
+      // Never while turns run: it would set whose turn it is and give that player's board energy.
+      ['start_turns', { first: 'p2' }, null],
+      ['start_turns', { first: 'random' }, null],
+      ['stop_turns', {}, 'takes the turn marker away'],
+    ]
+    // Known to change play with only a narrow check on replay: reported, not changed here.
+    const notStrictYet = new Set(['set_setting {"setting":"board_limit","value":3}', 'set_setting {"setting":"team_size","value":3}'])
+    for (const tool of AI_TOOLS) expect(cases.some(([name]) => name === tool.name), tool.name).toBe(true)
+    const before = JSON.stringify(playState(state, state))
+    const wrong: string[] = []
+    for (const [name, input, changes] of cases) {
+      const label = `${name} ${JSON.stringify(input)}`
+      const made = toolCallToAction(name, input, state)
+      const after = 'error' in made ? state : applyAction(state, made.action, ctx)
+      const changed = JSON.stringify(playState(after, state)) !== before
+      // A listed change must happen, and only on the table exactly as the model saw it.
+      const strict = 'action' in made && 'table' in ((replayInput(name, input, made.action, state) as { replay_basis?: object }).replay_basis ?? {})
+      if (changed !== (changes !== null)) wrong.push(`${label}: ${changed ? 'changes play' : 'changes nothing'}`)
+      else if (changed && !strict && !notStrictYet.has(label)) wrong.push(`${label}: changes play but is not strict`)
+    }
+    expect(wrong).toEqual([])
   })
 })
 
@@ -165,7 +264,7 @@ describe('toolCallToAction', () => {
   })
 
   it('maps the table rule, marker type, tracker, turn marker and setting tools', () => {
-    const state = configured()
+    const state = unstarted()
     const made = (name: string, input: unknown) => toolCallToAction(name, input, state)
     expect(made('set_setting', { setting: 'board_limit', value: 3 })).toEqual({ action: { type: 'setSetting', setting: 'boardLimit', value: 3 } })
     expect(made('set_setting', { setting: 'team_size', value: null })).toEqual({ action: { type: 'setSetting', setting: 'teamSize', value: null } })
@@ -236,6 +335,21 @@ describe('toolCallToAction', () => {
     // A name already taken or a full list is the game's call: the action is made, and the table refuses it.
     const taken = toolCallToAction('add_marker_type', { name: 'shield', kind: 'counter' }, state)
     expect('action' in taken && applyAction(state, taken.action, ctx)).toBe(state)
+  })
+
+  it('starts the turn marker only while it is off and nobody is on a board, and says why not otherwise', () => {
+    const error = (input: unknown, state: GameState) => {
+      const made = toolCallToAction('start_turns', input, state)
+      return 'error' in made ? made.error : null
+    }
+    for (const first of ['p1', 'p2', 'random']) {
+      expect(error({ first }, unstarted())).toBeNull()
+      // On: a restart would set whose turn it is and give that player's board energy.
+      expect(error({ first }, midPlay())).toBe('the turn marker is already on (turn 7, p1 to play). Only the players move it, by hand')
+      // Off, with characters on a board: starting it is play too.
+      const stopped = applyAction(midPlay(), { type: 'stopTurns' }, ctx)
+      expect(error({ first }, stopped)).toMatch(/^characters are on the board, so a game is being played: starting the turn marker now would set whose turn it is/)
+    }
   })
 
   it("gives each tool's own limits when its input is over them", () => {
@@ -450,18 +564,27 @@ describe('replaying a setup tool on a table the other player changed', () => {
     expect(replay('set_pile', { pile: 'pile2', on: true, name: 'Hand' }, before, opened)).toMatchObject({ piles: { pile2: { on: true } }, zoneNames: { pile2: 'Hand' } })
   })
 
-  it('does not restart turns the other player started, stopped or played on meantime, or stop turns already stopped', () => {
-    const off = by(configured(), { type: 'stopTurns' })
+  it('does not start turns the other player started meantime or put a character on a board for, or stop turns played on or stopped', () => {
+    const off = unstarted()
     const started = by(off, { type: 'startTurns', first: 'p2' })
     expect(replay('start_turns', { first: 'p1' }, off, started)).toBe('the table changed in the meantime')
-    // Turns played on meantime are a change too: a restart would throw away where the players are.
+    // The other player puts a character on their board meanwhile.
+    const onBoard = structuredClone(off)
+    const card = onBoard.zones.pool.shift()!
+    onBoard.zones['p2.vanguard'].push(card)
+    onBoard.cards[card].slot = 0
+    expect(replay('start_turns', { first: 'p1' }, off, onBoard)).toBe('the table changed in the meantime')
+    // The live table is checked on its own too, not only against what the model saw.
+    expect(replayToolCall('start_turns', { first: 'p1' }, started)).toEqual({ error: expect.stringMatching(/^the turn marker is already on/) })
+    expect(replayToolCall('start_turns', { first: 'p1' }, onBoard)).toEqual({
+      error: expect.stringMatching(/^characters are on the board/),
+    })
+    // Turns played on or stopped meantime: stopping them would throw away where the players are, or do nothing.
     const played = by(started, { type: 'endTurn', turn: 1 })
-    expect(replay('start_turns', { first: 'p1' }, started, played)).toBe('the table changed in the meantime')
     expect(replay('stop_turns', {}, started, played)).toBe('the table changed in the meantime')
-    expect(replay('start_turns', { first: 'p1' }, started, off)).toBe('the table changed in the meantime')
     expect(replay('stop_turns', {}, started, off)).toBe('the table changed in the meantime')
-    // Nothing changed meantime: the restart the model chose stands.
-    expect((replay('start_turns', { first: 'p1' }, started, started) as GameState).turnMarker).toEqual({ seat: 'p1', number: 1 })
+    // Nothing changed meantime: the start the model chose stands.
+    expect((replay('start_turns', { first: 'p1' }, off, off) as GameState).turnMarker).toEqual({ seat: 'p1', number: 1 })
   })
 
   it('leaves out a setting the other player changed meantime, but not one they left alone', () => {
@@ -571,7 +694,7 @@ describe('replaying a setup tool on a table the other player changed', () => {
   })
 
   it('classifies every tool: what can take something away needs the table exactly as the model saw it', () => {
-    const state = applyAction(configured(), { type: 'setPile', pile: 'pile1', on: true, secret: true }, ctx)
+    const state = applyAction(unstarted(), { type: 'setPile', pile: 'pile1', on: true, secret: true }, ctx)
     const { slotsPerRow, rowCount } = state
     // How each call is checked when it is made again: the whole table, its own narrow basis, or nothing to check.
     const cases: [string, Record<string, unknown>, 'table' | 'narrow' | 'none'][] = [

@@ -67,6 +67,8 @@ export interface AiTool {
   basis?: (input: Record<string, unknown>, state: GameState) => unknown
   /** The limits this tool's input has, said when an input is over them. */
   limits?: string
+  /** Why the tool can't be used at all in a request that began on `start`, for a rule a later step could get round. */
+  inRequest?: (start: GameState) => string | undefined
 }
 
 /**
@@ -209,7 +211,8 @@ const tracker = (state: GameState, id: unknown) => state.trackers.find((t) => t.
  * | add_tracker        | no                                             | none (the game refuses)    |
  * | rename_tracker     | no                                             | its name                   |
  * | remove_tracker     | yes: deletes its values                        | whole table                |
- * | start_turns        | yes: resets the count, gives turn energy       | whole table                |
+ * | start_turns        | yes: sets whose turn it is (only while off,    | whole table, and off with  |
+ * |                    | boards empty, and not after a stop)            | empty boards on live table |
  * | stop_turns         | yes: takes the count away                      | whole table                |
  * | rename_zone        | no                                             | its name                   |
  * | set_pile           | switched off or made open: its cards move      | whole table, else the pile |
@@ -485,18 +488,35 @@ export const AI_TOOLS: AiTool[] = [
     name: 'start_turns',
     description:
       'Turns on the turn marker at turn 1: it shows both players whose turn it is and counts the turns. It is only ' +
-      'a marker, nothing enforces it, and the players end each turn by hand (you cannot). If it is already on, this ' +
-      'starts it over at turn 1. A new game or card set turns it off, so start it after those. ' +
-      `first is ${SEATS.map((seat) => `"${seat}"`).join(' or ')} (the seats in the game summary), or "random" to let the table pick.`,
+      'a marker, nothing enforces it, and the players end each turn by hand (you cannot). You can only start it while ' +
+      'it is off and no character is on any board, and not after stopping it in the same request: once a game is ' +
+      'being played, whose turn it is belongs to the players. A new game or card set turns it off and clears the ' +
+      `boards, so start it after those. first is ${SEATS.map((seat) => `"${seat}"`).join(' or ')} (the seats in the ` +
+      'game summary), or "random" to let the table pick.',
     input_schema: {
       type: 'object',
       properties: { first: { type: 'string', enum: [...SEATS, 'random'] } },
       required: ['first'],
     },
-    toAction: (input) => {
+    // Checked on the table it lands on, so the replay on the live table checks again.
+    toAction: (input, state) => {
       if (!isOneOf(input.first, [...SEATS, 'random'])) return { error: `first must be one of ${[...SEATS, 'random'].join(', ')}` }
+      // A restart would set whose turn it is, and give that player's board the energy each turn.
+      const marker = state.turnMarker
+      if (marker) return { error: `the turn marker is already on (turn ${marker.number}, ${marker.seat} to play). Only the players move it, by hand` }
+      // Energy each turn only goes to cards on a board, so with none there the start gives nobody energy.
+      if (SEATS.some((seat) => seatLayout(state, seat).rows.some((row) => state.zones[row.id].length > 0))) {
+        return {
+          error:
+            'characters are on the board, so a game is being played: starting the turn marker now would set whose turn ' +
+            'it is and could give energy. Only the players can start it now, in Trackers & turns',
+        }
+      }
       return { action: { type: 'startTurns', first: input.first } }
     },
+    // Stopping running turns and starting them again would move the turn just the same.
+    inRequest: (start) =>
+      start.turnMarker ? 'the turn marker was on when this request began, so starting it again would move the turn. Only the players do that' : undefined,
     takesAway: true,
   },
   {
@@ -636,6 +656,11 @@ export function toolCallToAction(name: string, input: unknown, state: GameState)
   const message = parseClientMessage(JSON.stringify({ type: 'action', action: made.action }))
   if (message?.type !== 'action') return { error: `a field is missing, has the wrong type or is over the limits.${tool.limits ? ` ${tool.limits}` : ''}` }
   return { action: message.action }
+}
+
+/** Why this tool can't be used in a request that began on `start`, if it can't. */
+export function requestRefusal(name: string, start: GameState): string | undefined {
+  return AI_TOOLS.find((t) => t.name === name)?.inRequest?.(start)
 }
 
 /**

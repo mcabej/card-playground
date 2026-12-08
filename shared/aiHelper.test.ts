@@ -549,11 +549,10 @@ describe('runAiRequest', () => {
     expect(room.game.defs.vex).toBeDefined()
   })
 
-  it('skips a turn restart or a setting the other player changed meantime, and counts it as skipped', async () => {
+  it('skips a turn start or a setting the other player changed meantime, and counts it as skipped', async () => {
     const { room, api } = fakeRoom(newGame())
     const as = (seat: Seat, action: Parameters<typeof applyAction>[1]) =>
       room.move(seat, applyAction(room.game, action, { seat, random: () => 0.1, now: 2000 }))
-    as('p2', { type: 'startTurns', first: 'p2' })
     const { model } = fakeModel([
       toolTurn(
         { name: 'start_turns', input: { first: 'p1' } },
@@ -561,7 +560,8 @@ describe('runAiRequest', () => {
         { name: 'set_setting', input: { setting: 'turn_energy', value: 2 } },
       ),
       () => {
-        // Meanwhile the players play a turn and change the board limit.
+        // Meanwhile the players start the turns, play one and change the board limit.
+        as('p2', { type: 'startTurns', first: 'p2' })
         as('p2', { type: 'endTurn', turn: 1 })
         as('p2', { type: 'setSetting', setting: 'boardLimit', value: 4 })
         return textTurn('Done.')
@@ -570,6 +570,24 @@ describe('runAiRequest', () => {
     const result = await ask(model, api)
     expect(result).toMatchObject({ changes: 1, skipped: 2, error: false })
     expect(room.game).toMatchObject({ turnMarker: { seat: 'p1', number: 2 }, boardLimit: 4, turnEnergy: 2 })
+  })
+
+  it('never moves running turns: no start while they run, nor after stopping them in the same request', async () => {
+    const running = applyAction(newGame(), { type: 'startTurns', first: 'p2' }, { seat: 'p2', random: () => 0.1, now: 500 })
+    const { room, api } = fakeRoom(running)
+    const { model, sent } = fakeModel([
+      toolTurn({ name: 'start_turns', input: { first: 'p1' } }),
+      toolTurn({ name: 'stop_turns', input: {} }),
+      toolTurn({ name: 'start_turns', input: { first: 'p1' } }),
+      textTurn('Done.'),
+    ])
+    const result = await ask(model, api)
+    const errors = [sent[1], sent[3]].map((messages) => toolResults(messages)[0])
+    expect(errors[0]).toMatchObject({ is_error: true, content: expect.stringMatching(/^Not applied: the turn marker is already on \(turn 1, p2 to play\)/) })
+    expect(errors[1]).toMatchObject({ is_error: true, content: expect.stringMatching(/^Not applied: the turn marker was on when this request began/) })
+    // Only the stop is made: the turns are off, not moved to p1.
+    expect(result).toMatchObject({ changes: 1, skipped: 0, error: false })
+    expect(room.game.turnMarker).toBeNull()
   })
 
   it('changes the screen sync now, and leaves out screens together when the other player changed screen meantime', async () => {

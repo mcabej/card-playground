@@ -5,7 +5,7 @@
 
 import type Anthropic from '@anthropic-ai/sdk'
 import { applyAction, MAX_CHARACTERS, withLogLine, type ActionContext, type GameState, type Seat } from './game.ts'
-import { aiGameSummary, replayInput, replayToolCall, toolCallToAction } from './aiTools.ts'
+import { aiGameSummary, replayInput, replayToolCall, requestRefusal, toolCallToAction } from './aiTools.ts'
 import { aiEntryText, type AiEntry } from './protocol.ts'
 
 /** Most tool calls one request may make, rejected ones included: one edit per character of a full game, and room to fix some. */
@@ -156,7 +156,10 @@ export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
 
       const results: ToolResult[] = []
       for (const use of uses) {
-        const made = toolCallToAction(use.name, use.input, working)
+        // The call's own reason first, as it says the most; then any rule for the whole request.
+        const checked = toolCallToAction(use.name, use.input, working)
+        const refused = 'error' in checked ? undefined : requestRefusal(use.name, start)
+        const made = refused ? { error: refused } : checked
         if ('error' in made) {
           results.push(toolResult(use.id, `Not applied: ${made.error}.`, true))
           continue
