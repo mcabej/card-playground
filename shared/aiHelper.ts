@@ -15,6 +15,13 @@ export const MAX_AI_TOOL_CALLS = MAX_CHARACTERS + 20
  * model can make many tool calls in one turn, so a few rounds reach MAX_AI_TOOL_CALLS.
  */
 export const MAX_AI_ROUNDS = 10
+/**
+ * Most the model may write in one request, thinking included, over all its calls together: each call
+ * may write only what is left. A full set of MAX_CHARACTERS with every field at its limit is about
+ * 45,000 tokens of tool input in one answer, so this leaves room for its thinking and the short
+ * answer after it. A set as players write one is far smaller. It also caps what one request costs.
+ */
+export const AI_OUTPUT_BUDGET = 64_000
 /** Longest reply kept in the chat. */
 export const MAX_AI_REPLY = 2000
 /** Most chat entries a room keeps. */
@@ -25,8 +32,14 @@ export const AI_CONTEXT_ENTRIES = 10
 type MessageParam = Anthropic.Beta.BetaMessageParam
 type ToolResult = Anthropic.Beta.BetaToolResultBlockParam
 
-/** One call to the model with the conversation so far. The caller adds the system prompt and tools. */
-export type AiModel = (messages: MessageParam[]) => Promise<Pick<Anthropic.Beta.BetaMessage, 'content' | 'stop_reason'>>
+/**
+ * One call to the model with the conversation so far, writing at most `maxTokens`. The caller adds
+ * the system prompt and tools.
+ */
+export type AiModel = (
+  messages: MessageParam[],
+  maxTokens: number,
+) => Promise<Pick<Anthropic.Beta.BetaMessage, 'content' | 'stop_reason'> & { usage: Pick<Anthropic.Beta.BetaUsage, 'output_tokens'> }>
 
 /** A failure whose message is safe and useful to show the players. */
 export class AiError extends Error {}
@@ -88,9 +101,13 @@ export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
   let working = start
   const staged: Staged[] = []
   let calls = 0
+  let written = 0
   try {
     for (let round = 0; round < MAX_AI_ROUNDS; round++) {
-      const response = await model(messages)
+      const left = AI_OUTPUT_BUDGET - written
+      if (left <= 0) return incomplete('The request needed more writing than one request may do. Try asking for fewer changes at once.')
+      const response = await model(messages, left)
+      written += response.usage.output_tokens
       switch (response.stop_reason) {
         case 'end_turn':
         case 'stop_sequence':
@@ -143,7 +160,8 @@ export async function runAiRequest(request: AiRequest): Promise<AiOutcome> {
         }
         const after = applyAction(working, made.action, { seat, random, now: request.now() })
         if (after === working) {
-          results.push(toolResult(use.id, 'Not applied: it changes nothing, or the table does not allow it (for example, too many characters).', true))
+          const why = 'it changes nothing, or the table does not allow it (for example, too many of something, or a name already taken)'
+          results.push(toolResult(use.id, `Not applied: ${why}.`, true))
           continue
         }
         const line = newLogLines(working, after)
@@ -183,20 +201,21 @@ function commit(request: AiRequest, staged: Staged[], reply: string): AiOutcome 
     else next = after
   }
   const changes = staged.length - skipped.length
-  // A long reply must not push the changes not made out of the chat.
-  const full = withSkipped(shorten(reply, MAX_AI_REPLY / 2), changes, skipped)
+  const full = withSkipped(reply, changes, skipped)
   if (changes > 0 && !room.commit(next, full)) return incomplete('Saving the changes failed. Try again.')
   return { reply: full, changes, skipped: skipped.length, error: false }
 }
 
 /**
  * The reply, and when some changes were left out, the counts first and then as many of those
- * changes as fit, saying how many more there are.
+ * changes as fit, saying how many more there are. When none were made, the model's reply (which says
+ * what it changed) is left out: the counts and the list are the whole answer.
  */
 function withSkipped(reply: string, changes: number, skipped: string[]): string {
-  if (skipped.length === 0) return reply
-  const made = changes === 0 ? 'Made no changes' : `Made ${changes} ${changes === 1 ? 'change' : 'changes'}`
-  const counts = `${reply}\n\n${made}. ${skipped.length} could not be made because the table changed in the meantime`
+  if (skipped.length === 0) return shorten(reply, MAX_AI_REPLY)
+  // A long reply must not push the changes not made out of the chat, so it gets half the room.
+  const made = changes === 0 ? 'Made no changes' : `${shorten(reply, MAX_AI_REPLY / 2)}\n\nMade ${changes} ${changes === 1 ? 'change' : 'changes'}`
+  const counts = `${made}. ${skipped.length} could not be made because the table changed in the meantime`
   for (let listed = skipped.length; listed > 0; listed--) {
     const more = skipped.length - listed
     const text = `${counts}: ${skipped.slice(0, listed).join('; ')}${more > 0 ? `; and ${more} more not listed` : ''}.`

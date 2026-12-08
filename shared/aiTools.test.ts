@@ -1,9 +1,33 @@
 import { describe, expect, it } from 'vitest'
 import { AI_TOOL_DEFINITIONS, AI_TOOLS, aiGameSummary, replayInput, toolCallToAction } from './aiTools.ts'
-import { CHARACTER_LIMITS, createGame, GAME_SETTING_INFO, MAX_CHARACTERS } from './game.ts'
+import {
+  applyAction,
+  CHARACTER_LIMITS,
+  createGame,
+  GAME_SETTING_INFO,
+  LAYOUT_LIMITS,
+  MARKER_LIMITS,
+  MAX_CHARACTERS,
+  TABLE_RULE_INFO,
+  TRACKER_LIMITS,
+  type Action,
+  type GameState,
+} from './game.ts'
 import { SAMPLE_CHARACTERS } from './sampleCharacters.ts'
 
 const game = () => createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, () => 0)
+const ctx = { seat: 'p1' as const, random: () => 0.25, now: 1000 }
+/** A game with a Shield counter, a Life tracker and the turn marker on. */
+const configured = () => {
+  const actions: Action[] = [
+    { type: 'addMarkerType', name: 'Shield', kind: 'counter' },
+    { type: 'addTracker', name: 'Life', scope: 'perPlayer', start: 20 },
+    { type: 'startTurns', first: 'p1' },
+  ]
+  return actions.reduce((state, action) => applyAction(state, action, ctx), game())
+}
+const shield = (state: GameState) => state.markerTypes.find((type) => type.name === 'Shield')!.id
+const life = (state: GameState) => state.trackers.find((tracker) => tracker.name === 'Life')!.id
 const healer = { name: 'Mira', role: 'Healer', hp: 5, trait: '', abilities: [{ name: 'Mend', cost: 1, text: 'Heal 2.' }] }
 
 describe('AI tool definitions', () => {
@@ -20,6 +44,25 @@ describe('AI tool definitions', () => {
     expect(text('replace_characters')).toContain('clears the table')
     expect(text('add_character')).toContain(String(MAX_CHARACTERS))
     expect(text('edit_character')).toContain(`HP 1 to ${CHARACTER_LIMITS.hp}`)
+    for (const { name, min, max } of Object.values(GAME_SETTING_INFO)) {
+      expect(text('set_setting')).toContain(`${name}: `)
+      expect(text('set_setting')).toContain(`from ${min} to ${max}`)
+    }
+    expect(text('set_setting')).toContain('keeps the table')
+    for (const { name } of Object.values(TABLE_RULE_INFO)) expect(text('set_rule')).toContain(`${name}: `)
+    expect(text('add_marker_type')).toContain(`At most ${MARKER_LIMITS.types} marker types`)
+    expect(text('add_marker_type')).toContain(`up to ${MARKER_LIMITS.name} letters`)
+    expect(text('add_marker_type')).toContain(`1 to ${MARKER_LIMITS.max}`)
+    expect(text('add_tracker')).toContain(`At most ${TRACKER_LIMITS.trackers} trackers`)
+    expect(text('add_tracker')).toContain(`from ${TRACKER_LIMITS.min} to ${TRACKER_LIMITS.max}`)
+    expect(text('set_setting')).toContain("Fewer rows moves every card in a row taken away to its owner's team")
+    expect(text('rename_zone')).toContain(`up to ${LAYOUT_LIMITS.name} letters`)
+    expect(text('set_pile')).toContain('"pile1", "pile2"')
+    expect(text('set_pile')).toContain('"sharedPile1", "sharedPile2"')
+    expect(text('set_pile')).toContain("moves its cards to their owner's team")
+    expect(text('set_pile')).toContain('switched off only when it is empty')
+    // Play is not setup: no tool rolls, flips, picks, ends a turn or touches a card's markers.
+    expect(AI_TOOLS.map((tool) => tool.name)).not.toEqual(expect.arrayContaining([expect.stringMatching(/dice|coin|random|end_turn|tag|adjust/)]))
   })
 })
 
@@ -54,6 +97,77 @@ describe('toolCallToAction', () => {
     expect(toolCallToAction('replace_characters', { set_name: 'Pirates', characters: [healer, healer] }, game())).toEqual({
       action: { type: 'loadCharacters', name: 'Pirates', characters: [healer, healer] },
     })
+  })
+
+  it('maps the table rule, marker type, tracker, turn marker and setting tools', () => {
+    const state = configured()
+    const made = (name: string, input: unknown) => toolCallToAction(name, input, state)
+    expect(made('set_setting', { setting: 'board_limit', value: 3 })).toEqual({ action: { type: 'setSetting', setting: 'boardLimit', value: 3 } })
+    expect(made('set_setting', { setting: 'team_size', value: null })).toEqual({ action: { type: 'setSetting', setting: 'teamSize', value: null } })
+    expect(made('set_setting', { setting: 'start_energy', value: 2 })).toEqual({ action: { type: 'setSetting', setting: 'startEnergy', value: 2 } })
+    expect(made('set_rule', { rule: 'turnOrder', on: false })).toEqual({ action: { type: 'setRule', rule: 'turnOrder', on: false } })
+    expect(made('add_marker_type', { name: ' Stunned ', kind: 'tag' })).toEqual({ action: { type: 'addMarkerType', name: 'Stunned', kind: 'tag' } })
+    expect(made('rename_marker_type', { marker_id: shield(state), name: 'Ward' })).toEqual({
+      action: { type: 'renameMarkerType', markerId: shield(state), name: 'Ward' },
+    })
+    expect(made('remove_marker_type', { marker_id: shield(state) })).toEqual({ action: { type: 'removeMarkerType', markerId: shield(state) } })
+    expect(made('add_tracker', { name: 'Round', scope: 'shared', start: 1 })).toEqual({
+      action: { type: 'addTracker', name: 'Round', scope: 'shared', start: 1 },
+    })
+    expect(made('rename_tracker', { tracker_id: life(state), name: 'HP' })).toEqual({ action: { type: 'renameTracker', trackerId: life(state), name: 'HP' } })
+    expect(made('remove_tracker', { tracker_id: life(state) })).toEqual({ action: { type: 'removeTracker', trackerId: life(state) } })
+    expect(made('start_turns', { first: 'random' })).toEqual({ action: { type: 'startTurns', first: 'random' } })
+    expect(made('start_turns', { first: 'p2' })).toEqual({ action: { type: 'startTurns', first: 'p2' } })
+    expect(made('stop_turns', {})).toEqual({ action: { type: 'stopTurns' } })
+    expect(made('set_setting', { setting: 'row_count', value: 3 })).toEqual({ action: { type: 'setSetting', setting: 'rowCount', value: 3 } })
+    expect(made('rename_zone', { zone: 'team', name: ' Hand ' })).toEqual({ action: { type: 'renameZone', kind: 'team', name: 'Hand' } })
+    expect(made('set_pile', { pile: 'pile1', on: true, secret: true, name: 'Hand' })).toEqual({
+      action: { type: 'setPile', pile: 'pile1', on: true, secret: true, name: 'Hand' },
+    })
+    expect(made('set_pile', { pile: 'sharedPile1', on: false })).toEqual({ action: { type: 'setPile', pile: 'sharedPile1', on: false } })
+  })
+
+  it('turns bad model output for the setup tools into a short reason', () => {
+    const state = configured()
+    const error = (name: string, input: unknown) => {
+      const made = toolCallToAction(name, input, state)
+      return 'error' in made ? made.error : null
+    }
+    expect(error('set_setting', { setting: 'boardLimit', value: 3 })).toMatch(/^setting must be one of slots_per_row, board_limit/)
+    expect(error('set_setting', { setting: 'board_limit', value: null })).toMatch(/^board_limit must be a whole number from 1/)
+    expect(error('set_setting', { setting: 'board_limit' })).not.toBeNull()
+    expect(error('set_setting', { setting: 'slots_per_row', value: GAME_SETTING_INFO.slotsPerRow.max + 1 })).not.toBeNull()
+    expect(error('set_setting', { setting: 'start_energy', value: 1.5 })).not.toBeNull()
+    expect(error('set_rule', { rule: 'noDice', on: true })).toMatch(/^rule must be one of turnOrder/)
+    expect(error('set_rule', { rule: 'boardLimit', on: 'off' })).toBe('on must be true or false')
+    expect(error('add_marker_type', { name: 'Shield', kind: 'number' })).not.toBeNull()
+    expect(error('add_marker_type', { name: 'x'.repeat(MARKER_LIMITS.name + 1), kind: 'tag' })).not.toBeNull()
+    expect(error('add_marker_type', { name: '  ', kind: 'tag' })).not.toBeNull()
+    expect(error('rename_marker_type', { marker_id: 'mk-nope', name: 'Ward' })).toBe('no marker type with id "mk-nope"')
+    expect(error('rename_marker_type', { marker_id: shield(state), name: 7 })).not.toBeNull()
+    expect(error('remove_marker_type', {})).toBe('no marker type with id undefined')
+    expect(error('add_tracker', { name: 'Life', scope: 'everyone', start: 20 })).not.toBeNull()
+    expect(error('add_tracker', { name: 'Life', scope: 'perPlayer', start: TRACKER_LIMITS.max + 1 })).not.toBeNull()
+    expect(error('add_tracker', { name: 'Life', scope: 'perPlayer' })).not.toBeNull()
+    expect(error('rename_tracker', { tracker_id: 'constructor', name: 'HP' })).toBe('no tracker with id "constructor"')
+    expect(error('remove_tracker', { tracker_id: 3 })).toBe('no tracker with id 3')
+    expect(error('start_turns', { first: 'p3' })).toMatch(/^first must be one of p1, p2, random/)
+    expect(error('start_turns', {})).not.toBeNull()
+    expect(error('set_setting', { setting: 'row_count', value: LAYOUT_LIMITS.rows + 1 })).toMatch(/^row_count must be a whole number from 1 to /)
+    expect(error('rename_zone', { zone: 'hand', name: 'Hand' })).toMatch(/^zone must be one of pool, /)
+    expect(error('rename_zone', { zone: 'team', name: 'x'.repeat(LAYOUT_LIMITS.name + 1) })).not.toBeNull()
+    expect(error('rename_zone', { zone: 'team' })).not.toBeNull()
+    expect(error('set_pile', { pile: 'pile3', on: true })).toMatch(/^pile must be one of pile1, /)
+    expect(error('set_pile', { pile: 'pile1', on: 'yes' })).toBe('on must be true or false')
+    expect(error('set_pile', { pile: 'pile1', on: true, secret: 'yes' })).toBe('secret must be true or false, or left out')
+    expect(error('set_pile', { pile: 'sharedPile2', on: true, secret: true })).toBe('a shared pile cannot be secret')
+    expect(error('set_pile', { pile: 'pile2', on: true, name: '' })).not.toBeNull()
+    // A name another zone has is the game's call too.
+    const named = toolCallToAction('rename_zone', { zone: 'team', name: 'pool' }, state)
+    expect('action' in named && applyAction(state, named.action, ctx)).toBe(state)
+    // A name already taken or a full list is the game's call: the action is made, and the table refuses it.
+    const taken = toolCallToAction('add_marker_type', { name: 'shield', kind: 'counter' }, state)
+    expect('action' in taken && applyAction(state, taken.action, ctx)).toBe(state)
   })
 
   it('turns bad model output into a short reason instead of an action', () => {
@@ -119,14 +233,146 @@ describe('replayInput', () => {
   })
 })
 
+describe('replaying a setup tool on a table the other player changed', () => {
+  /** The staged input, made on `before`, then made again on `after`: the action, or why not. */
+  const replay = (name: string, input: Record<string, unknown>, before: GameState, after: GameState) => {
+    const made = toolCallToAction(name, input, before)
+    if ('error' in made) throw new Error(made.error)
+    const again = toolCallToAction(name, replayInput(name, input, made.action, before), after)
+    return 'error' in again ? again.error : applyAction(after, again.action, ctx)
+  }
+  const by = (state: GameState, action: Action) => applyAction(state, action, { ...ctx, seat: 'p2' })
+
+  it('keeps all of a setting, rule or new marker type or tracker, which are all change', () => {
+    const state = configured()
+    for (const [name, input] of [
+      ['set_setting', { setting: 'board_limit', value: 3 }],
+      ['set_rule', { rule: 'ownSideOnly', on: false }],
+      ['add_marker_type', { name: 'Stunned', kind: 'tag' }],
+      ['add_tracker', { name: 'Round', scope: 'shared', start: 1 }],
+      ['stop_turns', {}],
+    ] as const) {
+      const made = toolCallToAction(name, input, state)
+      if ('error' in made) throw new Error(made.error)
+      expect(replayInput(name, input, made.action, state)).toEqual(input)
+    }
+  })
+
+  it('makes the change again when the table changed elsewhere', () => {
+    const before = configured()
+    const after = by(before, { type: 'addTracker', name: 'Round', scope: 'shared', start: 1 })
+    const renamed = replay('rename_tracker', { tracker_id: life(before), name: 'Health' }, before, after) as GameState
+    expect(renamed.trackers.map((t) => t.name)).toEqual(['Health', 'Round'])
+    const set = replay('set_setting', { setting: 'start_energy', value: 2 }, before, after) as GameState
+    expect(set.startEnergy).toBe(2)
+  })
+
+  it('leaves out a change to a marker type or tracker removed or renamed meanwhile', () => {
+    const before = configured()
+    const gone = by(by(before, { type: 'removeMarkerType', markerId: shield(before) }), { type: 'removeTracker', trackerId: life(before) })
+    expect(replay('rename_marker_type', { marker_id: shield(before), name: 'Ward' }, before, gone)).toBe('the table changed in the meantime')
+    expect(replay('remove_tracker', { tracker_id: life(before) }, before, gone)).toBe('the table changed in the meantime')
+    const renamed = by(by(before, { type: 'renameMarkerType', markerId: shield(before), name: 'Armor' }), {
+      type: 'renameTracker',
+      trackerId: life(before),
+      name: 'Health',
+    })
+    expect(replay('rename_marker_type', { marker_id: shield(before), name: 'Ward' }, before, renamed)).toBe('the table changed in the meantime')
+    expect(replay('remove_marker_type', { marker_id: shield(before) }, before, renamed)).toBe('the table changed in the meantime')
+    expect(replay('rename_tracker', { tracker_id: life(before), name: 'HP' }, before, renamed)).toBe('the table changed in the meantime')
+    expect(replay('remove_tracker', { tracker_id: life(before) }, before, renamed)).toBe('the table changed in the meantime')
+  })
+
+  it('leaves out a new name that was taken meanwhile, and a rule or setting the other player already made so', () => {
+    const before = configured()
+    const after = by(by(before, { type: 'addMarkerType', name: 'Stunned', kind: 'tag' }), { type: 'addTracker', name: 'Round', scope: 'shared', start: 0 })
+    expect(replay('add_marker_type', { name: 'STUNNED', kind: 'tag' }, before, after)).toBe(after)
+    expect(replay('rename_marker_type', { marker_id: shield(before), name: 'stunned' }, before, after)).toBe(after)
+    expect(replay('add_tracker', { name: 'round', scope: 'shared', start: 1 }, before, after)).toBe(after)
+    expect(replay('rename_tracker', { tracker_id: life(before), name: 'Round' }, before, after)).toBe(after)
+    const ruled = by(by(before, { type: 'setRule', rule: 'boardLimit', on: false }), { type: 'setSetting', setting: 'boardLimit', value: 3 })
+    expect(replay('set_rule', { rule: 'boardLimit', on: false }, before, ruled)).toBe(ruled)
+    expect(replay('set_setting', { setting: 'board_limit', value: 3 }, before, ruled)).toBe(ruled)
+  })
+
+  it('leaves out a zone rename or pile change when the other player changed that zone or pile meanwhile', () => {
+    const before = configured()
+    const renamed = by(before, { type: 'renameZone', kind: 'team', name: 'Bench' })
+    expect(replay('rename_zone', { zone: 'team', name: 'Hand' }, before, renamed)).toBe('the table changed in the meantime')
+    expect((replay('rename_zone', { zone: 'defeated', name: 'Graveyard' }, before, renamed) as GameState).zoneNames.defeated).toBe('Graveyard')
+    // The name the other player gave another zone meanwhile is taken.
+    expect(replay('rename_zone', { zone: 'defeated', name: 'bench' }, before, renamed)).toBe(renamed)
+    const opened = by(before, { type: 'setPile', pile: 'pile1', on: true, secret: false })
+    expect(replay('set_pile', { pile: 'pile1', on: true, secret: true }, before, opened)).toBe('the table changed in the meantime')
+    expect(replay('set_pile', { pile: 'pile2', on: true, name: 'Hand' }, before, opened)).toMatchObject({ piles: { pile2: { on: true } }, zoneNames: { pile2: 'Hand' } })
+  })
+
+  it('does not restart turns the other player started meanwhile, or stop turns already stopped', () => {
+    const off = by(configured(), { type: 'stopTurns' })
+    const started = by(off, { type: 'startTurns', first: 'p2' })
+    expect(replay('start_turns', { first: 'p1' }, off, started)).toBe('the table changed in the meantime')
+    // Turns that went on being played are still the same marker: a restart the model chose stands.
+    const played = by(started, { type: 'endTurn', turn: 1 })
+    expect((replay('start_turns', { first: 'p1' }, started, played) as GameState).turnMarker).toEqual({ seat: 'p1', number: 1 })
+    expect(replay('stop_turns', {}, started, off)).toBe(off)
+  })
+})
+
 describe('aiGameSummary', () => {
   it('tells the settings, players and characters, but not where any card is', () => {
     const state = createGame(SAMPLE_CHARACTERS, { mode: 'drawKeep' }, () => 0)
     state.log.push({ id: 1, at: 0, seat: 'p2', text: 'drew Vex', publicText: 'drew a character' })
     const summary = aiGameSummary(state, 'p2')
     expect(summary).toContain('p2: "Player 2" (asking)')
-    expect(summary).toContain('Slots per row: 5')
+    expect(summary).toContain('Settings: slots_per_row 5, board_limit 5, team_size null (so 5, the board limit), start_energy 0, row_count 2.')
     expect(summary).toContain('"id":"vex"')
-    expect(summary).not.toMatch(/"c\d+"|deck|drew/)
+    expect(summary).not.toMatch(/"c\d+"|drew/)
+  })
+
+  it('tells the rules, the turn marker, marker types and trackers, but not which card has a marker or a value now', () => {
+    let state = configured()
+    state = applyAction(state, { type: 'setRule', rule: 'boardLimit', on: false }, ctx)
+    state = applyAction(state, { type: 'setSetting', setting: 'teamSize', value: 8 }, ctx)
+    const card = state.zones.pool[0]
+    state = applyAction(state, { type: 'adjustMarker', cardId: card, markerId: shield(state), delta: 3 }, ctx)
+    state = applyAction(state, { type: 'adjustTracker', trackerId: life(state), side: 'p2', delta: -7 }, ctx)
+    const summary = aiGameSummary(state, 'p1')
+    expect(summary).toContain('team_size 8,')
+    expect(summary).toContain('Table rules: turnOrder on, boardLimit off, ownSideOnly on.')
+    expect(summary).toContain('Turn marker: on.')
+    expect(summary).toContain(`Marker types (1 of at most ${MARKER_LIMITS.types}): [{"id":"${shield(state)}","name":"Shield","kind":"counter"}]`)
+    expect(summary).toContain(`Trackers (1 of at most ${TRACKER_LIMITS.trackers}): [{"id":"${life(state)}","name":"Life","scope":"perPlayer","start":20}]`)
+    expect(summary).not.toContain(card)
+    expect(summary).not.toMatch(/color|"values"|"markers"/)
+    expect(aiGameSummary(applyAction(state, { type: 'stopTurns' }, ctx), 'p1')).toContain('Turn marker: off.')
+  })
+
+  it("tells the rows, the extra piles and every zone's name, but not what any pile holds", () => {
+    let state = game()
+    const actions: Action[] = [
+      { type: 'setSetting', setting: 'rowCount', value: 3 },
+      { type: 'renameZone', kind: 'team', name: 'Hand' },
+      { type: 'setPile', pile: 'pile1', on: true, secret: true, name: 'Secrets' },
+      { type: 'setPile', pile: 'sharedPile1', on: true, name: 'Graveyard' },
+    ]
+    state = actions.reduce((next, action) => applyAction(next, action, ctx), state)
+    // Cards in the asker's secret pile and in the shared pile.
+    const [secretCard, sharedCard] = state.zones.pool.slice(0, 2)
+    state = structuredClone(state)
+    state.zones.pool = state.zones.pool.slice(2)
+    state.zones['p1.pile1'].push(secretCard)
+    state.zones.sharedPile1.push(sharedCard)
+    const summary = aiGameSummary(state, 'p1')
+    expect(summary).toContain('row_count 3.')
+    expect(summary).toContain('Board rows in use, front to back: Vanguard, Rearguard, Support.')
+    expect(summary).toContain(
+      'Extra piles: pile1 "Secrets" (on, secret, one for each player); pile2 "Pile 2" (off); sharedPile1 "Graveyard" (on, shared); sharedPile2 "Shared pile 2" (off).',
+    )
+    expect(summary).toContain('"team":"Hand"')
+    expect(summary).toContain('"defeated":"Defeated"')
+    for (const card of [secretCard, sharedCard]) {
+      expect(summary).not.toContain(`"${card}"`)
+      expect(summary).not.toContain(state.cards[card].id)
+    }
   })
 })

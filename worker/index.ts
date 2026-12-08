@@ -297,9 +297,12 @@ export class GameRoom extends DurableObject<Env> {
     let skipped = 0
     // Set once the reply is stored with the changes, so it isn't added again below.
     let answered = false
+    // Cleared when the request ends, so a finished request leaves no timer keeping the room awake.
+    const deadline = new AbortController()
+    const timer = setTimeout(() => deadline.abort(), AI_REQUEST_TIMEOUT_MS)
     try {
       const result = await runAiRequest({
-        model: claudeModel(this.env, AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS)),
+        model: claudeModel(this.env, deadline.signal),
         seat,
         text,
         transcript: before,
@@ -334,6 +337,7 @@ export class GameRoom extends DurableObject<Env> {
       failed = result.error
       skipped = result.skipped
     } finally {
+      clearTimeout(timer)
       this.aiSeat = null
       if (!answered) {
         const chat = addEntry(this.transcript, { seat, from: 'ai', text: reply, ...(failed ? { error: true as const } : {}) })

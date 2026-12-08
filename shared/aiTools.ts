@@ -8,18 +8,35 @@ import {
   CHARACTER_LIMITS,
   DRAFT_MODE_INFO,
   DRAFT_MODES,
+  draftSize,
   GAME_SETTING_INFO,
   GAME_SETTINGS,
   isSettingValue,
+  LAYOUT_LIMITS,
+  MARKER_KINDS,
+  MARKER_LIMITS,
   MAX_CHARACTERS,
+  PILE_KINDS,
   SCREEN_SYNC_INFO,
   SCREEN_SYNCS,
+  SEAT_PILE_KINDS,
+  seatLayout,
   SEATS,
+  SHARED_PILE_KINDS,
+  TABLE_RULE_INFO,
+  TABLE_RULES,
+  TRACKER_LIMITS,
+  TRACKER_SCOPES,
+  ZONE_KINDS,
   type Ability,
   type Action,
   type GameSetting,
   type GameState,
+  type MarkerKind,
+  type PileKind,
   type Seat,
+  type TrackerScope,
+  type ZoneKind,
 } from './game.ts'
 import { parseClientMessage } from './protocol.ts'
 
@@ -35,7 +52,15 @@ export interface AiTool {
    * don't overwrite newer ones. Without it, the input is made again as given.
    */
   changesOnly?: (input: Record<string, unknown>, action: Action, state: GameState) => Record<string, unknown>
+  /**
+   * What the change was decided on, such as the name a tracker had. A replay is left out when this
+   * is different on the live game, so it doesn't undo what the other player changed meanwhile.
+   */
+  basis?: (input: Record<string, unknown>, state: GameState) => unknown
 }
+
+/** Where a replay keeps its `basis`. Only replays set it; the model is never told about it. */
+const BASIS = 'replay_basis'
 
 const L = CHARACTER_LIMITS
 
@@ -102,6 +127,27 @@ const SETTINGS_TEXT = GAME_SETTINGS.map((setting) => {
 
 const MODES_TEXT = DRAFT_MODES.map((mode) => `"${mode}" (${DRAFT_MODE_INFO[mode].name}: ${DRAFT_MODE_INFO[mode].description})`).join('; ')
 const SYNCS_TEXT = SCREEN_SYNCS.map((sync) => `"${sync}" (${SCREEN_SYNC_INFO[sync].description})`).join('; ')
+const RULES_TEXT = TABLE_RULES.map((rule) => `"${rule}" (${TABLE_RULE_INFO[rule].name}: ${TABLE_RULE_INFO[rule].description})`).join('; ')
+
+const MARKER_KIND_TEXT: Record<MarkerKind, string> = {
+  counter: `a number on a card, 1 to ${MARKER_LIMITS.max} (Shield 2, Poison 3)`,
+  tag: 'simply on or off on a card (Stunned, Hidden)',
+}
+const KINDS_TEXT = MARKER_KINDS.map((kind) => `"${kind}" (${MARKER_KIND_TEXT[kind]})`).join('; ')
+
+const TRACKER_SCOPE_TEXT: Record<TrackerScope, string> = {
+  perPlayer: 'one value for each player, such as Life or Mana',
+  shared: 'one value for the whole table, such as Round',
+}
+const SCOPES_TEXT = TRACKER_SCOPES.map((scope) => `"${scope}" (${TRACKER_SCOPE_TEXT[scope]})`).join('; ')
+
+const ID_FROM_SUMMARY = { type: 'string', description: 'The id from the game summary' }
+
+const quoted = (values: readonly string[]) => values.map((value) => `"${value}"`).join(', ')
+const isSharedPile = (pile: PileKind) => (SHARED_PILE_KINDS as readonly PileKind[]).includes(pile)
+
+const markerType = (state: GameState, id: unknown) => state.markerTypes.find((type) => type.id === id)
+const tracker = (state: GameState, id: unknown) => state.trackers.find((t) => t.id === id)
 
 export const AI_TOOLS: AiTool[] = [
   {
@@ -211,6 +257,204 @@ export const AI_TOOLS: AiTool[] = [
     },
     toAction: (input) => ({ action: { type: 'loadCharacters', name: input.set_name ?? '', characters: input.characters } }),
   },
+  {
+    name: 'set_setting',
+    description:
+      'Changes one setting now, for both players, and keeps the table: the draft or battle carries on, and cards ' +
+      'move only as said here. Use it instead of new_game unless the player wants a new game. Fewer slots per row moves ' +
+      'cards out of slots that are gone, to a free slot or back to the team. Fewer rows moves every card in a row taken ' +
+      "away to its owner's team; say so in your reply. A lower board limit takes nobody off the " +
+      'board; it only stops new arrivals. A team size only moves where the draft ends. A new starting energy goes to ' +
+      'cards not drafted yet that still have the old one; drafted cards keep theirs. Call it once for each setting. ' +
+      `Settings: ${SETTINGS_TEXT}.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        setting: { type: 'string', enum: GAME_SETTINGS.map((setting) => SETTING_FIELDS[setting]) },
+        value: { type: ['integer', 'null'], description: 'The new value. Only team_size may be null.' },
+      },
+      required: ['setting', 'value'],
+    },
+    toAction: (input) => {
+      const setting = GAME_SETTINGS.find((s) => SETTING_FIELDS[s] === input.setting)
+      if (!setting) return { error: `setting must be one of ${GAME_SETTINGS.map((s) => SETTING_FIELDS[s]).join(', ')}` }
+      if (!isSettingValue(setting, input.value)) return { error: `${SETTING_FIELDS[setting]} must be ${settingRange(setting)}` }
+      return { action: { type: 'setSetting', setting, value: input.value } }
+    },
+  },
+  {
+    name: 'set_rule',
+    description:
+      'Turns one table rule on or off, for both players. Nothing else on the table changes. ' +
+      `Rules: ${RULES_TEXT}. The "turnOrder" rule is only about picks in the draft; the turn marker is start_turns.`,
+    input_schema: {
+      type: 'object',
+      properties: { rule: { type: 'string', enum: [...TABLE_RULES] }, on: { type: 'boolean' } },
+      required: ['rule', 'on'],
+    },
+    toAction: (input) => {
+      if (!isOneOf(input.rule, TABLE_RULES)) return { error: `rule must be one of ${TABLE_RULES.join(', ')}` }
+      if (typeof input.on !== 'boolean') return { error: 'on must be true or false' }
+      return { action: { type: 'setRule', rule: input.rule, on: input.on } }
+    },
+  },
+  {
+    name: 'add_marker_type',
+    description:
+      'Adds a kind of marker the players can then put on any card by hand. You cannot put markers on cards. ' +
+      `Kinds: ${KINDS_TEXT}. At most ${MARKER_LIMITS.types} marker types, each name up to ${MARKER_LIMITS.name} ` +
+      'letters and different from the others (ignoring case). A new game or card set keeps them.',
+    input_schema: {
+      type: 'object',
+      properties: { name: { type: 'string', maxLength: MARKER_LIMITS.name }, kind: { type: 'string', enum: [...MARKER_KINDS] } },
+      required: ['name', 'kind'],
+    },
+    toAction: (input) => ({ action: { type: 'addMarkerType', name: input.name, kind: input.kind } }),
+  },
+  {
+    name: 'rename_marker_type',
+    description:
+      `Renames a marker type. Cards that carry it keep it. The name is up to ${MARKER_LIMITS.name} letters, ` +
+      'different from the other marker types.',
+    input_schema: {
+      type: 'object',
+      properties: { marker_id: ID_FROM_SUMMARY, name: { type: 'string', maxLength: MARKER_LIMITS.name } },
+      required: ['marker_id', 'name'],
+    },
+    toAction: (input, state) => {
+      if (!markerType(state, input.marker_id)) return { error: `no marker type with id ${JSON.stringify(input.marker_id)}` }
+      return { action: { type: 'renameMarkerType', markerId: input.marker_id, name: input.name } }
+    },
+    basis: (input, state) => markerType(state, input.marker_id)?.name,
+  },
+  {
+    name: 'remove_marker_type',
+    description: 'Deletes a marker type and takes it off every card that carries it.',
+    input_schema: { type: 'object', properties: { marker_id: ID_FROM_SUMMARY }, required: ['marker_id'] },
+    toAction: (input, state) => {
+      if (!markerType(state, input.marker_id)) return { error: `no marker type with id ${JSON.stringify(input.marker_id)}` }
+      return { action: { type: 'removeMarkerType', markerId: input.marker_id } }
+    },
+    basis: (input, state) => markerType(state, input.marker_id)?.name,
+  },
+  {
+    name: 'add_tracker',
+    description:
+      'Adds a tracker: a number on the table, not on a card, that the players then change by hand during play ' +
+      `(a score, life, mana, the round). You cannot change its value later. Scopes: ${SCOPES_TEXT}. ` +
+      `Every value starts at start, a whole number from ${TRACKER_LIMITS.min} to ${TRACKER_LIMITS.max}, and goes back ` +
+      `to it in a new game. At most ${TRACKER_LIMITS.trackers} trackers, each name up to ${TRACKER_LIMITS.name} ` +
+      'letters and different from the others (ignoring case).',
+    input_schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', maxLength: TRACKER_LIMITS.name },
+        scope: { type: 'string', enum: [...TRACKER_SCOPES] },
+        start: { type: 'integer', minimum: TRACKER_LIMITS.min, maximum: TRACKER_LIMITS.max },
+      },
+      required: ['name', 'scope', 'start'],
+    },
+    toAction: (input) => ({ action: { type: 'addTracker', name: input.name, scope: input.scope, start: input.start } }),
+  },
+  {
+    name: 'rename_tracker',
+    description: `Renames a tracker, keeping its values. The name is up to ${TRACKER_LIMITS.name} letters, different from the other trackers.`,
+    input_schema: {
+      type: 'object',
+      properties: { tracker_id: ID_FROM_SUMMARY, name: { type: 'string', maxLength: TRACKER_LIMITS.name } },
+      required: ['tracker_id', 'name'],
+    },
+    toAction: (input, state) => {
+      if (!tracker(state, input.tracker_id)) return { error: `no tracker with id ${JSON.stringify(input.tracker_id)}` }
+      return { action: { type: 'renameTracker', trackerId: input.tracker_id, name: input.name } }
+    },
+    basis: (input, state) => tracker(state, input.tracker_id)?.name,
+  },
+  {
+    name: 'remove_tracker',
+    description: 'Deletes a tracker and its values.',
+    input_schema: { type: 'object', properties: { tracker_id: ID_FROM_SUMMARY }, required: ['tracker_id'] },
+    toAction: (input, state) => {
+      if (!tracker(state, input.tracker_id)) return { error: `no tracker with id ${JSON.stringify(input.tracker_id)}` }
+      return { action: { type: 'removeTracker', trackerId: input.tracker_id } }
+    },
+    basis: (input, state) => tracker(state, input.tracker_id)?.name,
+  },
+  {
+    name: 'start_turns',
+    description:
+      'Turns on the turn marker at turn 1: it shows both players whose turn it is and counts the turns. It is only ' +
+      'a marker, nothing enforces it, and the players end each turn by hand (you cannot). If it is already on, this ' +
+      'starts it over at turn 1. A new game or card set turns it off, so start it after those. ' +
+      `first is ${SEATS.map((seat) => `"${seat}"`).join(' or ')} (the seats in the game summary), or "random" to let the table pick.`,
+    input_schema: {
+      type: 'object',
+      properties: { first: { type: 'string', enum: [...SEATS, 'random'] } },
+      required: ['first'],
+    },
+    toAction: (input) => {
+      if (!isOneOf(input.first, [...SEATS, 'random'])) return { error: `first must be one of ${[...SEATS, 'random'].join(', ')}` }
+      return { action: { type: 'startTurns', first: input.first } }
+    },
+    // On or off when the model decided: starting over must not reset turns the other player started meanwhile.
+    basis: (_input, state) => state.turnMarker !== null,
+  },
+  {
+    name: 'rename_zone',
+    description:
+      'Renames a kind of zone on both sides of the table, for both players: for example "team" to "Hand" or ' +
+      '"defeated" to "Graveyard". Cards stay where they are. The game summary lists every zone kind with its name now; ' +
+      `use the players' names when you talk about zones. The name is up to ${LAYOUT_LIMITS.name} letters and ` +
+      'different from every other zone (ignoring case).',
+    input_schema: {
+      type: 'object',
+      properties: { zone: { type: 'string', enum: [...ZONE_KINDS] }, name: { type: 'string', maxLength: LAYOUT_LIMITS.name } },
+      required: ['zone', 'name'],
+    },
+    toAction: (input) => {
+      if (!isOneOf(input.zone, ZONE_KINDS)) return { error: `zone must be one of ${ZONE_KINDS.join(', ')}` }
+      return { action: { type: 'renameZone', kind: input.zone, name: input.name } }
+    },
+    basis: (input, state) => (isOneOf(input.zone, ZONE_KINDS) ? state.zoneNames[input.zone as ZoneKind] : undefined),
+  },
+  {
+    name: 'set_pile',
+    description:
+      'Switches an extra pile on or off, such as a hand or a discard pile, and can make it secret or rename it. ' +
+      `${quoted(SEAT_PILE_KINDS)} are each player's own: switched on, every player gets one. Only these can be secret, ` +
+      `which means only their owner sees the cards in them. ${quoted(SHARED_PILE_KINDS)} are on the table for both ` +
+      "players and never secret. Leave out secret or name to keep them. Cards in it move: switching off a player's " +
+      "pile, or making a secret one open, moves its cards to their owner's team (still hidden from the other player). " +
+      'A shared pile can be switched off only when it is empty; otherwise this is not applied, so tell the player to ' +
+      'empty it first. When cards move, say so in your reply. A new game keeps the piles, empty.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        pile: { type: 'string', enum: [...PILE_KINDS] },
+        on: { type: 'boolean' },
+        secret: { type: 'boolean', description: "Only for a player's own pile" },
+        name: { type: 'string', maxLength: LAYOUT_LIMITS.name, description: 'A new name, different from every other zone' },
+      },
+      required: ['pile', 'on'],
+    },
+    toAction: (input) => {
+      const { pile, on, secret, name } = input
+      if (!isOneOf(pile, PILE_KINDS)) return { error: `pile must be one of ${PILE_KINDS.join(', ')}` }
+      if (typeof on !== 'boolean') return { error: 'on must be true or false' }
+      if (secret !== undefined && typeof secret !== 'boolean') return { error: 'secret must be true or false, or left out' }
+      if (secret === true && isSharedPile(pile as PileKind)) return { error: 'a shared pile cannot be secret' }
+      return { action: { type: 'setPile', pile, on, ...(secret !== undefined ? { secret } : {}), ...(name !== undefined ? { name } : {}) } }
+    },
+    // The pile as the model saw it: a change the other player made to it meanwhile is not undone.
+    basis: (input, state) =>
+      isOneOf(input.pile, PILE_KINDS) ? { ...state.piles[input.pile as PileKind], name: state.zoneNames[input.pile as PileKind] } : undefined,
+  },
+  {
+    name: 'stop_turns',
+    description: 'Turns off the turn marker. The game itself goes on.',
+    input_schema: { type: 'object', properties: {} },
+    toAction: () => ({ action: { type: 'stopTurns' } }),
+  },
 ]
 
 function isOneOf(value: unknown, choices: readonly unknown[]): boolean {
@@ -241,7 +485,9 @@ export const AI_TOOL_DEFINITIONS: Anthropic.Beta.BetaTool[] = AI_TOOLS.map(({ na
  */
 export function replayInput(name: string, input: unknown, action: Action, state: GameState): unknown {
   const tool = AI_TOOLS.find((t) => t.name === name)
-  return tool?.changesOnly ? tool.changesOnly(input as Record<string, unknown>, action, state) : input
+  const fields = input as Record<string, unknown>
+  const changes = tool?.changesOnly ? tool.changesOnly(fields, action, state) : fields
+  return tool?.basis ? { ...changes, [BASIS]: tool.basis(fields, state) } : changes
 }
 
 /**
@@ -252,7 +498,11 @@ export function toolCallToAction(name: string, input: unknown, state: GameState)
   const tool = AI_TOOLS.find((t) => t.name === name)
   if (!tool) return { error: `there is no tool called ${name}` }
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return { error: 'the input must be an object' }
-  const made = tool.toAction(input as Record<string, unknown>, state)
+  const fields = input as Record<string, unknown>
+  if (tool.basis && Object.hasOwn(fields, BASIS) && JSON.stringify(tool.basis(fields, state)) !== JSON.stringify(fields[BASIS])) {
+    return { error: 'the table changed in the meantime' }
+  }
+  const made = tool.toAction(fields, state)
   if ('error' in made) return made
   const message = parseClientMessage(JSON.stringify({ type: 'action', action: made.action }))
   if (message?.type !== 'action') return { error: `a field is missing, has the wrong type or is over the limits. ${LIMITS_TEXT}` }
@@ -260,17 +510,39 @@ export function toolCallToAction(name: string, input: unknown, state: GameState)
 }
 
 /**
- * What the AI is told about the game: only what both players already know. The settings, the
- * characters and the player names, but not where any card is or the log (which can name secret cards).
+ * What the AI is told about the game: only what both players already know. The settings, rules,
+ * layout, marker types, trackers, characters and player names, but not where any card is, what any
+ * pile holds, which markers a card has, or the log (which can name secret cards).
  */
 export function aiGameSummary(state: GameState, asker: Seat): string {
   const players = SEATS.map((seat) => `${seat}: ${JSON.stringify(state.players[seat].name)}${seat === asker ? ' (asking)' : ''}`)
   const characters = Object.values(state.defs).map(({ id, name, role, hp, trait, abilities }) => ({ id, name, role, hp, trait, abilities }))
+  const settings = GAME_SETTINGS.map((setting) =>
+    setting === 'teamSize' && state.teamSize === null
+      ? `team_size null (so ${draftSize(state)}, the board limit)`
+      : `${SETTING_FIELDS[setting]} ${state[setting]}`,
+  )
+  const rules = TABLE_RULES.map((rule) => `${rule} ${state.rules[rule] ? 'on' : 'off'}`)
+  const rows = seatLayout(state, asker).rows.map((row) => row.name)
+  const piles = PILE_KINDS.map((pile) => {
+    const { on, secret } = state.piles[pile]
+    const how = !on ? 'off' : isSharedPile(pile) ? 'on, shared' : `on, ${secret ? 'secret' : 'open'}, one for each player`
+    return `${pile} ${JSON.stringify(state.zoneNames[pile])} (${how})`
+  })
+  const markerTypes = state.markerTypes.map(({ id, name, kind }) => ({ id, name, kind }))
+  const trackers = state.trackers.map(({ id, name, scope, start }) => ({ id, name, scope, start }))
   return [
     'Current game:',
     `Players: ${players.join(', ')}`,
     `Draft mode: ${state.mode} (${DRAFT_MODE_INFO[state.mode].name})`,
-    `Slots per row: ${state.slotsPerRow}. Board limit: ${state.boardLimit}. Screen sync: ${state.screenSync}.`,
+    `Settings: ${settings.join(', ')}. Screen sync: ${state.screenSync}.`,
+    `Table rules: ${rules.join(', ')}.`,
+    `Board rows in use, front to back: ${rows.join(', ')}.`,
+    `Extra piles: ${piles.join('; ')}.`,
+    `Zone names: ${JSON.stringify(state.zoneNames)}`,
+    `Turn marker: ${state.turnMarker ? 'on' : 'off'}.`,
+    `Marker types (${markerTypes.length} of at most ${MARKER_LIMITS.types}): ${JSON.stringify(markerTypes)}`,
+    `Trackers (${trackers.length} of at most ${TRACKER_LIMITS.trackers}): ${JSON.stringify(trackers)}`,
     `Characters (${characters.length} of at most ${MAX_CHARACTERS}):`,
     JSON.stringify(characters),
   ].join('\n')

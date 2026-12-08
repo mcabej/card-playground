@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type Anthropic from '@anthropic-ai/sdk'
-import { AiError, MAX_AI_REPLY, MAX_AI_ROUNDS, MAX_AI_TOOL_CALLS, runAiRequest, type AiModel, type AiRoom } from './aiHelper.ts'
+import { AI_OUTPUT_BUDGET, AiError, MAX_AI_REPLY, MAX_AI_ROUNDS, MAX_AI_TOOL_CALLS, runAiRequest, type AiModel, type AiRoom } from './aiHelper.ts'
 import { applyAction, createGame, GAME_SETTING_INFO, MAX_CHARACTERS, type GameState, type Seat } from './game.ts'
 import { pushHistory, type StoredEntry } from './history.ts'
 import type { AiEntry } from './protocol.ts'
@@ -10,23 +10,27 @@ type Reply = Awaited<ReturnType<AiModel>>
 type Call = { name: string; input: unknown }
 
 let nextId = 1
+const usage = { output_tokens: 100 }
 const toolTurn = (...calls: Call[]): Reply => ({
   stop_reason: 'tool_use',
   content: calls.map(({ name, input }) => ({ type: 'tool_use', id: `tu${nextId++}`, name, input })) as Reply['content'],
+  usage,
 })
-const textTurn = (text: string): Reply => ({ stop_reason: 'end_turn', content: [{ type: 'text', text }] as Reply['content'] })
-const stopTurn = (stop_reason: Reply['stop_reason']): Reply => ({ stop_reason, content: [{ type: 'text', text: 'partial' }] as Reply['content'] })
+const textTurn = (text: string): Reply => ({ stop_reason: 'end_turn', content: [{ type: 'text', text }] as Reply['content'], usage })
+const stopTurn = (stop_reason: Reply['stop_reason']): Reply => ({ stop_reason, content: [{ type: 'text', text: 'partial' }] as Reply['content'], usage })
 
-/** A model that gives these replies in turn, and remembers what it was sent each time. */
+/** A model that gives these replies in turn, and remembers what it was sent each time and how much it could write. */
 function fakeModel(replies: (Reply | (() => Reply))[]) {
   const sent: Anthropic.Beta.BetaMessageParam[][] = []
-  const model: AiModel = async (messages) => {
+  const allowed: number[] = []
+  const model: AiModel = async (messages, maxTokens) => {
     sent.push(structuredClone(messages))
+    allowed.push(maxTokens)
     const reply = replies.shift()
     if (!reply) throw new Error('the model was called too often')
     return typeof reply === 'function' ? reply() : reply
   }
-  return { model, sent }
+  return { model, sent, allowed }
 }
 
 type Entry = StoredEntry<{ state: GameState; by: Seat }>
@@ -216,6 +220,120 @@ describe('runAiRequest', () => {
     const listed = note.match(/edited Hero/g)!.length
     expect(listed).toBeGreaterThan(0)
     expect(note).toMatch(new RegExp(`; and ${48 - listed} more not listed\\.$`))
+  })
+
+  it('says only what could not be made when none of the changes could, not what the model claims it did', async () => {
+    const { room, api } = fakeRoom(newGame())
+    const { model } = fakeModel([
+      toolTurn({ name: 'edit_character', input: { character_id: 'vex', hp: 2 } }, { name: 'remove_character', input: { character_id: 'rook' } }),
+      () => {
+        // The other player deletes both characters before the AI is done.
+        for (const id of ['vex', 'rook']) {
+          room.move('p2', applyAction(room.game, { type: 'removeCharacter', defId: id }, { seat: 'p2', random: () => 0, now: 2000 }))
+        }
+        return textTurn('Vex has 2 HP and Rook is gone.')
+      },
+    ])
+    const result = await ask(model, api)
+    expect(result).toEqual({
+      reply: 'Made no changes. 2 could not be made because the table changed in the meantime: edited Vex: HP 6 → 2; deleted Rook.',
+      changes: 0,
+      skipped: 2,
+      error: false,
+    })
+    expect(room.commits).toBe(0)
+  })
+
+  it('keeps a long reply whole up to the most the chat holds when every change was made', async () => {
+    const { model } = fakeModel([toolTurn({ name: 'edit_character', input: { character_id: 'orrin', hp: 5 } }), textTurn('x'.repeat(MAX_AI_REPLY + 50))])
+    const { room, api } = fakeRoom(newGame())
+    const result = await ask(model, api)
+    expect(result.reply).toHaveLength(MAX_AI_REPLY)
+    expect(room.replies).toEqual([result.reply])
+  })
+
+  it('gives every call only what is left of the output budget, and stops cleanly when it runs out', async () => {
+    const spent = (reply: Reply, output_tokens: number): Reply => ({ ...reply, usage: { output_tokens } })
+    const { model, allowed } = fakeModel([
+      spent(toolTurn({ name: 'edit_character', input: { character_id: 'orrin', hp: 5 } }), 40_000),
+      spent(toolTurn({ name: 'edit_character', input: { character_id: 'elowen', hp: 5 } }), 24_000),
+      textTurn('never asked'),
+    ])
+    const before = newGame()
+    const { room, api } = fakeRoom(before)
+    const result = await ask(model, api)
+    expect(allowed).toEqual([AI_OUTPUT_BUDGET, AI_OUTPUT_BUDGET - 40_000])
+    expect(result).toMatchObject({ changes: 0, error: true })
+    expect(result.reply).toMatch(/fewer changes at once\. Nothing was changed\.$/)
+    expect(room.game).toBe(before)
+    expect(room.commits).toBe(0)
+  })
+
+  it('sets up rules, settings, markers, trackers and turns along with characters, as one undo step', async () => {
+    const before = newGame()
+    const { room, api } = fakeRoom(before)
+    const { model, sent } = fakeModel([
+      toolTurn(
+        { name: 'set_rule', input: { rule: 'turnOrder', on: false } },
+        { name: 'set_rule', input: { rule: 'boardLimit', on: false } },
+        { name: 'set_setting', input: { setting: 'team_size', value: 8 } },
+        { name: 'set_setting', input: { setting: 'start_energy', value: 2 } },
+        { name: 'add_marker_type', input: { name: 'Shield', kind: 'counter' } },
+        { name: 'add_marker_type', input: { name: 'Stunned', kind: 'tag' } },
+        { name: 'add_tracker', input: { name: 'Life', scope: 'perPlayer', start: 20 } },
+        { name: 'add_tracker', input: { name: 'Round', scope: 'shared', start: 1 } },
+        { name: 'edit_character', input: { character_id: 'orrin', hp: 5 } },
+        { name: 'start_turns', input: { first: 'random' } },
+      ),
+      () => {
+        // The model renames the tracker it just made, by the id it was told.
+        const summary = (userContent(sent[1]) as { text?: string }[]).at(-1)!.text!
+        const id = /"id":"([^"]+)","name":"Round"/.exec(summary)![1]
+        return toolTurn({ name: 'rename_tracker', input: { tracker_id: id, name: 'Rounds' } }, { name: 'stop_turns', input: {} })
+      },
+      textTurn('Done.'),
+    ])
+    const result = await ask(model, api)
+    expect(result).toMatchObject({ changes: 12, skipped: 0, error: false })
+    expect(room.game).toMatchObject({ rules: { turnOrder: false, boardLimit: false, ownSideOnly: true }, teamSize: 8, startEnergy: 2, turnMarker: null })
+    expect(room.game.markerTypes.map(({ name, kind }) => [name, kind])).toEqual([['Shield', 'counter'], ['Stunned', 'tag']])
+    expect(room.game.trackers.map(({ name, scope, start }) => [name, scope, start])).toEqual([['Life', 'perPlayer', 20], ['Rounds', 'shared', 1]])
+    expect(room.game.defs.orrin.hp).toBe(5)
+    expect(room.commits).toBe(1)
+    room.undo('p1')
+    expect(room.game).toBe(before)
+  })
+
+  it('leaves out setup changes that no longer fit the table when they land, and says which', async () => {
+    const { room, api } = fakeRoom(newGame())
+    const as = (seat: Seat, action: Parameters<typeof applyAction>[1]) =>
+      room.move(seat, applyAction(room.game, action, { seat, random: () => 0.1, now: 2000 }))
+    as('p2', { type: 'addTracker', name: 'Life', scope: 'perPlayer', start: 20 })
+    const life = room.game.trackers[0].id
+    const { model } = fakeModel([
+      toolTurn(
+        { name: 'rename_tracker', input: { tracker_id: life, name: 'Health' } },
+        { name: 'add_marker_type', input: { name: 'Shield', kind: 'counter' } },
+        { name: 'start_turns', input: { first: 'p1' } },
+        { name: 'set_setting', input: { setting: 'board_limit', value: 3 } },
+      ),
+      () => {
+        // Meanwhile the other player renames Life, makes their own Shield and starts the turns.
+        as('p2', { type: 'renameTracker', trackerId: life, name: 'HP' })
+        as('p2', { type: 'addMarkerType', name: 'shield', kind: 'tag' })
+        as('p2', { type: 'startTurns', first: 'p2' })
+        return textTurn('Done.')
+      },
+    ])
+    const result = await ask(model, api)
+    expect(result).toMatchObject({ changes: 1, skipped: 3, error: false })
+    expect(result.reply).toBe(
+      'Done.\n\nMade 1 change. 3 could not be made because the table changed in the meantime: renamed the tracker Life to Health; ' +
+        'added the marker Shield; started counting turns. Turn 1: Player 1.',
+    )
+    expect(room.game).toMatchObject({ boardLimit: 3, turnMarker: { seat: 'p2', number: 1 } })
+    expect(room.game.trackers.map((t) => t.name)).toEqual(['HP'])
+    expect(room.game.markerTypes.map((t) => t.name)).toEqual(['shield'])
   })
 
   it("replays only the fields an edit changed, keeping the other player's newer values", async () => {
