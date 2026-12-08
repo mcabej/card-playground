@@ -73,6 +73,16 @@ Write down what you notice while you play, without leaving the table. The **Writ
 - A full log drops the oldest moves first, so notes stay. Undo takes back your last note like a move.
 - **Copy** puts the whole log on the clipboard as plain text, one line per entry with the time. Where the browser won't allow that, the text shows in a box to select and copy by hand. **Download** saves the same text as a `.txt` file named with the date. Either way you only get your own view: the other player's hidden cards are never named.
 
+## Results
+
+Keep score across games. **Results** in the menu (☰) has it all, for both players.
+
+- **Who won this game?** records the result in one tap: either player, or **Draw**. It shows which one is recorded. The same tap again changes nothing; another one corrects this game's result rather than adding a second. A new game or card set starts a new one.
+- A result keeps who won, the players' names then, the draft mode, the turn number (if turns are counted) and the characters each side had on the board and in Defeated.
+- The sheet lists the games, newest first, with the wins for each player and the draws, and a table per character: games, won, lost, drawn, and how often its cards ended up in Defeated. If a player changed name, it also shows wins by the name at the time.
+- **Remove last** takes back the newest result, for a mis-tap. **Clear all** asks once more first. Both are moves, so Undo brings results back.
+- A room keeps the last 50 results, and they go when the room is deleted after 3 hours idle.
+
 ## AI helper
 
 Players can ask an AI (Claude) to change the game in plain words, for example "make it 3 on the board with 4 slots per row", "give every Mage 2 less HP", "add a healer with 5 HP and one cheap heal" or "replace the cards with 8 pirate-themed characters". The change shows up for both players at once.
@@ -169,6 +179,6 @@ The deploy uses two repo secrets, `CLOUDFLARE_API_TOKEN` (an "Edit Cloudflare Wo
 | `shared/aiTools.ts`, `shared/aiHelper.ts` | The AI helper's tools (one entry per tool, each turned into an action) and its tool loop. |
 | `worker/` | The Cloudflare Worker. Each game room is a Durable Object that holds the game, applies every action with the shared rules and sends the new state to both players. |
 
-Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`, `editCharacter`, `addCharacter`, `removeCharacter`, `loadCharacters`, `addNote`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
+Every change on the table is an **action** (`move`, `adjustHp`, `adjustEnergy`, `randomPick`, `draw`, `offer`, `newGame`, `editCharacter`, `addCharacter`, `removeCharacter`, `loadCharacters`, `addNote`, `recordResult`, `removeLastResult`, `clearResults`). `applyAction(state, action)` returns the next state. The game log, undo and live sync all build on this: browsers send actions, the room applies them.
 
 To add a new kind of change, add an action to `shared/game.ts`, handle it in `reduce`, and add a test in `shared/game.test.ts`.

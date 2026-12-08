@@ -40,6 +40,7 @@ import { DraftScreen } from './DraftScreen.tsx'
 import { MarkersSheet } from './MarkersSheet.tsx'
 import { LogDispatchContext } from './logDispatch.ts'
 import { RandomBanner, RandomControl } from './RandomTools.tsx'
+import { ResultsSheet } from './ResultsSheet.tsx'
 import { RulesSheet } from './RulesSheet.tsx'
 import { ScenariosSheet } from './ScenariosSheet.tsx'
 import { SettingsSheet } from './SettingsSheet.tsx'
@@ -95,6 +96,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const [markersOpen, setMarkersOpen] = useState(false)
   const [scenariosOpen, setScenariosOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [resultsOpen, setResultsOpen] = useState(false)
   // With taps waiting there is something to undo even when the room has nothing of this player's yet.
   const [tapsPending, setTapsPending] = useState(false)
   const undoMine = useCallback(() => {
@@ -259,6 +261,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                   { label: 'Trackers & turns', onSelect: openFromMenu(setTrackersOpen) },
                   { label: 'Markers', onSelect: openFromMenu(setMarkersOpen) },
                   { label: 'Scenarios', onSelect: openFromMenu(setScenariosOpen) },
+                  { label: 'Results', onSelect: openFromMenu(setResultsOpen) },
                   { label: 'New game', onSelect: openFromMenu(setNewGameOpen) },
                   { label: 'AI helper', onSelect: openFromMenu(setAiOpen) },
                   ...menuItems,
@@ -320,6 +323,17 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
         {markersOpen && <MarkersSheet state={state} dispatch={dispatch} onClose={closeMarkers} />}
         {scenariosOpen && <ScenariosSheet scenarios={fullGame.scenarios} state={state} seat={seat} onClose={closeScenarios} />}
+        {resultsOpen && (
+          <ResultsSheet
+            state={state}
+            seat={seat}
+            dispatch={dispatch}
+            onClose={() => {
+              setResultsOpen(false)
+              menuOpener.current?.focus()
+            }}
+          />
+        )}
         {newGameOpen && (
           <NewGameSheet
             slotsPerRow={state.slotsPerRow}

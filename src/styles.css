@@ -2838,3 +2838,222 @@ button {
 }
 
 /* --- end notes --- */
+
+/* --- results --- */
+
+.results-sheet .sheet-body > section > .sheet-subheading:first-child {
+  margin-top: 4px;
+}
+
+/* Both names and Draw in one row; a long name is cut short rather than pushing Draw off the row. */
+.results-winners {
+  display: flex;
+  gap: 8px;
+}
+
+.results-winners .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 48px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.results-winners .btn:last-child {
+  flex: 0 0 auto;
+  min-width: 80px;
+}
+
+.results-winners .btn.is-recorded {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.results-status {
+  margin-top: 8px;
+}
+
+.results-status.is-recorded {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+/* Direct children of the body, so these beat its own `> p` margin. */
+.sheet-body > .results-empty {
+  margin-top: 14px;
+}
+
+.sheet-body > .results-small {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.results-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.results-total {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.results-total-value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.results-total-label {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.results-games {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.results-games li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.results-games li.is-current {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.results-game-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.results-game-winner {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.results-tag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.results-game-time {
+  flex: none;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.results-game-details {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.results-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.results-actions .btn {
+  min-height: 44px;
+}
+
+.sheet-body > .results-confirm {
+  margin-top: 8px;
+  background: rgba(208, 87, 75, 0.16);
+  color: #f0a39b;
+}
+
+/* The table scrolls sideways inside the sheet on a narrow screen, rather than squashing the numbers. */
+.results-scroll {
+  margin-top: 8px;
+  overflow-x: auto;
+}
+
+.results-table {
+  width: 100%;
+  margin-top: 8px;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.results-scroll .results-table {
+  margin-top: 0;
+}
+
+.results-table caption {
+  margin-bottom: 4px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.results-table th,
+.results-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.results-table thead th {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* The name column takes the room left and cuts a long name short. */
+.results-table th:first-child {
+  width: 100%;
+  max-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.results-chars th:first-child {
+  min-width: 120px;
+}
+
+/* --- end results --- */
