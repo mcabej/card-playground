@@ -11,9 +11,11 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer push to the same branch or PR cancels its older, unfinished check run.
   group: checks-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a PR cancels its older, unfinished run.
+  # A newer push to master leaves the running run alone, so a deploy is never stopped halfway.
+  # Only the newest waiting run is kept.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
