@@ -108,10 +108,14 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
   const canUndoMine = taps.canUndo
   const [sidePanel, setSidePanel] = useState<SidePanel | null>(null)
   const setupOpen = sidePanel === 'setup'
+  const aiOpen = sidePanel === 'ai'
+  const aiPanelId = useId()
   const [editor, setEditor] = useState<EditorState | null>(null)
   const lastDragEnd = useRef(0)
   // The side panels leave the board usable, so their focus is separate from modal sheets.
-  const aiOpener = useRef<HTMLElement | null>(null)
+  const aiLauncher = useRef<HTMLButtonElement>(null)
+  // Set on closing the helper: the launcher gets the focus back once the window is gone (on a phone, once it shows again).
+  const focusLauncher = useRef(false)
   const setupOpener = useRef<HTMLButtonElement>(null)
   const setupId = useId()
   const sheetFocus = useSheetFocus()
@@ -161,13 +165,15 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
   const closeSheet = useCallback(() => setSelected(null), [])
   const closeTableSheet = useCallback(() => setTableSheet(null), [])
   const closeAi = useCallback(() => {
+    focusLauncher.current = true
     setSidePanel(null)
-    aiOpener.current?.focus()
   }, [])
-  const openAi = () => {
-    aiOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setSidePanel('ai')
-  }
+  const openAi = () => setSidePanel('ai')
+  useEffect(() => {
+    if (sidePanel === 'ai' || !focusLauncher.current) return
+    focusLauncher.current = false
+    aiLauncher.current?.focus()
+  }, [sidePanel])
   const closeSetup = () => {
     setSidePanel(null)
     setupOpener.current?.focus()
@@ -206,7 +212,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
         onDragEnd={onDragEnd}
         onDragCancel={finishDrag}
       >
-        <div className={`board is-${screen}${sidePanel ? ` has-${sidePanel}` : ''}`} ref={sheetFocus.board} inert={sheetOpen}>
+        <div className={`board is-${screen}${setupOpen ? ' has-setup' : ''}`} ref={sheetFocus.board} inert={sheetOpen}>
           <header className="topbar">
             <h1 className="title">
               <button type="button" className="title-button" aria-label="Playground home" onClick={() => navigate('/')}>
@@ -274,7 +280,6 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
                   { label: 'New game', description: 'Clear the table and choose a draft mode', onSelect: () => setTableSheet('newGame') },
                   { label: SAVE_LOAD_TITLE, description: 'Keep a snapshot of cards, positions and settings', onSelect: () => setTableSheet('scenarios') },
                   { label: 'Results', description: 'Record a winner and review past games', onSelect: () => setTableSheet('results') },
-                  ...(ai ? [{ label: 'AI helper', description: 'Ask for changes to the table', onSelect: openAi }] : []),
                   ...menuItems.map((item) => ({
                     ...item,
                     onSelect: () => {
@@ -302,17 +307,45 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
             />
           )}
           <AiPanel
+            id={aiPanelId}
             ai={ai}
             state={state}
             seat={seat}
             canUndoRoomMove={taps.canUndoRoomMove && !scenarios.busy}
-            open={sidePanel === 'ai'}
+            open={aiOpen}
             onClose={closeAi}
           />
           {setupOpen && (
             <TableSetupPanel id={setupId} state={state} seat={seat} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeSetup} />
           )}
           <RandomBanner state={state} seat={seat} connected={fullGame.ai?.connected ?? true} />
+          {/* A chat launcher in the corner, as on a website: it opens the chat window, and closes it again.
+              Gone while the setup panel is open, so it never covers the panel. */}
+          {!setupOpen && (
+            <button
+              ref={aiLauncher}
+              type="button"
+              className={`ai-launcher${ai?.thinking && !aiOpen ? ' is-busy' : ''}`}
+              title={aiOpen ? 'Close the AI helper' : 'Ask the AI helper to change cards, rules or the layout'}
+              aria-label={aiOpen ? 'Close the AI helper' : undefined}
+              aria-controls={aiPanelId}
+              aria-expanded={aiOpen}
+              onClick={aiOpen ? closeAi : openAi}
+            >
+              {aiOpen ? (
+                <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                  <path d="M4 4l10 10M14 4 4 14" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                </svg>
+              ) : (
+                <>
+                  <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M8 1.5 9.4 6.6 14.5 8 9.4 9.4 8 14.5 6.6 9.4 1.5 8 6.6 6.6Z" fill="currentColor" />
+                  </svg>
+                  <span>{ai?.thinking ? 'AI is working…' : 'AI helper'}</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
         <DragOverlay dropAnimation={null}>

@@ -6,7 +6,8 @@ import { forgetPasscode, readPasscode, savePasscode } from '../game/aiPasscode.t
 import type { AiChat } from '../game/useLocalGame.ts'
 
 interface Props {
-  /** Null in a practice game: there is no room to run the helper. */
+  id?: string
+  /** Null in a room until it has said whether the helper is set up. */
   ai: AiChat | null
   state: GameState
   seat: Seat
@@ -51,10 +52,11 @@ const COUNT_FROM = MAX_AI_TEXT - 100
 const NEAR_BOTTOM = 48
 
 /**
- * The AI helper chat, beside the table rather than over it, so players watch the table change as
- * they ask. Shared by both players; the passcode is asked for once and remembered in this browser.
+ * The AI helper chat: a window floating over the corner of the table, opened from the launcher, and
+ * the whole screen on a phone. In a room both players share it; in practice it is this tab's. The
+ * passcode is asked for once and remembered in this browser.
  */
-export function AiPanel({ ai, state, seat, canUndoRoomMove, open, onClose }: Props) {
+export function AiPanel({ id, ai, state, seat, canUndoRoomMove, open, onClose }: Props) {
   const [draft, setDraft] = useState('')
   const [passcode, setPasscode] = useState('')
   const [askingPasscode, setAskingPasscode] = useState(false)
@@ -284,6 +286,7 @@ export function AiPanel({ ai, state, seat, canUndoRoomMove, open, onClose }: Pro
   return (
     <aside
       ref={panel}
+      id={id}
       className="ai-panel"
       aria-label="AI helper"
       tabIndex={-1}
@@ -309,10 +312,7 @@ export function AiPanel({ ai, state, seat, canUndoRoomMove, open, onClose }: Pro
 
       {!ai ? (
         <div className="ai-body">
-          <p className="sheet-note">
-            The AI helper needs a game room, so both players see the chat and its changes. To use it, go back to the start page
-            and create a room.
-          </p>
+          <p className="sheet-note">Connecting to the AI helper…</p>
         </div>
       ) : (
         <>
@@ -322,7 +322,7 @@ export function AiPanel({ ai, state, seat, canUndoRoomMove, open, onClose }: Pro
             )}
             {ai.available && transcript.length === 0 && (
               <li className="ai-intro">
-                <p>Ask for a change to the game in plain words. Both players see the chat, and the change reaches the table for both.</p>
+                <p>Ask for a change to the game in plain words: cards, rules, trackers or the layout. Undo takes the whole change back.</p>
                 <div className="ai-examples">
                   {EXAMPLES.map((example) => (
                     <button key={example} type="button" className="btn ai-example" disabled={busy} onClick={() => fillExample(example)}>

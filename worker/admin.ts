@@ -3,7 +3,7 @@ import { DRAFT_MODES } from '../shared/game.ts'
 import { newRoomId } from '../shared/protocol.ts'
 import { archiveFor } from './archive.ts'
 
-function json(body: unknown, status = 200): Response {
+export function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 }
 
@@ -16,7 +16,7 @@ function decodedId(segment: string): string | null {
 }
 
 /** Count the actual bytes and stop buffering as soon as they exceed the upload limit. */
-async function readPracticeBody(request: Request): Promise<string | null> {
+export async function readBody(request: Request, maxLength = MAX_PRACTICE_ARCHIVE_LENGTH): Promise<string | null> {
   if (!request.body) return ''
   const reader = request.body.getReader()
   const decoder = new TextDecoder()
@@ -27,7 +27,7 @@ async function readPracticeBody(request: Request): Promise<string | null> {
       const { value, done } = await reader.read()
       if (done) return body + decoder.decode()
       length += value.byteLength
-      if (length > MAX_PRACTICE_ARCHIVE_LENGTH) {
+      if (length > maxLength) {
         await reader.cancel()
         return null
       }
@@ -49,7 +49,7 @@ export async function handleAdmin(request: Request, env: Env, url: URL): Promise
     const method = request.method
     if (method === 'POST' && path === '/api/admin/auth') return json({ ok: true })
     if (method === 'POST' && path === '/api/admin/practice-sessions') {
-      const body = await readPracticeBody(request)
+      const body = await readBody(request)
       if (body === null) return json({ error: PRACTICE_ARCHIVE_TOO_LARGE }, 413)
       let data: unknown
       try {

@@ -1,13 +1,9 @@
 // The AI helper chat as the room stores it. Kept apart from the room, so it can be tested without the Workers runtime.
 
-import { MAX_TRANSCRIPT } from '../shared/aiHelper.ts'
+import { addEntry } from '../shared/aiHelper.ts'
 import type { AiEntry } from '../shared/protocol.ts'
 
-/** The chat with one more entry, keeping the newest MAX_TRANSCRIPT. */
-export function addEntry(transcript: AiEntry[], entry: Omit<AiEntry, 'id' | 'at'>, now = Date.now()): AiEntry[] {
-  const id = (transcript.at(-1)?.id ?? 0) + 1
-  return [...transcript, { id, at: now, ...entry }].slice(-MAX_TRANSCRIPT)
-}
+export { addEntry }
 
 /** What the chat says in place of an answer the room could not store. */
 export const SAVE_FAILED_REPLY = 'Saving the answer went wrong, so nothing was changed. Try again.'

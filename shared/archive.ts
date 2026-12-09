@@ -39,7 +39,8 @@ import {
   type Tracker,
   type ZoneKind,
 } from './game.ts'
-import type { AiEntry } from './protocol.ts'
+import { MAX_AI_REPLY, MAX_TRANSCRIPT } from './aiHelper.ts'
+import { isAiRequestId, MAX_AI_TEXT, type AiEntry } from './protocol.ts'
 import { isSavedScenarioId, MAX_SAVED_SCENARIOS, type SavedScenarioInfo } from './savedScenarios.ts'
 import { MAX_SCENARIO_CARDS, parseScenario, readScenario, SCENARIO_FORMAT, SCENARIO_VERSION, type Scenario } from './scenario.ts'
 
@@ -89,6 +90,22 @@ export interface PracticeArchivePayload {
   logs: ArchivedLogWithConfig[]
   results: GameResult[]
   scenarios?: { info: SavedScenarioInfo; scenario: Scenario }[]
+  /** The AI helper chat, newest MAX_TRANSCRIPT entries. Merged with what the Hub already has, by entry id. */
+  transcript?: AiEntry[]
+}
+
+/** What the browser sends to log a practice game as it is played: the session, and the key that lets this tab update it. */
+export interface PracticeSyncRequest {
+  key: string
+  /** Counts up with each upload from the tab, so an older upload that arrives late is ignored. */
+  revision: number
+  session: PracticeArchivePayload
+}
+
+const PRACTICE_KEY = /^[a-f0-9]{32,64}$/
+
+export function isPracticeKey(value: unknown): value is string {
+  return typeof value === 'string' && PRACTICE_KEY.test(value)
 }
 
 export const MAX_PRACTICE_ARCHIVE_LENGTH = 6 * 1024 * 1024
@@ -152,8 +169,29 @@ export function parsePracticeArchivePayload(value: unknown): PracticeArchivePars
     }
   }
 
-  if (!logs.length && !results.length && !scenarios?.length) return fail(EMPTY_PRACTICE_ARCHIVE)
-  return { ok: true, payload: { sessionId, createdAt, players, config: config.value, gameCount, logs, results, ...(scenarios && { scenarios }) } }
+  let transcript: AiEntry[] | undefined
+  if (value.transcript !== undefined) {
+    if (!Array.isArray(value.transcript) || value.transcript.length > MAX_TRANSCRIPT) {
+      return fail(`Expected an AI chat of up to ${MAX_TRANSCRIPT} entries.`)
+    }
+    transcript = []
+    const entryIds = new Set<number>()
+    for (const [index, item] of value.transcript.entries()) {
+      const entry = readPracticeAiEntry(item)
+      if (!entry || entryIds.has(entry.id)) return fail(`Invalid AI chat entry ${index + 1}.`)
+      entryIds.add(entry.id)
+      transcript.push(entry)
+    }
+  }
+
+  if (!logs.length && !results.length && !scenarios?.length && !transcript?.length) return fail(EMPTY_PRACTICE_ARCHIVE)
+  return {
+    ok: true,
+    payload: {
+      sessionId, createdAt, players, config: config.value, gameCount, logs, results,
+      ...(scenarios && { scenarios }), ...(transcript && { transcript }),
+    },
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -249,6 +287,31 @@ function readPracticeScenario(value: unknown): NonNullable<PracticeArchivePayloa
   if (!isSavedScenarioId(id) || !isTimestamp(savedAt) || !name || (savedBy !== undefined && !by)) return null
   const scenario = parseScenario(value.scenario)
   return scenario ? { info: { id, name, savedAt, ...(by && { by }) }, scenario: { ...scenario, name } } : null
+}
+
+/** An AI chat entry, rebuilt from only the fields the chat has. */
+function readPracticeAiEntry(value: unknown): AiEntry | null {
+  if (!isRecord(value)) return null
+  const { id, at, text, error, notMade, notMadeCounts, saveFailed, requestId, changed, lastLog } = value
+  const seat = SEATS.find((seat) => seat === value.seat)
+  const from = value.from === 'player' || value.from === 'ai' ? value.from : null
+  const maxText = from === 'player' ? MAX_AI_TEXT : MAX_AI_REPLY
+  if (!isInteger(id, 1) || !isTimestamp(at) || !seat || !from || typeof text !== 'string' || text.length > maxText) return null
+  if ((error !== undefined && error !== true) || (saveFailed !== undefined && saveFailed !== true) || (changed !== undefined && changed !== true)) return null
+  if (notMade !== undefined && (typeof notMade !== 'string' || notMade.length > MAX_AI_REPLY)) return null
+  if (requestId !== undefined && !isAiRequestId(requestId)) return null
+  if (notMadeCounts !== undefined && (!isRecord(notMadeCounts) || !isInteger(notMadeCounts.notMade, 0) || !isInteger(notMadeCounts.of, 0))) return null
+  if (lastLog !== undefined && (!isRecord(lastLog) || !isInteger(lastLog.id, 1) || !isTimestamp(lastLog.at))) return null
+  return {
+    id, at, seat, from, text,
+    ...(error && { error }),
+    ...(typeof notMade === 'string' && { notMade }),
+    ...(isRecord(notMadeCounts) && { notMadeCounts: { notMade: notMadeCounts.notMade as number, of: notMadeCounts.of as number } }),
+    ...(saveFailed && { saveFailed }),
+    ...(typeof requestId === 'string' && { requestId }),
+    ...(changed && { changed }),
+    ...(isRecord(lastLog) && { lastLog: { id: lastLog.id as number, at: lastLog.at as number } }),
+  }
 }
 
 export interface ArchivedNote extends SessionReference, Omit<ArchivedLogWithConfig, 'note'> {

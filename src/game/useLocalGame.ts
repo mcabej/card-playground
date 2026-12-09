@@ -1,10 +1,12 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { addEntry, AI_REQUEST_TIMEOUT_MS, runAiRequest } from '../../shared/aiHelper.ts'
 import { archiveLogEntry, extractConfigSnapshot, type ArchivedLogWithConfig, type PracticeArchivePayload } from '../../shared/archive.ts'
 import { applyAction, createGame, type Action, type GameState, type LogEntry, type Seat } from '../../shared/game.ts'
 import { restoreSnapshot } from '../../shared/history.ts'
-import type { AiEntry, ServerMessage } from '../../shared/protocol.ts'
+import type { AiEntry, AiReason, ServerMessage } from '../../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../../shared/sampleCharacters.ts'
 import { consumePracticeScenario } from './pendingScenario.ts'
+import { checkAiPasscode, fetchAiAvailable, practiceModel, syncPracticeSession } from './practiceApi.ts'
 import { readLocalSavedScenarios, useLocalScenarios, type SavedScenarios } from './savedScenarios.ts'
 
 /** What the board needs from a game, wherever the game actually runs. */
@@ -20,7 +22,7 @@ export interface GameApi {
    */
   undo: (of?: number) => number | null
   canUndo: boolean
-  /** The AI helper chat. Null where there is no room to run it (a practice game). */
+  /** The AI helper chat. Null in a room until the room has said whether the helper is set up. */
   ai: AiChat | null
   /** Saved scenarios: the room's in a room, this browser's in practice. */
   scenarios: SavedScenarios
@@ -75,16 +77,33 @@ function captureLog(logs: Map<number, ArchivedLogWithConfig>, state: GameState, 
   logs.set(entry.id, saved ? { ...saved, at: entry.at, text: entry.text } : archiveLogEntry(state, entry))
 }
 
+function randomHex(bytes: number): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
 function startPracticeSession() {
   const createdAt = Date.now()
-  const randomId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  const randomId = randomHex(16)
   const logs = new Map<number, ArchivedLogWithConfig>()
   const game = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, Math.random)
   const scenario = consumePracticeScenario()
   const present = scenario ? applyAction(game, { type: 'loadScenario', scenario }, {
     seat: 'p1', random: Math.random, now: createdAt, onLog: (state, entry) => captureLog(logs, state, entry),
   }) : game
-  return { sessionId: `practice-${randomId}`, createdAt, logs, present }
+  // Only this tab knows the key, so only this tab can log to its session in the Playtest Hub.
+  return { sessionId: `practice-${randomId}`, key: randomHex(16), createdAt, logs, present }
+}
+
+/** How long practice waits after a change before logging it to the Playtest Hub, so a burst of taps is one upload. */
+const SYNC_DELAY_MS = 2000
+/** How long practice waits to log again after the Playtest Hub could not be reached. */
+const RETRY_DELAY_MS = 30_000
+
+/** What the AI panel hears when a practice request is refused before it runs. */
+const REFUSED: Record<'wrongPasscode' | 'notSetUp' | 'failed', string> = {
+  wrongPasscode: 'Wrong passcode.',
+  notSetUp: 'The AI helper is not set up for this game.',
+  failed: 'Could not reach the AI helper. Check the connection and try again.',
 }
 
 /** A game that lives only in this browser tab. */
@@ -142,7 +161,105 @@ export function useLocalGame(seat: Seat): GameApi & { buildPracticeArchive: (inc
 
   const readState = useCallback(() => current.current.present, [])
   const scenarios = useLocalScenarios(readState, dispatch)
-  const { sessionId, createdAt } = initial
+  const { sessionId, key, createdAt } = initial
+
+  // The AI helper, run here on the practice game. Each model call goes through the Worker, which holds the key.
+  const [transcript, setTranscriptState] = useState<AiEntry[]>([])
+  const transcriptRef = useRef(transcript)
+  const setTranscript = useCallback((next: AiEntry[]) => {
+    transcriptRef.current = next
+    setTranscriptState(next)
+  }, [])
+  const [thinking, setThinking] = useState<Seat | null>(null)
+  const [lastResult, setLastResult] = useState<AiResult | null>(null)
+  const [aiAvailable, setAiAvailable] = useState(true)
+  const aiBusy = useRef(false)
+  const aiAbort = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    let live = true
+    void fetchAiAvailable().then((available) => live && setAiAvailable(available))
+    return () => {
+      live = false
+      aiAbort.current?.abort()
+    }
+  }, [])
+
+  const runAi = useCallback(async (id: string, text: string, passcode: string, asker: Seat) => {
+    const settle = (reason: AiReason, message: string, changes: number) => setLastResult({ id, ok: reason === 'ok', reason, message, changes })
+    const check = await checkAiPasscode(passcode)
+    if (check !== 'ok') {
+      if (check === 'notSetUp') setAiAvailable(false)
+      settle(check, REFUSED[check], 0)
+      return
+    }
+    const before = transcriptRef.current
+    setTranscript(addEntry(before, { seat: asker, from: 'player', text, requestId: id }))
+    setThinking(asker)
+    const controller = new AbortController()
+    aiAbort.current = controller
+    const timer = window.setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS)
+    let answered = false
+    // The replay's log lines, kept for the Hub only if its changes are stored, as a room does.
+    const replayLogs: [GameState, LogEntry][] = []
+    try {
+      const result = await runAiRequest({
+        model: practiceModel(passcode, controller.signal),
+        seat: asker,
+        text,
+        transcript: before,
+        random: Math.random,
+        now: Date.now,
+        onLog: (state, entry) => replayLogs.push([state, entry]),
+        room: {
+          current: () => current.current.present,
+          commit: (next, { text: said, notMade, notMadeCounts }) => {
+            for (const [state, entry] of replayLogs) captureLog(archivedLogs.current, state, entry)
+            // One undo step for the whole request, as in a room.
+            const history = current.current
+            const stepId = ++lastId.current
+            noteOutcome(outcomes.current, stepId, 'changed')
+            commit({ present: next, past: [...history.past.slice(-(MAX_UNDO - 1)), { state: history.present, id: stepId }] })
+            const last = next.log.at(-1)
+            setTranscript(addEntry(transcriptRef.current, {
+              seat: asker, from: 'ai', text: said, ...(notMade && { notMade }), ...(notMadeCounts && { notMadeCounts }),
+              requestId: id, changed: true, ...(last && { lastLog: { id: last.id, at: last.at } }),
+            }))
+            answered = true
+            return true
+          },
+        },
+      })
+      if (!answered) {
+        const { text: said, notMade, notMadeCounts, error } = result
+        setTranscript(addEntry(transcriptRef.current, {
+          seat: asker, from: 'ai', text: said, ...(notMade && { notMade }), ...(notMadeCounts && { notMadeCounts }),
+          requestId: id, ...(error && { error: true as const }),
+        }))
+      }
+      settle(result.error ? 'failed' : 'ok', result.error || result.skipped > 0 ? result.reply : 'Done.', result.changes)
+    } finally {
+      window.clearTimeout(timer)
+      if (aiAbort.current === controller) aiAbort.current = null
+      setThinking(null)
+    }
+  }, [commit, setTranscript])
+
+  const ask = useCallback((id: string, text: string, passcode: string) => {
+    // One request at a time, as in a room.
+    if (aiBusy.current) return false
+    aiBusy.current = true
+    void runAi(id, text, passcode, seat).finally(() => {
+      aiBusy.current = false
+    })
+    return true
+  }, [runAi, seat])
+
+  const ai = useMemo<AiChat>(
+    () => ({ available: aiAvailable, thinking, transcript, connected: true, lastResult, ask }),
+    [aiAvailable, thinking, transcript, lastResult, ask],
+  )
+
   const buildPracticeArchive = useCallback((includeScenarios: boolean): PracticeArchivePayload => {
     const state = readState()
     return {
@@ -152,9 +269,97 @@ export function useLocalGame(seat: Seat): GameApi & { buildPracticeArchive: (inc
       gameCount: state.lastGameNumber,
       logs: [...archivedLogs.current.values()],
       results: state.results,
+      ...(transcriptRef.current.length > 0 && { transcript: transcriptRef.current }),
       ...(includeScenarios && { scenarios: readLocalSavedScenarios() }),
     }
   }, [sessionId, createdAt, readState])
 
-  return { state: history.present, dispatch, outcomeOf, undo, canUndo: history.past.length > 0, ai: null, scenarios, buildPracticeArchive }
+  usePracticeLogging(key, buildPracticeArchive, history.present, transcript)
+
+  return { state: history.present, dispatch, outcomeOf, undo, canUndo: history.past.length > 0, ai, scenarios, buildPracticeArchive }
+}
+
+/**
+ * Logs the practice game to the Playtest Hub as it is played, as a room logs itself: a moment after
+ * each change, and once more when the tab is hidden or closed. Only log lines and chat entries new or
+ * changed since the last upload are sent, as the Hub keeps the rest; the results and setup are small
+ * and go in full. It stops for good once the Hub refuses the session or says it was deleted there.
+ */
+function usePracticeLogging(key: string, build: (includeScenarios: boolean) => PracticeArchivePayload, state: GameState, transcript: AiEntry[]) {
+  // Each log line's time and text as last sent, the chat entries sent, and everything else as last sent,
+  // each with the revision that sent it: a slower reply to an older upload must not overwrite a newer one.
+  const sentLogs = useRef(new Map<number, { revision: number; signature: string }>())
+  const sentChat = useRef(new Set<number>())
+  // The log lines of each upload under way, by revision: a line is sent again if it has changed since.
+  const inFlight = useRef(new Map<number, Map<number, string>>())
+  const sentRest = useRef({ revision: 0, rest: '' })
+  const revision = useRef(0)
+  const stopped = useRef(false)
+  const running = useRef(false)
+  const again = useRef(false)
+  // Bumped a while after an upload fails, to try again even if nothing else changes.
+  const [retry, setRetry] = useState(0)
+
+  const sync = useCallback(async (closing = false) => {
+    if (running.current && !closing) {
+      // The upload under way read the game before this change: send again once it is done.
+      again.current = true
+      return
+    }
+    // A closing upload goes at once, alongside any under way.
+    if (!closing) running.current = true
+    try {
+      do {
+        again.current = false
+        if (stopped.current) return
+        const full = build(false)
+        const signature = (entry: { at: number; text: string }) => `${entry.at}|${entry.text}`
+        const logs = full.logs.filter((entry) => {
+          const now = signature(entry)
+          if (sentLogs.current.get(entry.logId)?.signature !== now) return true
+          return [...inFlight.current.values()].some((upload) => upload.has(entry.logId) && upload.get(entry.logId) !== now)
+        })
+        // A chat entry never changes once it is in the chat.
+        const chat = (full.transcript ?? []).filter((entry) => !sentChat.current.has(entry.id))
+        const rest = JSON.stringify([full.players, full.config, full.gameCount, full.results])
+        if (logs.length === 0 && chat.length === 0 && rest === sentRest.current.rest) return
+        // The Hub takes an upload only with something in it. A change with nothing else (a new name) goes with the next one.
+        if (logs.length === 0 && chat.length === 0 && full.results.length === 0) return
+        const { transcript: _all, ...session } = full
+        const upload = ++revision.current
+        inFlight.current.set(upload, new Map(logs.map((entry) => [entry.logId, signature(entry)])))
+        const outcome = await syncPracticeSession(key, upload, { ...session, logs, ...(chat.length > 0 && { transcript: chat }) }, closing)
+        inFlight.current.delete(upload)
+        if (outcome === 'saved') {
+          for (const entry of logs) {
+            if ((sentLogs.current.get(entry.logId)?.revision ?? 0) < upload) sentLogs.current.set(entry.logId, { revision: upload, signature: signature(entry) })
+          }
+          for (const entry of chat) sentChat.current.add(entry.id)
+          if (sentRest.current.revision < upload) sentRest.current = { revision: upload, rest }
+        }
+        if (outcome === 'deleted' || outcome === 'refused') stopped.current = true
+        if (outcome === 'failed') window.setTimeout(() => setRetry((n) => n + 1), RETRY_DELAY_MS)
+      } while (again.current)
+    } finally {
+      if (!closing) running.current = false
+    }
+  }, [build, key])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void sync(), SYNC_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [sync, state, transcript, retry])
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') void sync(true)
+    }
+    const onLeave = () => void sync(true)
+    document.addEventListener('visibilitychange', onHide)
+    window.addEventListener('pagehide', onLeave)
+    return () => {
+      document.removeEventListener('visibilitychange', onHide)
+      window.removeEventListener('pagehide', onLeave)
+    }
+  }, [sync])
 }

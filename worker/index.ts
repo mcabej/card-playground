@@ -35,6 +35,7 @@ import { handleAdmin } from './admin.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
 import { checkRequest, holdInFlight, lastLogOf, SEND_AGAIN, socketsOnSeat, whoHears, type Checking } from './aiRequests.ts'
 import { archiveFor } from './archive.ts'
+import { handlePractice } from './practice.ts'
 import { addEntry, loadTranscript, withReply } from './transcript.ts'
 
 export { PlaytestArchive } from './archive.ts'
@@ -45,6 +46,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url)
     if (url.pathname === '/api/admin' || url.pathname.startsWith('/api/admin/')) return handleAdmin(request, env, url)
+    if (url.pathname.startsWith('/api/ai/') || url.pathname.startsWith('/api/practice/')) return handlePractice(request, env, url)
     const match = url.pathname.match(ROOM_SOCKET)
     if (!match) return new Response('Not found', { status: 404 })
     if (!isRoomId(match[1])) return new Response('Bad room id', { status: 400 })

@@ -17,11 +17,11 @@ A shared online card table for prototyping and playtesting card games, designed 
 
 ## Playtest Hub (`/admin`)
 
-Shared rooms automatically archive playtest notes, the full game log, results, saved scenarios, AI chats, and table setup. The archive keeps that material after the room expires following three hours with both players disconnected.
+Shared rooms and practice games automatically archive playtest notes, the full game log, results, AI chats, and table setup. Rooms also archive their saved scenarios. The archive keeps that material after the room expires following three hours with both players disconnected. A practice game is logged a couple of seconds after each change and when its tab is hidden or closed. Deleting a session in the Hub stops it from being logged again.
 
 Select **Playtest Hub** on the start page and enter `ADMIN_PASSCODE`. When it is unset, use `AI_PASSCODE`. Set an optional separate admin passcode in `.dev.vars` for local development or with `npx wrangler secret put ADMIN_PASSCODE` on Cloudflare.
 
-On any archived scenario, select **Launch room** to start a new shared room from that setup, or **Open in practice** to play both sides yourself. In Practice, choose **Game → Save to Playtest Hub** to archive the session and optionally include scenarios saved in the browser. Saving again from the same open Practice game updates its Hub session.
+On any archived scenario, select **Launch room** to start a new shared room from that setup, or **Open in practice** to play both sides yourself. In Practice, choose **Game → Save to Playtest Hub** to add the scenarios saved in the browser to the session. This needs the admin passcode.
 
 ## Run locally
 
@@ -38,7 +38,7 @@ Run `npm run lint`, `npm test`, and `npm run build` to check changes. The React 
 
 ### Optional AI helper
 
-The Claude helper lets players change cards and table settings in a shared room. For local development, copy [`.dev.vars.example`](.dev.vars.example) to `.dev.vars` and set `ANTHROPIC_API_KEY` and `AI_PASSCODE`. On Cloudflare, set each with `npx wrangler secret put <NAME>`. Use a long, random passcode to protect your API credit.
+The Claude helper lets players change cards and table settings, in a shared room or in practice. Open it with the floating **AI helper** button in the bottom corner. For local development, copy [`.dev.vars.example`](.dev.vars.example) to `.dev.vars` and set `ANTHROPIC_API_KEY` and `AI_PASSCODE`. On Cloudflare, set each with `npx wrangler secret put <NAME>`. Use a long, random passcode to protect your API credit.
 
 ## Deploy
 
