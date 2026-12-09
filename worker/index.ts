@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
+import { archiveLogEntry, type ArchivedLogWithConfig, type SessionStatus } from '../shared/archive.ts'
 import {
   applyAction,
   createGame,
@@ -28,17 +29,23 @@ import {
   type SavedListChange,
   type SavedScenarioInfo,
 } from '../shared/savedScenarios.ts'
-import { parseScenario, scenarioFromState } from '../shared/scenario.ts'
+import { parseScenario, scenarioFromState, type Scenario } from '../shared/scenario.ts'
 import { ackAfter, takesSeq, undoTakes, type UndoStepBy } from './acks.ts'
+import { handleAdmin } from './admin.ts'
 import { AI_REQUEST_TIMEOUT_MS, aiConfigured, claudeModel, passcodeMatches } from './ai.ts'
 import { checkRequest, holdInFlight, lastLogOf, SEND_AGAIN, socketsOnSeat, whoHears, type Checking } from './aiRequests.ts'
+import { archiveFor } from './archive.ts'
 import { addEntry, loadTranscript, withReply } from './transcript.ts'
+
+export { PlaytestArchive } from './archive.ts'
 
 const ROOM_SOCKET = /^\/api\/rooms\/([^/]+)\/ws$/
 
 export default {
   async fetch(request, env) {
-    const match = new URL(request.url).pathname.match(ROOM_SOCKET)
+    const url = new URL(request.url)
+    if (url.pathname === '/api/admin' || url.pathname.startsWith('/api/admin/')) return handleAdmin(request, env, url)
+    const match = url.pathname.match(ROOM_SOCKET)
     if (!match) return new Response('Not found', { status: 404 })
     if (!isRoomId(match[1])) return new Response('Bad room id', { status: 400 })
     if (request.headers.get('Upgrade') !== 'websocket') {
@@ -73,6 +80,23 @@ interface HistoryEntry extends UndoStepBy {
 
 /** A room nobody has connected to or played in for this long is deleted. */
 const ROOM_IDLE_MS = 3 * 60 * 60 * 1000
+const ARCHIVE_RETRY_MS = 60 * 1000
+const ARCHIVE_SESSION_KEY = 'archive:session'
+const ARCHIVE_LOG_PREFIX = 'archive:log:'
+const MOVES_PER_ARCHIVE_SYNC = 10
+
+const ARCHIVE_ACTIONS = new Set<Action['type']>([
+  'addNote', 'recordResult', 'removeLastResult', 'clearResults', 'newGame', 'loadCharacters', 'loadScenario',
+  'setRule', 'setSetting', 'setPile', 'renameZone', 'setScreenSync', 'editCharacter', 'addCharacter', 'removeCharacter',
+  'addMarkerType', 'renameMarkerType', 'removeMarkerType', 'addTracker', 'renameTracker', 'removeTracker',
+  'startTurns', 'endTurn', 'setTurn', 'stopTurns', 'setName',
+])
+
+interface ArchiveSession {
+  id: string
+  roomId: string | null
+  createdAt: number
+}
 
 /** Most AI requests a room may make in an hour, to keep the API bill in check. */
 const MAX_AI_REQUESTS_PER_HOUR = 20
@@ -139,6 +163,10 @@ export class GameRoom extends DurableObject<Env> {
    * only to load it, so waking the room never reads them, and they never go to a browser.
    */
   private savedScenarios: SavedScenarioInfo[] = []
+  private archiveSession: ArchiveSession | null = null
+  private archiveSync = Promise.resolve()
+  private archiveSyncQueued = false
+  private unsyncedMoves = 0
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -169,33 +197,84 @@ export class GameRoom extends DurableObject<Env> {
       this.savedScenarios = readSavedList(stored.get(SAVED_SCENARIOS_KEY))
       // A question with no answer gets one: the room restarted while the AI was working on it.
       this.transcript = loadTranscript(stored.get('ai:transcript') as AiEntry[] | undefined)
+      this.archiveSession = ctx.storage.kv.get<ArchiveSession>(ARCHIVE_SESSION_KEY) ?? null
+      if (!this.archiveSession && (saved || this.savedScenarios.length || this.transcript.length)) {
+        const name = ctx.id.name
+        const session = this.newArchiveSession(name && isRoomId(name) ? name : null)
+        // Seed the pending log before the first post-upgrade action can trim the old game log.
+        ctx.storage.transactionSync(() => {
+          ctx.storage.kv.put(ARCHIVE_SESSION_KEY, session)
+          this.saveArchiveLogs(this.game.log.map((entry) => archiveLogEntry(this.game, entry)))
+        })
+        this.archiveSession = session
+      }
     })
   }
 
-  async fetch(): Promise<Response> {
+  async seedScenario(roomId: string, scenario: Scenario): Promise<boolean> {
+    const parsed = parseScenario(scenario)
+    if (!parsed || !isRoomId(roomId)) return false
+    if (this.ctx.getWebSockets().length || this.seats.p1 !== null || this.seats.p2 !== null || this.game.log.length
+      || this.game.results.length || this.savedScenarios.length || this.transcript.length || this.history.length || this.archiveSession) return false
+
+    const logs: ArchivedLogWithConfig[] = []
+    const next = applyAction(this.game, { type: 'loadScenario', scenario: parsed }, {
+      ...this.context('p1'),
+      onLog: (state, entry) => logs.push(archiveLogEntry(state, entry)),
+    })
+    if (next === this.game) return false
+    const session = this.newArchiveSession(roomId)
+    if (!this.save(() => {
+      this.ctx.storage.kv.put('game', next)
+      this.ctx.storage.kv.put(ARCHIVE_SESSION_KEY, session)
+      this.saveArchiveLogs(logs)
+    })) return false
+    this.game = next
+    this.archiveSession = session
+    await this.keepAliveAfterSave()
+    return true
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const roomId = new URL(request.url).pathname.match(ROOM_SOCKET)?.[1]
+    if (!roomId || !isRoomId(roomId)) return new Response('Bad room id', { status: 400 })
+    if (!this.archiveSession?.roomId) {
+      const session = this.archiveSession ? { ...this.archiveSession, roomId } : this.newArchiveSession(roomId)
+      if (this.save(() => this.ctx.storage.kv.put(ARCHIVE_SESSION_KEY, session))) this.archiveSession = session
+    }
     const { 0: client, 1: server } = new WebSocketPair()
     // Hibernatable socket: the room can sleep between moves without dropping players.
     this.ctx.acceptWebSocket(server)
     server.serializeAttachment({ token: null, seat: null } satisfies SocketInfo)
+    if (this.game.log.length || this.game.results.length || this.savedScenarios.length || this.transcript.length) this.scheduleArchiveSync()
     await this.keepAlive()
     return new Response(null, { status: 101, webSocket: client })
   }
 
   /** Runs once the room has been idle for ROOM_IDLE_MS. Deletes it unless someone is still connected. */
   async alarm() {
-    // A running AI request writes its answer when it ends, so the room must still be there.
-    if (this.ctx.getWebSockets().length > 0 || this.aiSeat) {
-      await this.keepAlive()
-      return
-    }
-    // Removes the game, history, seats, chat and saved scenarios. The room code then opens a fresh game.
-    await this.ctx.storage.deleteAll()
-    this.game = newGame()
-    this.history = []
-    this.seats = { p1: null, p2: null }
-    this.transcript = []
-    this.aiGuard = newAiGuard()
-    this.savedScenarios = []
+    // Finish the archive and room deletion together before a socket can join this room code again.
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if (this.ctx.getWebSockets().length > 0 || this.aiSeat) {
+        await this.keepAlive()
+        return
+      }
+      await this.archiveSync
+      if (!await this.syncArchive('archived')) {
+        // Keep the source data until the archive has received it.
+        await this.ctx.storage.setAlarm(Date.now() + ARCHIVE_RETRY_MS)
+        return
+      }
+      await this.ctx.storage.deleteAll()
+      this.game = newGame()
+      this.history = []
+      this.seats = { p1: null, p2: null }
+      this.transcript = []
+      this.aiGuard = newAiGuard()
+      this.savedScenarios = []
+      this.archiveSession = null
+      this.unsyncedMoves = 0
+    })
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
@@ -250,11 +329,18 @@ export class GameRoom extends DurableObject<Env> {
       }
       const last = this.history.at(-1)
       if (!last || !undoTakes(last.value, seat, info.tab, message.of)) return refuse()
-      const restored = restoreSnapshot(this.game, last.value.state)
+      const lastLogId = Math.max(this.game.lastLogId ?? 0, this.game.log.at(-1)?.id ?? 0)
+      const restored = { ...restoreSnapshot(this.game, last.value.state), lastLogId }
+      const currentLogs = new Map(this.game.log.map((entry) => [entry.id, entry]))
+      const changedLogs = restored.log.filter((entry) => {
+        const current = currentLogs.get(entry.id)
+        return current && (entry.text !== current.text || entry.at !== current.at)
+      })
       // Storage first: if a write fails, the room keeps the game it has.
       const saved = this.save(() => {
         this.ctx.storage.kv.put('game', restored)
         this.ctx.storage.kv.delete(last.key)
+        this.saveArchiveLogs(changedLogs.map((entry) => archiveLogEntry(restored, entry)))
       })
       if (!saved) return refuse()
       this.history.pop()
@@ -298,7 +384,8 @@ export class GameRoom extends DurableObject<Env> {
     const answer = (changed: boolean) => {
       if (seq !== undefined) this.answer(ws, seq, changed)
     }
-    const next = applyAction(this.game, action, this.context(seat))
+    const logs: ArchivedLogWithConfig[] = []
+    const next = applyAction(this.game, action, { ...this.context(seat), onLog: (state, entry) => logs.push(archiveLogEntry(state, entry)) })
     if (next === this.game) {
       // Not allowed or no change. Resend the state so this browser is back in step.
       answer(false)
@@ -315,6 +402,7 @@ export class GameRoom extends DurableObject<Env> {
       this.ctx.storage.kv.put('game', next)
       this.ctx.storage.kv.put(added.key, added.value)
       for (const key of dropped) this.ctx.storage.kv.delete(key)
+      this.saveArchiveLogs(logs)
     })
     if (!saved) {
       answer(false)
@@ -325,7 +413,7 @@ export class GameRoom extends DurableObject<Env> {
     this.game = next
     answer(true)
     this.broadcast()
-    await this.keepAliveAfterSave()
+    await this.keepAliveAfterSave(ARCHIVE_ACTIONS.has(action.type) || ++this.unsyncedMoves >= MOVES_PER_ARCHIVE_SYNC)
     return true
   }
 
@@ -390,11 +478,13 @@ export class GameRoom extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket) {
     this.broadcast(ws)
+    this.scheduleArchiveSync()
     await this.keepAlive()
   }
 
   async webSocketError(ws: WebSocket) {
     this.broadcast(ws)
+    this.scheduleArchiveSync()
     await this.keepAlive()
   }
 
@@ -478,6 +568,7 @@ export class GameRoom extends DurableObject<Env> {
     this.aiSeat = seat
     this.aiRequestId = id
     this.broadcastAi()
+    this.scheduleArchiveSync()
 
     // What players see, and what the chat stores: the model's words apart from the room's note.
     let reply = 'Something went wrong, so nothing was changed. Try again.'
@@ -492,6 +583,7 @@ export class GameRoom extends DurableObject<Env> {
     // Cleared when the request ends, so a finished request leaves no timer keeping the room awake.
     const deadline = new AbortController()
     const timer = setTimeout(() => deadline.abort(), AI_REQUEST_TIMEOUT_MS)
+    const logs: ArchivedLogWithConfig[] = []
     try {
       const result = await runAiRequest({
         model: claudeModel(this.env, deadline.signal),
@@ -500,6 +592,7 @@ export class GameRoom extends DurableObject<Env> {
         transcript: before,
         random: Math.random,
         now: Date.now,
+        onLog: (state, entry) => logs.push(archiveLogEntry(state, entry)),
         room: {
           current: () => this.game,
           commit: (next, reply) => {
@@ -526,6 +619,7 @@ export class GameRoom extends DurableObject<Env> {
               this.ctx.storage.kv.put(added.key, added.value)
               for (const key of dropped) this.ctx.storage.kv.delete(key)
               this.ctx.storage.kv.put('ai:transcript', chat)
+              this.saveArchiveLogs(logs)
             })
             if (!ok) return false
             this.history = history
@@ -604,7 +698,8 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   /** After a save is in memory: a failed alarm only delays the room's deletion, so the move stands. */
-  private async keepAliveAfterSave() {
+  private async keepAliveAfterSave(sync = true) {
+    if (sync) this.scheduleArchiveSync()
     try {
       await this.keepAlive()
     } catch (error) {
@@ -615,6 +710,70 @@ export class GameRoom extends DurableObject<Env> {
   /** Pushes the room's deletion back to ROOM_IDLE_MS from now. */
   private async keepAlive() {
     await this.ctx.storage.setAlarm(Date.now() + ROOM_IDLE_MS)
+  }
+
+  private newArchiveSession(roomId: string | null): ArchiveSession {
+    const now = Date.now()
+    return {
+      id: `sess-${crypto.randomUUID()}`,
+      roomId,
+      createdAt: Math.min(now, this.game.log[0]?.at ?? now, this.game.results[0]?.at ?? now, this.transcript[0]?.at ?? now,
+        ...this.savedScenarios.map((scenario) => scenario.savedAt)),
+    }
+  }
+
+  /** In the game transaction, so a move can survive a hibernation or an archive outage. */
+  private saveArchiveLogs(logs: ArchivedLogWithConfig[]) {
+    const { kv } = this.ctx.storage
+    for (const entry of logs) {
+      const key = `${ARCHIVE_LOG_PREFIX}${entry.logId}`
+      const saved = kv.get<ArchivedLogWithConfig>(key)
+      kv.put(key, saved ? { ...saved, text: entry.text, at: entry.at } : entry)
+    }
+  }
+
+  private scheduleArchiveSync() {
+    this.unsyncedMoves = 0
+    if (this.archiveSyncQueued) return
+    this.archiveSyncQueued = true
+    // Coalesce waiting updates and read the current room when the previous sync finishes.
+    this.archiveSync = this.archiveSync.then(async () => {
+      this.archiveSyncQueued = false
+      await this.syncArchive('live')
+    })
+    this.ctx.waitUntil(this.archiveSync)
+  }
+
+  private async syncArchive(status: SessionStatus): Promise<boolean> {
+    try {
+      const { kv } = this.ctx.storage
+      if (!this.archiveSession) {
+        const session = this.newArchiveSession(this.ctx.id.name ?? null)
+        kv.put(ARCHIVE_SESSION_KEY, session)
+        this.archiveSession = session
+      }
+      const { id, roomId, createdAt } = this.archiveSession
+      const logs = [...kv.list<ArchivedLogWithConfig>({ prefix: ARCHIVE_LOG_PREFIX })]
+      const scenarios = this.savedScenarios.flatMap((info) => {
+        const scenario = parseScenario(kv.get(savedScenarioKey(info.id)))
+        return scenario ? [{ info, scenario }] : []
+      })
+      await archiveFor(this.env).syncSession({
+        sessionId: id, roomId, createdAt, source: 'room', status, now: Date.now(), state: this.game, transcript: this.transcript,
+        logs: logs.map(([, entry]) => entry), scenarios, savedScenarioIds: this.savedScenarios.map(({ id }) => id),
+      })
+      this.ctx.storage.transactionSync(() => {
+        for (const [key, sent] of logs) {
+          // A further HP or energy tap can update this line while the request is running.
+          const current = kv.get<ArchivedLogWithConfig>(key)
+          if (current?.text === sent.text && current.at === sent.at) kv.delete(key)
+        }
+      })
+      return true
+    } catch (error) {
+      console.error('Syncing playtest archive failed', error)
+      return false
+    }
   }
 
   /** Sends the current state to every connected browser, skipping one that is closing. */

@@ -58,6 +58,8 @@ export interface AiRoom {
 export interface AiRequest {
   model: AiModel
   room: AiRoom
+  /** Observes log changes on the replay that is offered to the room's commit. */
+  onLog?: ActionContext['onLog']
   seat: Seat
   text: string
   /** The chat before this request. */
@@ -220,7 +222,7 @@ function commit(request: AiRequest, staged: Staged[], reply: string): AiOutcome 
     // The same random numbers as on the working copy, then fresh ones if this change needs more.
     let i = 0
     const random = () => (i < change.draws.length ? change.draws[i++] : request.random())
-    const ctx: ActionContext = { seat, random, now }
+    const ctx: ActionContext = { seat, random, now, onLog: request.onLog }
     const made = replayToolCall(change.name, change.input, next)
     // The first change says in the game log that the AI made it for this player.
     const before = next === live ? withLogLine(next, ctx, `asked the AI: "${shorten(text, 80)}"`) : next

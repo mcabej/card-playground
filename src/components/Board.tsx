@@ -59,6 +59,8 @@ interface Props {
   toolbar?: ReactNode
   /** Extra entries for the table menu, after the usual ones. */
   menuItems?: MenuItem[]
+  /** A sheet opened by an extra menu action, with the board's usual modal focus handling. */
+  menuSheet?: ReactNode
   /**
    * Practice only: show the whole table instead of this seat's view. A room never sets it, and
    * could not show anything more if it did: its state is already only this player's view.
@@ -69,7 +71,7 @@ interface Props {
 const SCREEN_NAMES: Record<Screen, string> = { draft: 'Draft', battle: 'Battle' }
 
 /** The table: a top bar, then the draft or the battle screen, whichever this player is on. */
-export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidden = false }: Props) {
+export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet, showHidden = false }: Props) {
   // A room already sends only this player's view; a local game has everything, so hide it here too.
   const state = useMemo(
     () => (showHidden ? fullGame.state : viewFor(fullGame.state, seat)),
@@ -121,7 +123,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
   const sheetFocus = useSheetFocus()
   // Ctrl+Z belongs to text editing in the menu sheets. The card detail still supports Undo for HP and markers.
   const formOpen = cardsOpen || newGameOpen || rulesOpen || settingsOpen || trackersOpen || markersOpen ||
-    scenariosOpen || resultsOpen || layoutOpen || editor !== null
+    scenariosOpen || resultsOpen || layoutOpen || editor !== null || !!menuSheet
   const sheetOpen = formOpen || selected !== null
 
   useEffect(() => {
@@ -267,7 +269,13 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
                   { label: 'Layout', onSelect: () => setLayoutOpen(true) },
                   { label: 'New game', onSelect: () => setNewGameOpen(true) },
                   { label: 'AI helper', onSelect: openAi },
-                  ...menuItems,
+                  ...menuItems.map((item) => item.checked !== undefined ? item : {
+                    ...item,
+                    onSelect: () => {
+                      tapControl.beforeAction()
+                      item.onSelect()
+                    },
+                  }),
                 ]}
               />
             </div>
@@ -304,6 +312,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], showHidde
         </DragOverlay>
 
         <div ref={sheetFocus.dialogs}>
+          {menuSheet}
           {/* Hidden while a child sheet is open, so the opener is still there when focus returns. */}
           {selected && (
             <CardSheet

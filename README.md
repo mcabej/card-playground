@@ -13,7 +13,15 @@ A shared online card table for prototyping our card game, designed for iPad. Dra
 ## Save your work
 
 - Open **Cards → Card sets** to save or export your characters. Saved sets live in the current browser.
-- Open **Scenarios** to save the current table, including card positions and settings. Room scenarios expire with the room. In practice mode, you can download scenarios as files and load them in a room or in practice.
+- Open **Scenarios** to save the current table, including card positions and settings. Practice scenarios are saved in the current browser and can be downloaded as files and loaded in a room or in Practice.
+
+## Playtest Hub (`/admin`)
+
+Shared rooms automatically archive playtest notes, the full game log, results, saved scenarios, AI chats, and table setup. The archive keeps that material after the room expires following three hours with both players disconnected.
+
+Select **Playtest Hub** on the start page and enter `ADMIN_PASSCODE`. When it is unset, use `AI_PASSCODE`. Set an optional separate admin passcode in `.dev.vars` for local development or with `npx wrangler secret put ADMIN_PASSCODE` on Cloudflare.
+
+On any archived scenario, select **Launch room** to start a new shared room from that setup, or **Open in practice** to play both sides yourself. In Practice, choose **Save to Playtest Hub** from the table menu to archive the session and optionally include scenarios saved in the browser. Saving again from the same open Practice game updates its Hub session.
 
 ## Run locally
 

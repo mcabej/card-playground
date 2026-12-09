@@ -613,6 +613,8 @@ export interface GameState {
   zones: Record<ZoneId, string[]>
   players: Record<Seat, PlayerState>
   log: LogEntry[]
+  /** Highest log id a room has reached before an undo. Archived lines keep their ids. */
+  lastLogId?: number
   nextId: number
 }
 
@@ -731,6 +733,8 @@ export interface ActionContext {
   /** Source of randomness (0 <= n < 1). Injected so tests are repeatable. */
   random: () => number
   now: number
+  /** Observes full log changes, including lines that may be trimmed during a batch. */
+  onLog?: (state: GameState, entry: LogEntry) => void
 }
 
 /** How many log lines a game keeps. Older ones are dropped. */
@@ -748,6 +752,10 @@ const MERGE_WINDOW_MS = 8000
 
 /** Longest player name. */
 export const PLAYER_NAME_MAX = 20
+
+export function cleanPlayerName(value: unknown): string {
+  return typeof value === 'string' ? oneLine(value).trim().slice(0, PLAYER_NAME_MAX).trim() : ''
+}
 
 export interface GameOptions {
   mode: DraftMode
@@ -1527,7 +1535,7 @@ function reduce(state: GameState, action: Action, ctx: ActionContext): boolean {
     case 'setName': {
       // You can only name yourself.
       if (action.seat !== ctx.seat) return false
-      const name = typeof action.name === 'string' ? oneLine(action.name).trim().slice(0, PLAYER_NAME_MAX).trim() : ''
+      const name = cleanPlayerName(action.name)
       if (!name || state.players[action.seat].name === name) return false
       state.players[action.seat].name = name
       return true
@@ -2536,6 +2544,7 @@ function logChange(state: GameState, ctx: ActionContext, key: string, subject: s
   if (last?.merge?.key === key && last.seat === ctx.seat && ctx.now - last.at < MERGE_WINDOW_MS) {
     last.text = capLine(`${subject} ${last.merge.from} → ${after}`)
     last.at = ctx.now
+    ctx.onLog?.(state, last)
     return
   }
   log(state, ctx, `${subject} ${before} → ${after}`, { merge: { key, from: before }, ...(publicText ? { publicText } : {}) })
@@ -2586,10 +2595,12 @@ function capLine(text: string): string {
 }
 
 function log(state: GameState, ctx: ActionContext, text: string, extra: Pick<LogEntry, 'merge' | 'publicText' | 'note'> = {}) {
-  const id = (state.log.at(-1)?.id ?? 0) + 1
+  const id = Math.max(state.lastLogId ?? 0, state.log.at(-1)?.id ?? 0) + 1
   // Both players' words are capped, so neither can grow the stored game past its known size.
   const publicText = extra.publicText === undefined ? {} : { publicText: capLine(extra.publicText) }
-  state.log.push({ id, at: ctx.now, seat: ctx.seat, text: capLine(text), ...extra, ...publicText })
+  const entry = { id, at: ctx.now, seat: ctx.seat, text: capLine(text), ...extra, ...publicText }
+  state.log.push(entry)
+  ctx.onLog?.(state, entry)
   // Notes are the playtest's record, so moves go first: the oldest line that is not a note, or the
   // oldest note once every older line is one. Never the line just added, or a move made while the
   // log is all notes would vanish at once. What stays keeps its order, so ids still only go up.
