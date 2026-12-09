@@ -52,6 +52,22 @@ describe('practice archive payload', () => {
     })
   })
 
+  it('keeps a practice AI chat, rebuilt from the fields a chat has, and refuses a malformed one', () => {
+    const payload = makePracticePayload()
+    const question = { id: 1, at: 5, seat: 'p1' as const, from: 'player' as const, text: 'Add a healer', requestId: 'req-heal-001' }
+    const reply = {
+      id: 2, at: 6, seat: 'p1' as const, from: 'ai' as const, text: 'Added a healer.', requestId: 'req-heal-001',
+      changed: true as const, lastLog: { id: 9, at: 6 },
+    }
+    expect(parsePracticeArchivePayload({ ...payload, transcript: [question, { ...reply, extra: 'dropped' }] }))
+      .toEqual({ ok: true, payload: { ...payload, transcript: [question, reply] } })
+    // A chat alone is enough to log a session.
+    expect(parsePracticeArchivePayload({ ...payload, logs: [], results: [], scenarios: undefined, transcript: [question] }).ok).toBe(true)
+    expect(parsePracticeArchivePayload({ ...payload, transcript: [{ ...question, from: 'someone' }] }).ok).toBe(false)
+    expect(parsePracticeArchivePayload({ ...payload, transcript: [question, { ...question }] }).ok).toBe(false)
+    expect(parsePracticeArchivePayload({ ...payload, transcript: [{ ...question, text: 'x'.repeat(501) }] }).ok).toBe(false)
+  })
+
   it('accepts result-only and scenario-only sessions and explains an empty save', () => {
     const payload = makePracticePayload()
     expect(parsePracticeArchivePayload({ ...payload, logs: [], scenarios: undefined }).ok).toBe(true)

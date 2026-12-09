@@ -62,6 +62,10 @@ export function SavePracticeSheet({ buildPracticeArchive, onClose }: Props) {
           </div>
         ) : (
           <form className="sheet-body char-form" onSubmit={save}>
+            <p className="sheet-note">
+              This practice game is logged to the Playtest Hub as you play: moves, notes, results and AI chats. Save here to add
+              the scenarios saved in this browser too.
+            </p>
             <p>{countLabel(noteCount, 'note')} · {countLabel(session.logs.length, 'log line')} · {countLabel(session.results.length, 'recorded result')}</p>
             <label>
               <input type="checkbox" checked={includeScenarios} disabled={saving || scenarios.length === 0}

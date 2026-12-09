@@ -29,6 +29,10 @@ export class PlaytestArchive extends DurableObject<Env> {
     return this.store.savePracticeSession(payload, now)
   }
 
+  async syncPracticeSession(payload: PracticeArchivePayload, keyHash: string, revision: number, now: number) {
+    return this.store.syncPracticeSession(payload, keyHash, revision, now)
+  }
+
   async checkAdminPasscode(passcode: string): Promise<AdminAuthResult> {
     const expected = adminPasscode(this.env)
     if (!expected) return { ok: false, status: 503, error: 'The admin passcode is not configured.' }

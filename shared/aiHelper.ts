@@ -22,12 +22,23 @@ export const MAX_AI_ROUNDS = 10
  * answer after it. A set as players write one is far smaller. It also caps what one request costs.
  */
 export const AI_OUTPUT_BUDGET = 64_000
+/**
+ * Longest a whole request may take, every model call together, however each one is going: long
+ * enough to write AI_OUTPUT_BUDGET at about 70 tokens a second.
+ */
+export const AI_REQUEST_TIMEOUT_MS = 15 * 60_000
 /** Longest reply kept in the chat. */
 export const MAX_AI_REPLY = 2000
 /** Most chat entries a room keeps. */
 export const MAX_TRANSCRIPT = 50
 /** How many earlier chat entries the model sees, so "now make it 4" makes sense to it. */
 export const AI_CONTEXT_ENTRIES = 10
+
+/** The chat with one more entry, keeping the newest MAX_TRANSCRIPT. */
+export function addEntry(transcript: AiEntry[], entry: Omit<AiEntry, 'id' | 'at'>, now = Date.now()): AiEntry[] {
+  const id = (transcript.at(-1)?.id ?? 0) + 1
+  return [...transcript, { id, at: now, ...entry }].slice(-MAX_TRANSCRIPT)
+}
 
 type MessageParam = Anthropic.Beta.BetaMessageParam
 type ToolResult = Anthropic.Beta.BetaToolResultBlockParam

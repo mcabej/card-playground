@@ -101,6 +101,47 @@ describe('ArchiveStore with SQLite', () => {
     expect(store.deleteSession(id)).toBe(true)
   })
 
+  it('logs a Practice session as it is played, sending only new lines, for the tab that holds its key', () => {
+    let state = play(makeGame(), { type: 'addNote', text: 'First note' }, 1)
+    const first = practicePayload(state)
+    const question = { id: 1, at: 2, seat: 'p1' as const, from: 'player' as const, text: 'Give the Mage 6 HP', requestId: 'req-practice-1' }
+    expect(store.syncPracticeSession({ ...first, transcript: [question] }, 'key-a', 1, 10)).toEqual({ ok: true, id: first.sessionId })
+
+    state = play(state, { type: 'addNote', text: 'Second note' }, 3)
+    const reply = { id: 2, at: 4, seat: 'p1' as const, from: 'ai' as const, text: 'Done.', requestId: 'req-practice-1', changed: true as const }
+    const newLines = practicePayload(state).logs.filter((entry) => entry.text === 'Second note')
+    expect(store.syncPracticeSession({ ...practicePayload(state), logs: newLines, transcript: [reply] }, 'key-a', 2, 20)).toMatchObject({ ok: true })
+    expect(store.getSession(first.sessionId)).toMatchObject({
+      source: 'practice', updatedAt: 20, noteCount: 2, aiTranscript: [question, reply],
+    })
+
+    // Another tab, or anyone else who learns the id, can't write to it.
+    expect(store.syncPracticeSession({ ...practicePayload(state), logs: [], results: [], transcript: [] }, 'key-b', 3, 30)).toEqual({ ok: false })
+    expect(store.getSession(first.sessionId)).toMatchObject({ updatedAt: 20 })
+
+    // An admin save without the chat keeps it.
+    store.savePracticeSession(practicePayload(state), 40)
+    expect(store.getSession(first.sessionId)?.aiTranscript).toEqual([question, reply])
+  })
+
+  it('ignores an older upload from the tab that arrives after a newer one', () => {
+    let state = play(makeGame(), { type: 'recordResult', winner: 'p1' }, 1)
+    const older = practicePayload(state)
+    state = play(state, { type: 'recordResult', winner: 'draw' }, 2)
+    store.syncPracticeSession(practicePayload(state), 'key-a', 2, 20)
+    expect(store.syncPracticeSession(older, 'key-a', 1, 30)).toEqual({ ok: true, id: older.sessionId })
+    expect(store.getSession(older.sessionId)).toMatchObject({ updatedAt: 20, results: [{ winner: 'draw' }] })
+  })
+
+  it('does not bring back a Practice session deleted in the Hub when its tab logs again', () => {
+    const state = play(makeGame(), { type: 'addNote', text: 'Delete me' }, 1)
+    const payload = practicePayload(state)
+    store.syncPracticeSession(payload, 'key-a', 1, 10)
+    expect(store.deleteSession(payload.sessionId)).toBe(true)
+    expect(store.syncPracticeSession(payload, 'key-a', 2, 20)).toEqual({ ok: true, id: payload.sessionId, deleted: true })
+    expect(store.getSession(payload.sessionId)).toBeNull()
+  })
+
   it('keeps full logs after the room trims them and keeps the original note context', () => {
     let state = play(makeGame(), { type: 'startTurns', first: 'p1' }, 1)
     state = play(state, { type: 'setRule', rule: 'defeatAtZero', on: true }, 2)

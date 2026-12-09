@@ -18,11 +18,7 @@ const AI_CALL_TIMEOUT_MS = 60_000
  * really stopped runs out: a stalled stream then holds the room's helper for two minutes, not fifteen.
  */
 export const AI_STALL_MS = 2 * 60_000
-/**
- * Longest a whole request may take, every model call together, however each one is going: long
- * enough to write AI_OUTPUT_BUDGET at about 70 tokens a second.
- */
-export const AI_REQUEST_TIMEOUT_MS = 15 * 60_000
+export { AI_REQUEST_TIMEOUT_MS } from '../shared/aiHelper.ts'
 
 const SYSTEM_PROMPT = `You help two players prototype a 2-player card game on a shared online card table. They ask you in plain words to change how the game is set up, and you make the changes with your tools. Both players see every change at once. You set the game up; you never play it.
 

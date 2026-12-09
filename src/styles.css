@@ -281,7 +281,8 @@ button {
 
   .topbar-nav {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-auto-columns: 1fr;
+    grid-auto-flow: column;
   }
 
   .table-menu {
@@ -328,36 +329,115 @@ button {
 
 /* ---------- AI helper panel ---------- */
 
-/* Beside the table, never over it, so players watch the table change as they ask. The table's own
-   side columns narrow a little so the board rows still fit at 1024 wide. */
-.board.has-ai {
-  --side-w: 250px;
-  --draft-side-w: 280px;
-  /* Restated, so they follow a --card-h changed for the panel: they keep the value worked out where they are set. */
-  --card-w: calc(var(--card-h) * 0.72);
-  --card-sm-h: calc(var(--card-h) * 0.7);
-  --card-sm-w: calc(var(--card-sm-h) * 0.72);
-  grid-template-columns: minmax(0, 1fr) var(--ai-w, 320px);
+/* The way in: a chat launcher floating in the bottom corner, over the table but under any sheet. */
+.ai-launcher {
+  position: fixed;
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 0 20px 0 16px;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #1b1408;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 650;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-.board:is(.has-ai, .has-setup) > .topbar {
+.ai-launcher:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+}
+
+.ai-launcher:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 3px;
+}
+
+.ai-launcher svg {
+  flex: none;
+}
+
+/* With the chat open, the launcher closes it, as on a website. */
+.ai-launcher[aria-expanded='true'] {
+  width: 52px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* While a request runs with the chat closed, the launcher says so and its icon pulses. */
+.ai-launcher.is-busy svg {
+  animation: ai-pulse 0.8s ease-in-out infinite alternate;
+}
+
+/* A phone: just the icon, so it covers as little of the table as it can. */
+@media (max-width: 600px) {
+  .ai-launcher {
+    width: 52px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .ai-launcher span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-launcher {
+    transition: none;
+  }
+
+  .ai-launcher.is-busy svg {
+    animation: none;
+  }
+}
+
+.board.has-setup > .topbar {
   grid-column: 1 / -1;
 }
 
-/* With the panel beside it (from 980px wide), the battle is narrower. The board's cards are sized from
-   the room the battle really has (see the layout block at the end), so a row of 5 or 6 slots shrinks
-   to fit rather than spill over the side column. Narrower, the panel goes under the board (see below). */
-
+/* A chat window floating over the corner of the table, just above the launcher, as on a website.
+   Chatting has the player's attention, so it covers part of the table rather than squeezing it. */
 .ai-panel {
+  position: fixed;
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: calc(80px + env(safe-area-inset-bottom));
+  z-index: 9;
   display: flex;
   flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  border-left: 1px solid var(--border);
+  width: min(400px, calc(100vw - 32px));
+  height: min(620px, calc(100dvh - 112px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 16px;
   background: var(--surface);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+  transform-origin: bottom right;
+  animation: ai-open 0.16s ease-out;
   /* Chat text can be selected and copied, unlike the rest of the table. */
   user-select: text;
   -webkit-user-select: text;
+}
+
+@keyframes ai-open {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
 }
 
 /* Kept mounted while closed, so a typed request survives; the display rules above would show it. */
@@ -579,47 +659,26 @@ button {
   font-size: 13px;
 }
 
-/* Narrower than 980px (an iPad upright, a small window): a sheet over the bottom part of the screen,
-   under the board rows. Beside the board, cards in a row of 6 would be too small to read. */
-@media (max-width: 979px) {
-  .board.has-ai {
-    --ai-h: 38dvh;
-    /* Smaller cards, so the four rows and the team still fit above the panel. */
-    --card-h: clamp(60px, calc((100dvh - var(--ai-h) - 290px) / 4.7), 140px);
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) auto;
-  }
-
-  .ai-panel .ai-input {
-    min-height: 64px;
-  }
-
-  /* A fixed height, so the board doesn't jump as the chat grows. If the compose area needs more (an
-     error and the passcode box, or an on-screen keyboard), the panel scrolls, so Send stays reachable. */
+/* A phone: the chat takes the whole screen, with its own Close, so the launcher steps aside. */
+@media (max-width: 600px) {
   .ai-panel {
-    height: var(--ai-h);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    border-left: none;
-    border-top: 1px solid var(--border);
-    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
-  }
-
-  /* Some of the chat stays in sight above the compose area. */
-  .ai-panel .ai-transcript {
-    min-height: 88px;
-  }
-
-  /* The passcode box is a one-off: the panel grows for it, up to a cap, before it has to scroll. */
-  .ai-panel:has(.ai-passcode) {
+    inset: 0;
+    width: auto;
     height: auto;
-    min-height: var(--ai-h);
-    max-height: 50dvh;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    border: none;
+    border-radius: 0;
+    transform-origin: bottom center;
   }
 
-  /* Only a note to read (practice, or not set up): no need to take the space. */
-  .ai-panel:not(:has(.ai-compose)) {
-    height: auto;
+  .ai-launcher[aria-expanded='true'] {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-panel {
+    animation: none;
   }
 }
 
@@ -627,12 +686,12 @@ button {
    under the panel. The side column keeps its full height under the board, as on the draft screen, so
    it can't shrink to nothing. */
 @media (max-width: 860px) {
-  .board:is(.has-ai, .has-setup) .battle {
+  .board.has-setup .battle {
     grid-template-rows: max-content max-content;
     overflow-y: auto;
   }
 
-  .board:is(.has-ai, .has-setup) .side {
+  .board.has-setup .side {
     overflow: visible;
   }
 }
@@ -1130,6 +1189,11 @@ button {
   color: var(--muted);
   max-height: 260px;
   overflow-y: auto;
+}
+
+/* The log ends both side columns: room under it, so it scrolls clear of the floating AI helper button. */
+.log {
+  padding-bottom: 76px;
 }
 
 .log li {
@@ -2171,15 +2235,6 @@ button {
   }
 }
 
-/* Wherever the AI panel goes under the board (see the AI helper panel). */
-@media (max-width: 979px) {
-  .board.has-ai:has(.table-strip) {
-    --card-h: clamp(60px, calc((100dvh - var(--ai-h) - 290px - 49px) / 4.7), 140px);
-    --card-w: calc(var(--card-h) * 0.72);
-    --card-sm-h: calc(var(--card-h) * 0.7);
-    --card-sm-w: calc(var(--card-sm-h) * 0.72);
-  }
-}
 
 .turn-chip {
   display: flex;
@@ -3669,8 +3724,8 @@ button {
     grid-column: 1 / -1;
   }
 
-  /* With the AI panel under the board too, the side areas already scroll below it: the board has the whole box. */
-  .board:is(.has-ai, .has-setup) .field {
+  /* With the setup panel under the board too, the side areas already scroll below it: the board has the whole box. */
+  .board.has-setup .field {
     --budget-h: 100cqh;
   }
 }

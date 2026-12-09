@@ -47,6 +47,9 @@ export interface RoomSyncPayload {
   savedScenarioIds?: string[]
 }
 
+/** A practice sync: stored, refused (another tab's key), or not stored because the session was deleted in the Hub. */
+export type PracticeSyncResult = { ok: true; id: string; deleted?: true } | { ok: false }
+
 export interface SessionFilters {
   sessionId?: string
   mode?: DraftMode
@@ -87,6 +90,8 @@ const SCHEMA = [
   // Remember explicit admin deletions so the next sync from a live room cannot restore them.
   'CREATE TABLE IF NOT EXISTS deleted_sessions (id TEXT PRIMARY KEY)',
   'CREATE TABLE IF NOT EXISTS deleted_scenarios (id TEXT PRIMARY KEY, session_id TEXT NOT NULL)',
+  // The key a practice tab logs its session with: the first sync claims the session, and only that key updates it.
+  'CREATE TABLE IF NOT EXISTS practice_keys (session_id TEXT PRIMARY KEY, key_hash TEXT NOT NULL, revision INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS logs_notes_at ON session_logs(is_note, at DESC)',
   'CREATE INDEX IF NOT EXISTS results_at ON session_results(at DESC)',
   'CREATE INDEX IF NOT EXISTS scenarios_at ON session_scenarios(saved_at DESC)',
@@ -271,20 +276,55 @@ export class ArchiveStore {
   }
 
   savePracticeSession(payload: PracticeArchivePayload, now: number): { id: string } {
-    const { sessionId, createdAt, players, config, gameCount, logs, results, scenarios } = payload
-    const badges = summarizeConfig(config)
     this.transact(() => {
       // An explicit save may restore a deleted Practice session.
-      this.sql.exec('DELETE FROM deleted_sessions WHERE id = ?', sessionId)
-      this.upsertSession({
-        id: sessionId, roomId: null, source: 'practice', status: 'archived', createdAt, updatedAt: now, players,
-        config, configBadges: badges, gameCount, transcript: [],
-      })
-      for (const entry of logs) this.upsertLog(sessionId, entry)
-      this.syncResults(sessionId, results, badges)
-      if (scenarios) this.upsertScenarios(sessionId, players, scenarios)
+      this.sql.exec('DELETE FROM deleted_sessions WHERE id = ?', payload.sessionId)
+      this.writePractice(payload, now)
     })
-    return { id: sessionId }
+    return { id: payload.sessionId }
+  }
+
+  /**
+   * Logs a practice game while it is played. The first sync for a session claims it with `keyHash`,
+   * and only the same key may update it. A session deleted in the Hub stays deleted. An upload older
+   * than one already stored (`revision`) changes nothing: the newer one holds everything it had.
+   */
+  syncPracticeSession(payload: PracticeArchivePayload, keyHash: string, revision: number, now: number): PracticeSyncResult {
+    const { sessionId } = payload
+    let result: PracticeSyncResult = { ok: true, id: sessionId }
+    this.transact(() => {
+      if (this.sql.exec('SELECT id FROM deleted_sessions WHERE id = ?', sessionId).toArray().length) {
+        result = { ok: true, id: sessionId, deleted: true }
+        return
+      }
+      const claimed = this.sql.exec('SELECT key_hash, revision FROM practice_keys WHERE session_id = ?', sessionId).toArray()[0]
+      if (claimed && readText(claimed, 'key_hash') !== keyHash) {
+        result = { ok: false }
+        return
+      }
+      if (claimed && readNumber(claimed, 'revision') >= revision) return
+      this.sql.exec(`
+        INSERT INTO practice_keys VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision
+      `, sessionId, keyHash, revision)
+      this.writePractice(payload, now)
+    })
+    return result
+  }
+
+  private writePractice(payload: PracticeArchivePayload, now: number) {
+    const { sessionId, createdAt, players, config, gameCount, logs, results, scenarios, transcript = [] } = payload
+    const badges = summarizeConfig(config)
+    // The browser keeps only the newest entries, and an admin save sends none: keep what the Hub has.
+    const existing = this.sql.exec('SELECT ai_transcript_json FROM sessions WHERE id = ?', sessionId).toArray()[0]
+    const chat = new Map((existing ? readJson<AiEntry[]>(existing, 'ai_transcript_json') : []).map((entry) => [entry.id, entry]))
+    for (const entry of transcript) chat.set(entry.id, entry)
+    this.upsertSession({
+      id: sessionId, roomId: null, source: 'practice', status: 'archived', createdAt, updatedAt: now, players,
+      config, configBadges: badges, gameCount, transcript: [...chat.values()].sort((a, b) => a.id - b.id),
+    })
+    for (const entry of logs) this.upsertLog(sessionId, entry)
+    this.syncResults(sessionId, results, badges)
+    if (scenarios) this.upsertScenarios(sessionId, players, scenarios)
   }
 
   private upsertSession({ id, roomId, source, status, createdAt, updatedAt, players, config, configBadges, gameCount, transcript }: SessionWrite) {
@@ -446,6 +486,7 @@ export class ArchiveStore {
       this.sql.exec('DELETE FROM session_results WHERE session_id = ?', id)
       this.sql.exec('DELETE FROM session_scenarios WHERE session_id = ?', id)
       this.sql.exec('DELETE FROM deleted_scenarios WHERE session_id = ?', id)
+      this.sql.exec('DELETE FROM practice_keys WHERE session_id = ?', id)
       this.sql.exec('DELETE FROM sessions WHERE id = ?', id)
     })
     return true
