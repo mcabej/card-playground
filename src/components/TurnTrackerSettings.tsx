@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import {
   cleanTrackerName,
   MAX_TURN,
@@ -10,12 +10,13 @@ import {
   type Seat,
   type TrackerScope,
 } from '../../shared/game.ts'
+import { RuleToggle } from './RuleToggle.tsx'
+import { SettingControl } from './SettingControl.tsx'
 
 interface Props {
   state: GameState
   seat: Seat
   dispatch: (action: Action) => void
-  onClose: () => void
 }
 
 const SCOPE_NAMES: Record<TrackerScope, string> = { perPlayer: 'Each player', shared: 'Shared' }
@@ -29,46 +30,24 @@ const QUICK_ADD: { name: string; scope: TrackerScope; start: number }[] = [
 ]
 
 /** Set up the turn marker and the trackers. Playing with them happens in the strip under the top bar. */
-export function TrackersSheet({ state, seat, dispatch, onClose }: Props) {
+export function TurnTrackerSettings({ state, seat, dispatch }: Props) {
   // The tracker whose Remove was tapped once, waiting for Confirm.
   const [confirming, setConfirming] = useState<string | null>(null)
   if (confirming && !state.trackers.some((t) => t.id === confirming)) setConfirming(null)
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div
-        className="sheet sheet-small"
-        role="dialog"
-        aria-label="Trackers and turns"
-        onClick={(event) => {
-          event.stopPropagation()
-          // Any tap in the sheet other than on Remove itself disarms it.
-          setConfirming(null)
-        }}
-      >
-        <header className="sheet-header">
-          <h2 className="sheet-name">Trackers &amp; turns</h2>
-          <button type="button" className="btn btn-ghost" autoFocus onClick={onClose}>
-            Close
-          </button>
-        </header>
-        <div className="sheet-body">
-          <p>They show under the top bar for both players. Either player can change any of them.</p>
-          <TurnSection state={state} seat={seat} dispatch={dispatch} />
-          <TrackerSection state={state} dispatch={dispatch} confirming={confirming} onConfirm={setConfirming} />
-        </div>
+    <div onClick={() => setConfirming(null)}>
+      <TurnSection state={state} seat={seat} dispatch={dispatch} />
+      <SettingControl setting="turnEnergy" state={state} dispatch={dispatch} />
+      <div className="choice-list">
+        <RuleToggle rule="turnOrder" on={state.rules.turnOrder} dispatch={dispatch} />
       </div>
+      <TrackerSection state={state} dispatch={dispatch} confirming={confirming} onConfirm={setConfirming} />
     </div>
   )
 }
 
-function TurnSection({ state, seat, dispatch }: Omit<Props, 'onClose'>) {
+function TurnSection({ state, seat, dispatch }: Props) {
   const marker = state.turnMarker
   const [whose, setWhose] = useState<Seat>(marker?.seat ?? seat)
   const [number, setNumber] = useState(String(marker?.number ?? 1))
@@ -97,7 +76,7 @@ function TurnSection({ state, seat, dispatch }: Omit<Props, 'onClose'>) {
     return (
       <section>
         <h3 className="sheet-subheading">Turn marker</h3>
-        <p className="sheet-note">Shows whose turn it is and counts the turns. It is only a marker: nothing else checks it.</p>
+        <p className="sheet-note">Shows whose turn it is and counts the turns. Start it to use automatic turn energy.</p>
         <h3 className="sheet-subheading">Who goes first?</h3>
         <div className="trackers-buttons">
           {SEATS.map((who) => (

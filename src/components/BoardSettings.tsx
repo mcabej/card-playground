@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import {
   cleanZoneName,
   LAYOUT_LIMITS,
@@ -25,12 +25,13 @@ import {
   type ZoneKind,
 } from '../../shared/game.ts'
 import type { GameApi } from '../game/useLocalGame.ts'
+import { RuleToggle } from './RuleToggle.tsx'
+import { SettingControl } from './SettingControl.tsx'
 
 interface Props {
   state: GameState
   dispatch: GameApi['dispatch']
   outcomeOf: GameApi['outcomeOf']
-  onClose: () => void
 }
 
 type PileChange = { on: boolean } | { secret: boolean }
@@ -59,7 +60,7 @@ const ZONE_HINTS: Partial<Record<ZoneKind, string>> = {
 const NAMED_KINDS = ZONE_KINDS.filter((kind) => ZONE_HINTS[kind] !== undefined)
 
 /** The table's layout for both players: how many rows, what each zone is called, and the extra piles. */
-export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
+export function BoardSettings({ state, dispatch, outcomeOf }: Props) {
   const [pending, setPending] = useState<Pending | null>(null)
   const [feedback, setFeedback] = useState<Partial<Record<LayoutControl, LayoutFeedback>>>({})
   let settled: typeof feedback | undefined
@@ -79,12 +80,6 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
     settled[where] = { kind: 'notice', text: 'The table changed before you confirmed. Choose again to see what would move now.' }
   }
   if (settled) setFeedback(settled)
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
 
   const team = state.zoneNames.team
 
@@ -135,123 +130,110 @@ export function LayoutSheet({ state, dispatch, outcomeOf, onClose }: Props) {
   }
 
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet layout-sheet" role="dialog" aria-label="Layout" onClick={(event) => event.stopPropagation()}>
-        <header className="sheet-header">
-          <h2 className="sheet-name">Layout</h2>
-          <button type="button" className="btn btn-ghost" autoFocus onClick={onClose}>
-            Close
+    <>
+      <h3 className="sheet-subheading">Rows on each side</h3>
+      <div className="segmented segmented-wide" role="group" aria-label="Rows on each side">
+        {ROW_COUNT_CHOICES.map((count) => (
+          <button
+            key={count}
+            type="button"
+            className={count === shownRows ? 'is-active' : ''}
+            aria-pressed={count === state.rowCount}
+            onClick={() => setRows(count)}
+          >
+            {count === 1 ? '1 row' : `${count} rows`}
           </button>
-        </header>
-        <div className="sheet-body">
-          <p>Changes apply to both players straight away, and show in the game log.</p>
-
-          <h3 className="sheet-subheading">Rows on each side</h3>
-          <div className="segmented segmented-wide" role="group" aria-label="Rows on each side">
-            {ROW_COUNT_CHOICES.map((count) => (
-              <button
-                key={count}
-                type="button"
-                className={count === shownRows ? 'is-active' : ''}
-                aria-pressed={count === state.rowCount}
-                onClick={() => setRows(count)}
-              >
-                {count === 1 ? '1 row' : `${count} rows`}
-              </button>
-            ))}
-          </div>
-          <p className="sheet-hint layout-hint">
-            Now: {rowNames.join(', ')}, front to back, {state.slotsPerRow === 1 ? '1 slot' : `${state.slotsPerRow} slots`} each. A
-            new row starts empty. A row taken away sends its cards to their owner's {team}.
-          </p>
-          {state.rules.boardLimit && shownRows * state.slotsPerRow > state.boardLimit && (
-            <p className="sheet-hint layout-hint">
-              The board limit counts every row together: still at most {state.boardLimit} characters on each side, however many
-              rows and slots there are. Table rules can switch it off.
-            </p>
-          )}
-          {noticeFor('rows')}
-          {pending?.kind === 'rows' && (
-            <Confirm
-              text={rowsWarning(state, pending.value, team, pending.seen)}
-              action={pending.value === 1 ? 'Use 1 row' : `Use ${pending.value} rows`}
-              onConfirm={confirm}
-              onCancel={() => setPending(null)}
-            />
-          )}
-
-          <h3 className="sheet-subheading">Each player's extra piles</h3>
-          <p className="sheet-hint layout-hint">A hand, a discard pile: each player gets their own, shown beside the board.</p>
-          <ul className="layout-piles">
-            {SEAT_PILE_KINDS.map((pile) => {
-              const { on, secret } = state.piles[pile]
-              const name = state.zoneNames[pile]
-              return (
-                <li key={pile} className="layout-pile">
-                  <NameField state={state} kind={pile} label={`Pile ${SEAT_PILE_KINDS.indexOf(pile) + 1}`} dispatch={dispatch} />
-                  <OnOff name={name} on={on} onChange={(next) => setSeatPile(pile, { on: next })} />
-                  {noticeFor(pile)}
-                  <div className="segmented segmented-wide" role="group" aria-label={`Who sees ${name}`}>
-                    {[false, true].map((option) => (
-                      <button
-                        key={String(option)}
-                        type="button"
-                        className={option === secret ? 'is-active' : ''}
-                        aria-pressed={option === secret}
-                        onClick={() => setSeatPile(pile, { secret: option })}
-                      >
-                        {option ? 'Secret' : 'Open'}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="sheet-hint layout-hint">
-                    {secret
-                      ? 'Secret: only its owner sees the cards. The other player sees how many there are.'
-                      : 'Open: both players see the cards.'}
-                  </p>
-                  {noticeFor(visibilityControl(pile))}
-                  {pending?.kind === 'pile' && pending.pile === pile && (
-                    <Confirm
-                      text={pileWarning(state, pile, 'secret' in pending.change, team, pending.seen)}
-                      action={'secret' in pending.change ? `Make ${name} open` : `Take away ${name}`}
-                      onConfirm={confirm}
-                      onCancel={() => setPending(null)}
-                    />
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-
-          <h3 className="sheet-subheading">Shared piles</h3>
-          <p className="sheet-hint layout-hint">
-            On the table for both players, who can both take from them. They are always open: a secret one would hide its cards from
-            everyone.
-          </p>
-          <ul className="layout-piles">
-            {SHARED_PILE_KINDS.map((pile) => (
-              <SharedPile key={pile} state={state} pile={pile} dispatch={dispatch} onToggle={(on) => send(pile, { type: 'setPile', pile, on })} notice={noticeFor(pile)} />
-            ))}
-          </ul>
-
-          <h3 className="sheet-subheading">Names</h3>
-          <p className="sheet-hint layout-hint">
-            One line, up to {LAYOUT_LIMITS.name} characters. Two zones can't share a name, so the game log stays clear.
-          </p>
-          <ul className="layout-names">
-            {NAMED_KINDS.map((kind) => {
-              const row = ROW_KINDS.indexOf(kind as (typeof ROW_KINDS)[number])
-              const unused = row >= state.rowCount ? ' (not in use)' : ''
-              return (
-                <li key={kind}>
-                  <NameField state={state} kind={kind} label={`${ZONE_HINTS[kind]}${unused}`} dispatch={dispatch} />
-                </li>
-              )
-            })}
-          </ul>
-        </div>
+        ))}
       </div>
-    </div>
+      <p className="sheet-hint layout-hint">
+        Current rows are {rowNames.join(', ')} from front to back. Removing a row sends its cards to their owner's {team}.
+      </p>
+      {noticeFor('rows')}
+      {pending?.kind === 'rows' && (
+        <Confirm
+          text={rowsWarning(state, pending.value, team, pending.seen)}
+          action={pending.value === 1 ? 'Use 1 row' : `Use ${pending.value} rows`}
+          onConfirm={confirm}
+          onCancel={() => setPending(null)}
+        />
+      )}
+
+      <SettingControl setting="slotsPerRow" state={state} dispatch={dispatch} />
+      <SettingControl setting="boardLimit" state={state} dispatch={dispatch} />
+      <div className="choice-list">
+        <RuleToggle rule="boardLimit" on={state.rules.boardLimit} dispatch={dispatch} />
+      </div>
+
+      <h3 className="sheet-subheading">Each player's extra piles</h3>
+      <p className="sheet-hint layout-hint">A hand, a discard pile: each player gets their own, shown beside the board.</p>
+      <ul className="layout-piles">
+        {SEAT_PILE_KINDS.map((pile) => {
+          const { on, secret } = state.piles[pile]
+          const name = state.zoneNames[pile]
+          return (
+            <li key={pile} className="layout-pile">
+              <NameField state={state} kind={pile} label={`Pile ${SEAT_PILE_KINDS.indexOf(pile) + 1}`} dispatch={dispatch} />
+              <OnOff name={name} on={on} onChange={(next) => setSeatPile(pile, { on: next })} />
+              {noticeFor(pile)}
+              <div className="segmented segmented-wide" role="group" aria-label={`Who sees ${name}`}>
+                {[false, true].map((option) => (
+                  <button
+                    key={String(option)}
+                    type="button"
+                    className={option === secret ? 'is-active' : ''}
+                    aria-pressed={option === secret}
+                    onClick={() => setSeatPile(pile, { secret: option })}
+                  >
+                    {option ? 'Secret' : 'Open'}
+                  </button>
+                ))}
+              </div>
+              <p className="sheet-hint layout-hint">
+                {secret
+                  ? 'Secret: only its owner sees the cards. The other player sees how many there are.'
+                  : 'Open: both players see the cards.'}
+              </p>
+              {noticeFor(visibilityControl(pile))}
+              {pending?.kind === 'pile' && pending.pile === pile && (
+                <Confirm
+                  text={pileWarning(state, pile, 'secret' in pending.change, team, pending.seen)}
+                  action={'secret' in pending.change ? `Make ${name} open` : `Take away ${name}`}
+                  onConfirm={confirm}
+                  onCancel={() => setPending(null)}
+                />
+              )}
+            </li>
+          )
+        })}
+      </ul>
+
+      <h3 className="sheet-subheading">Shared piles</h3>
+      <p className="sheet-hint layout-hint">
+        On the table for both players, who can both take from them. They are always open: a secret one would hide its cards from
+        everyone.
+      </p>
+      <ul className="layout-piles">
+        {SHARED_PILE_KINDS.map((pile) => (
+          <SharedPile key={pile} state={state} pile={pile} dispatch={dispatch} onToggle={(on) => send(pile, { type: 'setPile', pile, on })} notice={noticeFor(pile)} />
+        ))}
+      </ul>
+
+      <h3 className="sheet-subheading">Names</h3>
+      <p className="sheet-hint layout-hint">
+        One line, up to {LAYOUT_LIMITS.name} characters. Two zones can't share a name, so the game log stays clear.
+      </p>
+      <ul className="layout-names">
+        {NAMED_KINDS.map((kind) => {
+          const row = ROW_KINDS.findIndex((rowKind) => rowKind === kind)
+          const unused = row >= state.rowCount ? ' (not in use)' : ''
+          return (
+            <li key={kind}>
+              <NameField state={state} kind={kind} label={`${ZONE_HINTS[kind]}${unused}`} dispatch={dispatch} />
+            </li>
+          )
+        })}
+      </ul>
+    </>
   )
 }
 

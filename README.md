@@ -7,13 +7,13 @@ A shared online card table for prototyping our card game, designed for iPad. Dra
 ## Play
 
 - To play with a friend, select **Create game room**, then **Invite player 2** to copy the invite link. To test both seats on one device, use a regular window and a private window. Rooms expire after three hours with both players disconnected.
-- To play on your own, select **Practice alone** and switch sides from the top bar.
-- Pick characters in **Draft**, then switch to **Battle**. Tap a card and select **Edit card** to change it. Open the table menu (☰) to configure rules, layout, trackers, and markers or record results. **Undo** takes back your last move.
+- To play on your own, select **Practice alone** and switch sides from the top bar. The eye button shows cards hidden from the side you're playing.
+- Pick characters in **Draft**, then switch to **Battle**. Open **Cards** to manage characters or tap a card and select **Edit card**. Use **Table setup** for rules, layout, trackers, and markers, and **Game** to start a new game or record results. **Undo** takes back your last move. **Roll** rolls your last dice again; the arrow beside it picks other dice, flips a coin, or picks a character at random.
 
 ## Save your work
 
 - Open **Cards → Card sets** to save or export your characters. Saved sets live in the current browser.
-- Open **Scenarios** to save the current table, including card positions and settings. Practice scenarios are saved in the current browser and can be downloaded as files and loaded in a room or in Practice.
+- Open **Game → Save or load table** to keep card positions and settings. Room scenarios expire with the room. In practice mode, you can download scenarios as files and load them in a room or in practice.
 
 ## Playtest Hub (`/admin`)
 
@@ -21,7 +21,7 @@ Shared rooms automatically archive playtest notes, the full game log, results, s
 
 Select **Playtest Hub** on the start page and enter `ADMIN_PASSCODE`. When it is unset, use `AI_PASSCODE`. Set an optional separate admin passcode in `.dev.vars` for local development or with `npx wrangler secret put ADMIN_PASSCODE` on Cloudflare.
 
-On any archived scenario, select **Launch room** to start a new shared room from that setup, or **Open in practice** to play both sides yourself. In Practice, choose **Save to Playtest Hub** from the table menu to archive the session and optionally include scenarios saved in the browser. Saving again from the same open Practice game updates its Hub session.
+On any archived scenario, select **Launch room** to start a new shared room from that setup, or **Open in practice** to play both sides yourself. In Practice, choose **Game → Save to Playtest Hub** to archive the session and optionally include scenarios saved in the browser. Saving again from the same open Practice game updates its Hub session.
 
 ## Run locally
 

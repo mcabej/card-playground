@@ -8,7 +8,7 @@ import {
   useSensors,
   type DragEndEvent,
 } from '@dnd-kit/core'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BOARD_LIMIT_CHOICES,
   canMoveCard,
@@ -39,16 +39,13 @@ import { CardSheet } from './CardSheet.tsx'
 import { CharacterCard } from './CharacterCard.tsx'
 import { CharacterEditor, CharacterList, type EditorState } from './CharacterList.tsx'
 import { DraftScreen } from './DraftScreen.tsx'
-import { LayoutSheet } from './LayoutSheet.tsx'
 import { MarkersSheet } from './MarkersSheet.tsx'
 import { LogDispatchContext, useLogNotes } from './logDispatch.ts'
 import { RandomBanner, RandomControl } from './RandomTools.tsx'
 import { ResultsSheet } from './ResultsSheet.tsx'
-import { RulesSheet } from './RulesSheet.tsx'
-import { ScenariosSheet } from './ScenariosSheet.tsx'
-import { SettingsSheet } from './SettingsSheet.tsx'
+import { ScenariosSheet, SAVE_LOAD_TITLE } from './ScenariosSheet.tsx'
+import { TableSetupPanel } from './TableSetupPanel.tsx'
 import { TableStrip } from './TableStrip.tsx'
-import { TrackersSheet } from './TrackersSheet.tsx'
 import { TableMenu, type MenuItem } from './TableMenu.tsx'
 import { useSheetFocus } from './useSheetFocus.ts'
 
@@ -67,6 +64,9 @@ interface Props {
    */
   showHidden?: boolean
 }
+
+type TableSheet = 'cards' | 'markers' | 'scenarios' | 'results' | 'newGame'
+type SidePanel = 'ai' | 'setup'
 
 const SCREEN_NAMES: Record<Screen, string> = { draft: 'Draft', battle: 'Battle' }
 
@@ -101,29 +101,22 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
   const opponent = otherSeat(seat)
   const [selected, setSelected] = useState<string | null>(null)
   const [dragging, setDragging] = useState<{ cardId: string; from: ZoneId } | null>(null)
-  const [newGameOpen, setNewGameOpen] = useState(false)
-  const [cardsOpen, setCardsOpen] = useState(false)
-  const [rulesOpen, setRulesOpen] = useState(false)
-  const [trackersOpen, setTrackersOpen] = useState(false)
-  const [markersOpen, setMarkersOpen] = useState(false)
-  const [scenariosOpen, setScenariosOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [resultsOpen, setResultsOpen] = useState(false)
-  const [layoutOpen, setLayoutOpen] = useState(false)
+  const [tableSheet, setTableSheet] = useState<TableSheet | null>(null)
   // Undo minds the taps first. With taps or a move of this player's waiting there is something to
   // undo even when the room has nothing of this player's yet; with an undo on its way, nothing.
   const undoMine = tapControl.undo
   const canUndoMine = taps.canUndo
-  // Not a sheet: it sits beside the table, which stays in use while it is open.
-  const [aiOpen, setAiOpen] = useState(false)
+  const [sidePanel, setSidePanel] = useState<SidePanel | null>(null)
+  const setupOpen = sidePanel === 'setup'
   const [editor, setEditor] = useState<EditorState | null>(null)
   const lastDragEnd = useRef(0)
-  // The AI panel is not modal. Keep its opener separately from the sheets' focus.
+  // The side panels leave the board usable, so their focus is separate from modal sheets.
   const aiOpener = useRef<HTMLElement | null>(null)
+  const setupOpener = useRef<HTMLButtonElement>(null)
+  const setupId = useId()
   const sheetFocus = useSheetFocus()
   // Ctrl+Z belongs to text editing in the menu sheets. The card detail still supports Undo for HP and markers.
-  const formOpen = cardsOpen || newGameOpen || rulesOpen || settingsOpen || trackersOpen || markersOpen ||
-    scenariosOpen || resultsOpen || layoutOpen || editor !== null || !!menuSheet
+  const formOpen = tableSheet !== null || editor !== null || !!menuSheet
   const sheetOpen = formOpen || selected !== null
 
   useEffect(() => {
@@ -166,22 +159,18 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
     if (Date.now() - lastDragEnd.current > 250) setSelected(cardId)
   }, [])
   const closeSheet = useCallback(() => setSelected(null), [])
-  const closeCards = useCallback(() => setCardsOpen(false), [])
-  const closeRules = useCallback(() => setRulesOpen(false), [])
-  const closeTrackers = useCallback(() => setTrackersOpen(false), [])
-  const closeMarkers = useCallback(() => setMarkersOpen(false), [])
-  const closeScenarios = useCallback(() => setScenariosOpen(false), [])
-  const closeSettings = useCallback(() => setSettingsOpen(false), [])
-  const closeLayout = useCallback(() => setLayoutOpen(false), [])
-  const closeResults = useCallback(() => setResultsOpen(false), [])
-  const closeNewGame = useCallback(() => setNewGameOpen(false), [])
+  const closeTableSheet = useCallback(() => setTableSheet(null), [])
   const closeAi = useCallback(() => {
-    setAiOpen(false)
+    setSidePanel(null)
     aiOpener.current?.focus()
   }, [])
   const openAi = () => {
     aiOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setAiOpen(true)
+    setSidePanel('ai')
+  }
+  const closeSetup = () => {
+    setSidePanel(null)
+    setupOpener.current?.focus()
   }
   const editCard = useCallback((def: CharacterDef) => setEditor({ kind: 'edit', defId: def.id, original: def }), [])
   // Someone deleted the character being edited: there is nothing left to save it to.
@@ -217,68 +206,86 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
         onDragEnd={onDragEnd}
         onDragCancel={finishDrag}
       >
-        <div className={`board is-${screen}${aiOpen ? ' has-ai' : ''}`} ref={sheetFocus.board} inert={sheetOpen}>
+        <div className={`board is-${screen}${sidePanel ? ` has-${sidePanel}` : ''}`} ref={sheetFocus.board} inert={sheetOpen}>
           <header className="topbar">
-            <div className="topbar-start">
-              <h1 className="title">
-                <button type="button" className="title-button" onClick={() => navigate('/')}>
-                  Playground
+            <h1 className="title">
+              <button type="button" className="title-button" aria-label="Playground home" onClick={() => navigate('/')}>
+                Playground
+              </button>
+            </h1>
+            <div
+              className="segmented screen-switch"
+              role="group"
+              aria-label={together ? 'Screen for both players' : 'My screen'}
+              title={together ? 'Switches the screen for both players' : 'Switches only your own screen'}
+            >
+              {(['draft', 'battle'] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  className={option === screen ? 'is-active' : ''}
+                  aria-pressed={option === screen}
+                  onClick={() => dispatch({ type: 'setScreen', screen: option })}
+                >
+                  {SCREEN_NAMES[option]}
                 </button>
-              </h1>
-              <div
-                className="segmented screen-switch"
-                role="group"
-                aria-label={together ? 'Screen for both players' : 'My screen'}
-                title={together ? 'Switches the screen for both players' : 'Switches only your own screen'}
-              >
-                {(['draft', 'battle'] as const).map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    className={option === screen ? 'is-active' : ''}
-                    aria-pressed={option === screen}
-                    onClick={() => dispatch({ type: 'setScreen', screen: option })}
-                  >
-                    {SCREEN_NAMES[option]}
-                  </button>
-                ))}
-              </div>
+              ))}
             </div>
-            <div className="topbar-actions">
-              {toolbar}
-              <RandomControl state={state} seat={seat} dispatch={dispatch} />
+            <div className="topbar-tools" role="group" aria-label="Quick actions">
               <button
                 type="button"
-                className="btn"
-                title="Undo my last move"
+                className="btn topbar-undo"
+                title="Undo my last move (Ctrl+Z)"
                 aria-label="Undo my last move"
                 disabled={!canUndoMine}
                 onClick={undoMine}
               >
-                Undo
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M5.5 3.5 2.5 6.5l3 3M3 6.5h6.5a4 4 0 0 1 0 8H7"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span className="topbar-label">Undo</span>
+              </button>
+              <RandomControl state={state} seat={seat} dispatch={dispatch} />
+            </div>
+            <div className="topbar-nav" role="group" aria-label="Table tools">
+              <button type="button" className="btn" aria-haspopup="dialog" onClick={() => setTableSheet('cards')}>
+                Cards
+              </button>
+              <button
+                ref={setupOpener}
+                type="button"
+                className="btn"
+                aria-expanded={setupOpen}
+                aria-controls={setupOpen ? setupId : undefined}
+                onClick={setupOpen ? closeSetup : () => setSidePanel('setup')}
+              >
+                Table setup
               </button>
               <TableMenu
+                label="Game"
                 items={[
-                  { label: 'Cards', onSelect: () => setCardsOpen(true) },
-                  { label: 'Table rules', onSelect: () => setRulesOpen(true) },
-                  { label: 'Settings', onSelect: () => setSettingsOpen(true) },
-                  { label: 'Trackers & turns', onSelect: () => setTrackersOpen(true) },
-                  { label: 'Markers', onSelect: () => setMarkersOpen(true) },
-                  { label: 'Scenarios', onSelect: () => setScenariosOpen(true) },
-                  { label: 'Results', onSelect: () => setResultsOpen(true) },
-                  { label: 'Layout', onSelect: () => setLayoutOpen(true) },
-                  { label: 'New game', onSelect: () => setNewGameOpen(true) },
-                  { label: 'AI helper', onSelect: openAi },
-                  ...menuItems.map((item) => item.checked !== undefined ? item : {
+                  { label: 'New game', description: 'Clear the table and choose a draft mode', onSelect: () => setTableSheet('newGame') },
+                  { label: SAVE_LOAD_TITLE, description: 'Keep a snapshot of cards, positions and settings', onSelect: () => setTableSheet('scenarios') },
+                  { label: 'Results', description: 'Record a winner and review past games', onSelect: () => setTableSheet('results') },
+                  ...(ai ? [{ label: 'AI helper', description: 'Ask for changes to the table', onSelect: openAi }] : []),
+                  ...menuItems.map((item) => ({
                     ...item,
                     onSelect: () => {
                       tapControl.beforeAction()
                       item.onSelect()
                     },
-                  }),
+                  })),
                 ]}
               />
             </div>
+            {toolbar && <div className="topbar-extra">{toolbar}</div>}
             <TableStrip state={state} seat={seat} dispatch={dispatch} taps={taps} />
           </header>
 
@@ -299,9 +306,12 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
             state={state}
             seat={seat}
             canUndoRoomMove={taps.canUndoRoomMove && !scenarios.busy}
-            open={aiOpen}
+            open={sidePanel === 'ai'}
             onClose={closeAi}
           />
+          {setupOpen && (
+            <TableSetupPanel id={setupId} state={state} seat={seat} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeSetup} />
+          )}
           <RandomBanner state={state} seat={seat} connected={fullGame.ai?.connected ?? true} />
         </div>
 
@@ -321,31 +331,27 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
               mySeat={seat}
               dispatch={dispatch}
               taps={taps}
-              hidden={editor !== null || markersOpen}
+              hidden={editor !== null || tableSheet === 'markers'}
               onEdit={editCard}
-              onManageMarkers={() => setMarkersOpen(true)}
+              onManageMarkers={() => setTableSheet('markers')}
               onClose={closeSheet}
             />
           )}
-          {cardsOpen && <CharacterList state={state} dispatch={dispatch} hidden={editor !== null} onOpenEditor={setEditor} onClose={closeCards} />}
+          {tableSheet === 'cards' && <CharacterList state={state} dispatch={dispatch} hidden={editor !== null} onOpenEditor={setEditor} onClose={closeTableSheet} />}
           {editor && <CharacterEditor editor={editor} state={state} dispatch={dispatch} onClose={() => setEditor(null)} />}
-          {rulesOpen && <RulesSheet state={state} dispatch={dispatch} onClose={closeRules} />}
-          {settingsOpen && <SettingsSheet state={state} dispatch={dispatch} onClose={closeSettings} />}
-          {trackersOpen && <TrackersSheet state={state} seat={seat} dispatch={dispatch} onClose={closeTrackers} />}
-          {markersOpen && <MarkersSheet state={state} dispatch={dispatch} onClose={closeMarkers} />}
-          {scenariosOpen && <ScenariosSheet scenarios={scenarios} outcomeOf={fullGame.outcomeOf} state={state} seat={seat} onClose={closeScenarios} />}
-          {resultsOpen && <ResultsSheet state={state} seat={seat} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeResults} />}
-          {layoutOpen && <LayoutSheet state={state} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeLayout} />}
-          {newGameOpen && (
+          {tableSheet === 'markers' && <MarkersSheet state={state} dispatch={dispatch} onClose={closeTableSheet} />}
+          {tableSheet === 'scenarios' && <ScenariosSheet scenarios={scenarios} outcomeOf={fullGame.outcomeOf} state={state} seat={seat} onClose={closeTableSheet} />}
+          {tableSheet === 'results' && <ResultsSheet state={state} seat={seat} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeTableSheet} />}
+          {tableSheet === 'newGame' && (
             <NewGameSheet
               slotsPerRow={state.slotsPerRow}
               boardLimit={state.boardLimit}
               screenSync={state.screenSync}
               onPick={(mode, slotsPerRow, boardLimit, screenSync) => {
                 dispatch({ type: 'newGame', mode, slotsPerRow, boardLimit, screenSync })
-                closeNewGame()
+                closeTableSheet()
               }}
-              onClose={closeNewGame}
+              onClose={closeTableSheet}
             />
           )}
         </div>
