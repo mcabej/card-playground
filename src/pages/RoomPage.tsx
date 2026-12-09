@@ -7,17 +7,16 @@ import { useRoomGame, type RoomConnection } from '../game/useRoomGame.ts'
 
 interface Props {
   roomId: string
-  devBadge?: ReactNode
 }
 
 /** A shared game room. Asks for a name first if this browser doesn't have one yet. */
-export function RoomPage({ roomId, devBadge }: Props) {
+export function RoomPage({ roomId }: Props) {
   const [name, setName] = useState(savedName)
   if (!name) return <NameForm onDone={setName} />
-  return <RoomView roomId={roomId} name={name} devBadge={devBadge} />
+  return <RoomView roomId={roomId} name={name} />
 }
 
-function RoomView({ roomId, name, devBadge }: Props & { name: string }) {
+function RoomView({ roomId, name }: Props & { name: string }) {
   const [token] = useState(playerToken)
   const room = useRoomGame(roomId, token, name)
 
@@ -36,12 +35,7 @@ function RoomView({ roomId, name, devBadge }: Props & { name: string }) {
     <Board
       game={room.game}
       seat={room.seat}
-      toolbar={
-        <>
-          {devBadge}
-          <RoomStatus room={room} seat={room.seat} roomId={roomId} />
-        </>
-      }
+      toolbar={<RoomStatus room={room} seat={room.seat} roomId={roomId} />}
     />
   )
 }

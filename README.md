@@ -175,14 +175,6 @@ To try an idea on your own, press **Practice alone** on the start page (no name 
 
 **Show hidden cards** in the menu (☰) shows everything on the table: the other side's team and choices, and both decks. It is off at the start, and only practice has it. In a room, each browser only ever gets its own player's view.
 
-## Dev mode
-
-Dev mode is a switch for testing tools that are not ready for everyone. It currently adds nothing beyond its **Dev mode** badge in the top bar. (Practising alone used to live here; it is now on the start page for everyone.)
-
-- Turn it on: add `?dev=1` to the URL (works on the iPad), or press Ctrl+Shift+D.
-- Turn it off: the **Exit** button in the top bar, `?dev=0`, or Ctrl+Shift+D again.
-- It's remembered per browser.
-
 ## Deploying
 
 The live site is https://joe-card-game.mcabej.workers.dev.

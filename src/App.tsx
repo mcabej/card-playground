@@ -1,7 +1,5 @@
 import { useEffect } from 'react'
 import { isRoomId } from '../shared/protocol.ts'
-import { DevBadge } from './components/DevBadge.tsx'
-import { useDevMode } from './game/devMode.ts'
 import { navigate, usePath } from './game/router.ts'
 import { HomePage } from './pages/HomePage.tsx'
 import { LocalPage } from './pages/LocalPage.tsx'
@@ -14,10 +12,7 @@ import { RoomPage } from './pages/RoomPage.tsx'
  *   /local     practice alone: play both sides in one tab
  */
 export default function App() {
-  const [devMode, setDevMode] = useDevMode()
   const path = usePath()
-  const exitDev = () => setDevMode(false)
-  const devBadge = devMode ? <DevBadge onExit={exitDev} /> : undefined
 
   const roomId = path.match(/^\/r\/([^/]+)\/?$/)?.[1].toLowerCase()
   const page = roomId && isRoomId(roomId) ? 'room' : /^\/local\/?$/.test(path) ? 'local' : 'home'
@@ -29,10 +24,10 @@ export default function App() {
   }, [page, path])
 
   if (page === 'room') {
-    return <RoomPage key={roomId} roomId={roomId!} devBadge={devBadge} />
+    return <RoomPage key={roomId} roomId={roomId!} />
   }
   if (page === 'local') {
-    return <LocalPage devBadge={devBadge} />
+    return <LocalPage />
   }
   return <HomePage />
 }

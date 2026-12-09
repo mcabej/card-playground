@@ -1020,33 +1020,6 @@ button {
   font-size: 24px;
 }
 
-.dev-tools {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 1px 1px 1px 10px;
-  border: 1px dashed #c76bd6;
-  border-radius: 10px;
-}
-
-.dev-badge {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #d98be6;
-}
-
-.dev-tools .btn,
-.dev-tools .segmented button {
-  min-height: 30px;
-  padding: 0 10px;
-}
-
-.dev-tools .segmented {
-  padding: 2px;
-}
-
 .segmented {
   display: flex;
   padding: 3px;
