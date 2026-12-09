@@ -113,6 +113,13 @@ function readContent(id: string): Scenario | null {
   }
 }
 
+export function readLocalSavedScenarios(): { info: SavedScenarioInfo; scenario: Scenario }[] {
+  return readList().flatMap((info) => {
+    const scenario = readContent(info.id)
+    return scenario ? [{ info, scenario: { ...scenario, name: info.name } }] : []
+  })
+}
+
 function download(scenario: Scenario) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(scenario, null, 2)], { type: 'application/json' }))
   const link = document.createElement('a')

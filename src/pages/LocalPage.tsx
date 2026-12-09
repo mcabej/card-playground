@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { Seat } from '../../shared/game.ts'
 import { Board } from '../components/Board.tsx'
+import { SavePracticeSheet } from '../components/SavePracticeSheet.tsx'
 import { useLocalGame } from '../game/useLocalGame.ts'
 
 /** Practice alone: the whole game in this tab, with a switch to play either side. */
@@ -8,6 +9,8 @@ export function LocalPage() {
   const [seat, setSeat] = useState<Seat>('p1')
   // Off by default, so practice looks like a real game until the player asks to see everything.
   const [showHidden, setShowHidden] = useState(false)
+  const [saveOpen, setSaveOpen] = useState(false)
+  const closeSave = useCallback(() => setSaveOpen(false), [])
   const game = useLocalGame(seat)
 
   const switcher = (
@@ -32,7 +35,11 @@ export function LocalPage() {
       seat={seat}
       showHidden={showHidden}
       toolbar={switcher}
-      menuItems={[{ label: 'Show hidden cards', checked: showHidden, onSelect: () => setShowHidden((on) => !on) }]}
+      menuItems={[
+        { label: 'Show hidden cards', checked: showHidden, onSelect: () => setShowHidden((on) => !on) },
+        { label: 'Save to Playtest Hub', onSelect: () => setSaveOpen(true) },
+      ]}
+      menuSheet={saveOpen ? <SavePracticeSheet buildPracticeArchive={game.buildPracticeArchive} onClose={closeSave} /> : null}
     />
   )
 }

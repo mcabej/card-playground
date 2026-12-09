@@ -68,6 +68,12 @@ export function HomePage() {
           </button>
           <p className="home-note">Play both sides in this tab. Nothing is shared or saved online.</p>
         </div>
+        <div className="home-practice">
+          <button type="button" className="btn btn-ghost" onClick={() => navigate('/admin')}>
+            Playtest Hub
+          </button>
+          <p className="home-note">Review saved playtest notes, results, scenarios, and logs.</p>
+        </div>
       </div>
     </main>
   )

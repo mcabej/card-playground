@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-// A tiny router: the app only has three pages (home, a room, local practice).
+// The app uses paths for the start page, rooms, local practice, and the playtest hub.
 
 export function usePath(): string {
   const [path, setPath] = useState(() => window.location.pathname)

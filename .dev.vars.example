@@ -1,3 +1,5 @@
 # Copy to .dev.vars for local dev. Never commit .dev.vars.
 ANTHROPIC_API_KEY="sk-ant-your-key-here"
 AI_PASSCODE="a-long-passcode-you-share-with-players"
+# Optional separate passcode for the Playtest Hub. If unset, the hub uses AI_PASSCODE.
+# ADMIN_PASSCODE="a-long-admin-only-passcode"

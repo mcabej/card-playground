@@ -1,9 +1,11 @@
 import { useCallback, useRef, useState } from 'react'
-import { applyAction, createGame, type Action, type GameState, type Seat } from '../../shared/game.ts'
+import { archiveLogEntry, extractConfigSnapshot, type ArchivedLogWithConfig, type PracticeArchivePayload } from '../../shared/archive.ts'
+import { applyAction, createGame, type Action, type GameState, type LogEntry, type Seat } from '../../shared/game.ts'
 import { restoreSnapshot } from '../../shared/history.ts'
 import type { AiEntry, ServerMessage } from '../../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../../shared/sampleCharacters.ts'
-import { useLocalScenarios, type SavedScenarios } from './savedScenarios.ts'
+import { consumePracticeScenario } from './pendingScenario.ts'
+import { readLocalSavedScenarios, useLocalScenarios, type SavedScenarios } from './savedScenarios.ts'
 
 /** What the board needs from a game, wherever the game actually runs. */
 export interface GameApi {
@@ -68,12 +70,28 @@ interface History {
   past: { state: GameState; id: number }[]
 }
 
-/** A game that lives only in this browser tab. Replaced by a shared room in the live-sync step. */
-export function useLocalGame(seat: Seat): GameApi {
-  const [history, setHistory] = useState<History>(() => ({
-    present: createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, Math.random),
-    past: [],
-  }))
+function captureLog(logs: Map<number, ArchivedLogWithConfig>, state: GameState, entry: LogEntry) {
+  const saved = logs.get(entry.id)
+  logs.set(entry.id, saved ? { ...saved, at: entry.at, text: entry.text } : archiveLogEntry(state, entry))
+}
+
+function startPracticeSession() {
+  const createdAt = Date.now()
+  const randomId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  const logs = new Map<number, ArchivedLogWithConfig>()
+  const game = createGame(SAMPLE_CHARACTERS, { mode: 'sharedPool' }, Math.random)
+  const scenario = consumePracticeScenario()
+  const present = scenario ? applyAction(game, { type: 'loadScenario', scenario }, {
+    seat: 'p1', random: Math.random, now: createdAt, onLog: (state, entry) => captureLog(logs, state, entry),
+  }) : game
+  return { sessionId: `practice-${randomId}`, createdAt, logs, present }
+}
+
+/** A game that lives only in this browser tab. */
+export function useLocalGame(seat: Seat): GameApi & { buildPracticeArchive: (includeScenarios: boolean) => PracticeArchivePayload } {
+  const [initial] = useState(startPracticeSession)
+  const [history, setHistory] = useState<History>(() => ({ present: initial.present, past: [] }))
+  const archivedLogs = useRef(initial.logs)
   // The same history, up to date between renders: each action is applied at once, so its answer is
   // known before dispatch returns, and a second dispatch in the same tap builds on the first.
   const current = useRef(history)
@@ -87,7 +105,10 @@ export function useLocalGame(seat: Seat): GameApi {
   const dispatch = useCallback(
     (action: Action) => {
       const history = current.current
-      const next = applyAction(history.present, action, { seat, random: Math.random, now: Date.now() })
+      const next = applyAction(history.present, action, {
+        seat, random: Math.random, now: Date.now(),
+        onLog: (state, entry) => captureLog(archivedLogs.current, state, entry),
+      })
       const id = ++lastId.current
       noteOutcome(outcomes.current, id, next === history.present ? 'unchanged' : 'changed')
       if (next !== history.present) commit({ present: next, past: [...history.past.slice(-(MAX_UNDO - 1)), { state: history.present, id }] })
@@ -105,7 +126,15 @@ export function useLocalGame(seat: Seat): GameApi {
       const id = ++lastId.current
       const takes = last !== undefined && (of === undefined || last.id === of)
       noteOutcome(outcomes.current, id, takes ? 'changed' : 'unchanged')
-      if (takes) commit({ present: restoreSnapshot(history.present, last.state), past: history.past.slice(0, -1) })
+      if (takes) {
+        const lastLogId = Math.max(history.present.lastLogId ?? 0, history.present.log.at(-1)?.id ?? 0)
+        const present = { ...restoreSnapshot(history.present, last.state), lastLogId }
+        for (const entry of present.log) {
+          const logged = archivedLogs.current.get(entry.id)
+          if (logged && (logged.text !== entry.text || logged.at !== entry.at)) captureLog(archivedLogs.current, present, entry)
+        }
+        commit({ present, past: history.past.slice(0, -1) })
+      }
       return id
     },
     [commit],
@@ -113,6 +142,19 @@ export function useLocalGame(seat: Seat): GameApi {
 
   const readState = useCallback(() => current.current.present, [])
   const scenarios = useLocalScenarios(readState, dispatch)
+  const { sessionId, createdAt } = initial
+  const buildPracticeArchive = useCallback((includeScenarios: boolean): PracticeArchivePayload => {
+    const state = readState()
+    return {
+      sessionId, createdAt,
+      players: { p1: state.players.p1.name, p2: state.players.p2.name },
+      config: extractConfigSnapshot(state),
+      gameCount: state.lastGameNumber,
+      logs: [...archivedLogs.current.values()],
+      results: state.results,
+      ...(includeScenarios && { scenarios: readLocalSavedScenarios() }),
+    }
+  }, [sessionId, createdAt, readState])
 
-  return { state: history.present, dispatch, outcomeOf, undo, canUndo: history.past.length > 0, ai: null, scenarios }
+  return { state: history.present, dispatch, outcomeOf, undo, canUndo: history.past.length > 0, ai: null, scenarios, buildPracticeArchive }
 }
