@@ -59,9 +59,9 @@ export function LocalPage() {
       toolbar={practiceControls}
       showHidden={showHidden}
       menuItems={[
-        { label: 'Save to Playtest Hub', description: 'Logged automatically. Save here to add saved scenarios', onSelect: () => setSaveOpen(true) },
+        { label: 'Save to Playtest Hub', description: 'Keep the table to review or replay', onSelect: () => setSaveOpen(true) },
       ]}
-      menuSheet={saveOpen ? <SavePracticeSheet buildPracticeArchive={game.buildPracticeArchive} onClose={closeSave} /> : null}
+      menuSheet={saveOpen ? <SavePracticeSheet state={game.state} saveTable={game.saveTable} onClose={closeSave} /> : null}
     />
   )
 }

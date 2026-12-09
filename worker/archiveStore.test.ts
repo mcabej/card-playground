@@ -133,6 +133,16 @@ describe('ArchiveStore with SQLite', () => {
     expect(store.getSession(older.sessionId)).toMatchObject({ updatedAt: 20, results: [{ winner: 'draw' }] })
   })
 
+  it('keeps the table of a save that arrives after a newer upload, and nothing else from it', () => {
+    let state = play(makeGame(), { type: 'recordResult', winner: 'p1' }, 1)
+    const save = { ...practicePayload(state), scenarios: [scenarioFor(state, 'sc-opening1', 'Opening')] }
+    state = play(state, { type: 'recordResult', winner: 'draw' }, 2)
+    store.syncPracticeSession(practicePayload(state), 'key-a', 2, 20)
+    expect(store.syncPracticeSession(save, 'key-a', 1, 30)).toEqual({ ok: true, id: save.sessionId })
+    expect(store.getSession(save.sessionId)).toMatchObject({ updatedAt: 20, results: [{ winner: 'draw' }], scenarioCount: 1 })
+    expect(store.getScenario(`${save.sessionId}:sc-opening1`)?.name).toBe('Opening')
+  })
+
   it('does not bring back a Practice session deleted in the Hub when its tab logs again', () => {
     const state = play(makeGame(), { type: 'addNote', text: 'Delete me' }, 1)
     const payload = practicePayload(state)

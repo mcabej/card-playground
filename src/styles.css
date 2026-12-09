@@ -1478,7 +1478,9 @@ button {
 /* ---------- Character edit form ---------- */
 
 /* Header and footer stay put; only the fields scroll, so Save and Cancel are always reachable. */
-.sheet-form {
+/* A plain form sits under the sheet's own header, so the sheet keeps its top edge. */
+.sheet-form,
+.sheet-plain-form {
   display: flex;
   flex-direction: column;
   min-height: 0;

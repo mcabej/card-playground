@@ -31,7 +31,7 @@ import {
 import { parseDropId } from '../game/dropIds.ts'
 import { navigate } from '../game/router.ts'
 import { SeatContext } from '../game/seatContext.ts'
-import { aiAfterTaps, scenariosAfterTaps, usePendingTaps } from '../game/usePendingTaps.ts'
+import { aiAfterTaps, usePendingTaps } from '../game/usePendingTaps.ts'
 import type { GameApi } from '../game/useLocalGame.ts'
 import { AiPanel } from './AiPanel.tsx'
 import { BattleScreen } from './BattleScreen.tsx'
@@ -43,7 +43,6 @@ import { MarkersSheet } from './MarkersSheet.tsx'
 import { LogDispatchContext, useLogNotes } from './logDispatch.ts'
 import { RandomBanner, RandomControl } from './RandomTools.tsx'
 import { ResultsSheet } from './ResultsSheet.tsx'
-import { ScenariosSheet, SAVE_LOAD_TITLE } from './ScenariosSheet.tsx'
 import { TableSetupPanel } from './TableSetupPanel.tsx'
 import { TableStrip } from './TableStrip.tsx'
 import { TableMenu, type MenuItem } from './TableMenu.tsx'
@@ -65,7 +64,7 @@ interface Props {
   showHidden?: boolean
 }
 
-type TableSheet = 'cards' | 'markers' | 'scenarios' | 'results' | 'newGame'
+type TableSheet = 'cards' | 'markers' | 'results' | 'newGame'
 type SidePanel = 'ai' | 'setup'
 
 const SCREEN_NAMES: Record<Screen, string> = { draft: 'Draft', battle: 'Battle' }
@@ -92,10 +91,9 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
     [sendAction, tapControl],
   )
   const game = useMemo(() => ({ ...fullGame, state, dispatch }), [fullGame, state, dispatch])
-  // The helper and the scenario requests reach the room by their own paths: waiting taps go first there too.
-  const { ai: fullAi, scenarios: fullScenarios } = fullGame
+  // The helper reaches the room by its own path: waiting taps go first there too.
+  const fullAi = fullGame.ai
   const ai = useMemo(() => aiAfterTaps(fullAi, tapControl), [fullAi, tapControl])
-  const scenarios = useMemo(() => scenariosAfterTaps(fullScenarios, tapControl), [fullScenarios, tapControl])
   // Held here, above the screen switch, so a note being typed or sent survives it.
   const notes = useLogNotes(seat, dispatch, fullGame.outcomeOf)
   const opponent = otherSeat(seat)
@@ -278,7 +276,6 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
                 label="Game"
                 items={[
                   { label: 'New game', description: 'Clear the table and choose a draft mode', onSelect: () => setTableSheet('newGame') },
-                  { label: SAVE_LOAD_TITLE, description: 'Keep a snapshot of cards, positions and settings', onSelect: () => setTableSheet('scenarios') },
                   { label: 'Results', description: 'Record a winner and review past games', onSelect: () => setTableSheet('results') },
                   ...menuItems.map((item) => ({
                     ...item,
@@ -311,7 +308,7 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
             ai={ai}
             state={state}
             seat={seat}
-            canUndoRoomMove={taps.canUndoRoomMove && !scenarios.busy}
+            canUndoRoomMove={taps.canUndoRoomMove}
             open={aiOpen}
             onClose={closeAi}
           />
@@ -373,7 +370,6 @@ export function Board({ game: fullGame, seat, toolbar, menuItems = [], menuSheet
           {tableSheet === 'cards' && <CharacterList state={state} dispatch={dispatch} hidden={editor !== null} onOpenEditor={setEditor} onClose={closeTableSheet} />}
           {editor && <CharacterEditor editor={editor} state={state} dispatch={dispatch} onClose={() => setEditor(null)} />}
           {tableSheet === 'markers' && <MarkersSheet state={state} dispatch={dispatch} onClose={closeTableSheet} />}
-          {tableSheet === 'scenarios' && <ScenariosSheet scenarios={scenarios} outcomeOf={fullGame.outcomeOf} state={state} seat={seat} onClose={closeTableSheet} />}
           {tableSheet === 'results' && <ResultsSheet state={state} seat={seat} dispatch={dispatch} outcomeOf={fullGame.outcomeOf} onClose={closeTableSheet} />}
           {tableSheet === 'newGame' && (
             <NewGameSheet

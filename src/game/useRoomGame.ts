@@ -2,13 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Action, GameState, Seat } from '../../shared/game.ts'
 import { newTabId, parseAiResult, type ClientMessage, type ServerMessage } from '../../shared/protocol.ts'
 import type { SavedScenarioInfo } from '../../shared/savedScenarios.ts'
-import type { Scenario } from '../../shared/scenario.ts'
-import { useScenarioRequests, type SavedScenarios } from './savedScenarios.ts'
+import { useScenarioRequests, type RoomSaves } from './savedScenarios.ts'
 import {
   answer,
   busyOf,
-  clearResult,
-  errorOf,
   giveUp,
   NOT_CONNECTED,
   refuse,
@@ -24,6 +21,7 @@ export interface RoomConnection {
   status: RoomStatus
   /** Null until the room has sent the first state. */
   game: GameApi | null
+  saves: RoomSaves
   seat: Seat | null
   online: Seat[]
   taken: Seat[]
@@ -197,34 +195,8 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
     },
     [send, savedList, requestsRef, updateRequests, settleRequests, refuseRequest],
   )
-  const saveScenario = useCallback((name: string) => request({ type: 'save', name }), [request])
-  const loadSaved = useCallback((id: string, name?: string) => request({ type: 'load', id, name }), [request])
-  const renameSaved = useCallback((id: string, name: string) => request({ type: 'rename', id, name }), [request])
-  const removeSaved = useCallback((id: string, name?: string) => request({ type: 'remove', id, name }), [request])
-  // An imported file is an ordinary move, not a numbered request: it goes out numbered like any
-  // action, so the room's ack says whether the table changed (see outcomeOf).
-  const loadFile = useCallback(
-    (scenario: Scenario) => {
-      const id = dispatch({ type: 'loadScenario', scenario })
-      if (id === null) return refuseRequest(NOT_CONNECTED)
-      updateRequests(clearResult(requestsRef.current))
-      return id
-    },
-    [dispatch, requestsRef, updateRequests, refuseRequest],
-  )
-  const scenarios: SavedScenarios = {
-    list: savedList,
-    save: saveScenario,
-    load: loadSaved,
-    rename: renameSaved,
-    remove: removeSaved,
-    loadFile,
-    // Never in a room: its scenarios hold both players' hidden cards, and the room never sends them.
-    exportFile: null,
-    result: requests.result,
-    error: errorOf(requests),
-    busy: busyOf(requests),
-  }
+  const save = useCallback((name: string) => request({ type: 'save', name }), [request])
+  const saves: RoomSaves = { save, result: requests.result, busy: busyOf(requests) }
 
   const ai: AiChat | null = aiChat
     ? {
@@ -239,12 +211,13 @@ export function useRoomGame(roomId: string, token: string, name: string): RoomCo
     : null
 
   const game: GameApi | null = latest
-    ? { state: latest.state as GameState, dispatch, outcomeOf, undo, canUndo: latest.canUndo, ai, scenarios }
+    ? { state: latest.state as GameState, dispatch, outcomeOf, undo, canUndo: latest.canUndo, ai }
     : null
 
   return {
     status,
     game,
+    saves,
     seat: latest?.seat ?? null,
     online: latest?.online ?? [],
     taken: latest?.taken ?? [],

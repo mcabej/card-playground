@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { addEntry, AI_REQUEST_TIMEOUT_MS, runAiRequest } from '../../shared/aiHelper.ts'
 import { archiveLogEntry, extractConfigSnapshot, type ArchivedLogWithConfig, type PracticeArchivePayload } from '../../shared/archive.ts'
-import { applyAction, createGame, type Action, type GameState, type LogEntry, type Seat } from '../../shared/game.ts'
+import { applyAction, cleanScenarioName, createGame, type Action, type GameState, type LogEntry, type Seat } from '../../shared/game.ts'
 import { restoreSnapshot } from '../../shared/history.ts'
 import type { AiEntry, AiReason, ServerMessage } from '../../shared/protocol.ts'
 import { SAMPLE_CHARACTERS } from '../../shared/sampleCharacters.ts'
+import { newSavedScenarioId } from '../../shared/savedScenarios.ts'
+import { scenarioFromState } from '../../shared/scenario.ts'
 import { consumePracticeScenario } from './pendingScenario.ts'
-import { checkAiPasscode, fetchAiAvailable, practiceModel, syncPracticeSession } from './practiceApi.ts'
-import { readLocalSavedScenarios, useLocalScenarios, type SavedScenarios } from './savedScenarios.ts'
+import { checkAiPasscode, fetchAiAvailable, practiceModel, syncPracticeSession, type SyncOutcome } from './practiceApi.ts'
+import { forgetBrowserScenarios, readBrowserScenarios } from './savedScenarios.ts'
 
 /** What the board needs from a game, wherever the game actually runs. */
 export interface GameApi {
@@ -24,8 +26,21 @@ export interface GameApi {
   canUndo: boolean
   /** The AI helper chat. Null in a room until the room has said whether the helper is set up. */
   ai: AiChat | null
-  /** Saved scenarios: the room's in a room, this browser's in practice. */
-  scenarios: SavedScenarios
+}
+
+/** How saving a practice table to the Playtest Hub ended: the Hub session it went to, or why not. */
+export type SaveTableResult = { ok: true; sessionId: string } | { ok: false; error: string }
+
+/** What a practice game adds to the board: its whole session as the Hub gets it, and saving the table there. */
+export interface PracticeGame {
+  buildSession: () => PracticeArchivePayload
+  saveTable: (tableName: string) => Promise<SaveTableResult>
+}
+
+const SAVE_FAILED: Record<Exclude<SyncOutcome, 'saved'>, string> = {
+  deleted: 'This practice game was deleted in the Playtest Hub, so it is not saved there any more. Start a new practice game to save again.',
+  refused: 'The Playtest Hub would not take this practice game.',
+  failed: 'Could not reach the Playtest Hub. Check the connection and try again.',
 }
 
 /** The AI helper, as the room tells this browser about it. */
@@ -107,7 +122,7 @@ const REFUSED: Record<'wrongPasscode' | 'notSetUp' | 'failed', string> = {
 }
 
 /** A game that lives only in this browser tab. */
-export function useLocalGame(seat: Seat): GameApi & { buildPracticeArchive: (includeScenarios: boolean) => PracticeArchivePayload } {
+export function useLocalGame(seat: Seat): GameApi & PracticeGame {
   const [initial] = useState(startPracticeSession)
   const [history, setHistory] = useState<History>(() => ({ present: initial.present, past: [] }))
   const archivedLogs = useRef(initial.logs)
@@ -160,7 +175,6 @@ export function useLocalGame(seat: Seat): GameApi & { buildPracticeArchive: (inc
   )
 
   const readState = useCallback(() => current.current.present, [])
-  const scenarios = useLocalScenarios(readState, dispatch)
   const { sessionId, key, createdAt } = initial
 
   // The AI helper, run here on the practice game. Each model call goes through the Worker, which holds the key.
@@ -260,7 +274,8 @@ export function useLocalGame(seat: Seat): GameApi & { buildPracticeArchive: (inc
     [aiAvailable, thinking, transcript, lastResult, ask],
   )
 
-  const buildPracticeArchive = useCallback((includeScenarios: boolean): PracticeArchivePayload => {
+  /** The whole session as it is now: every log line and chat entry this tab kept. */
+  const buildSession = useCallback((): PracticeArchivePayload => {
     const state = readState()
     return {
       sessionId, createdAt,
@@ -270,13 +285,30 @@ export function useLocalGame(seat: Seat): GameApi & { buildPracticeArchive: (inc
       logs: [...archivedLogs.current.values()],
       results: state.results,
       ...(transcriptRef.current.length > 0 && { transcript: transcriptRef.current }),
-      ...(includeScenarios && { scenarios: readLocalSavedScenarios() }),
     }
   }, [sessionId, createdAt, readState])
 
-  usePracticeLogging(key, buildPracticeArchive, history.present, transcript)
+  const upload = usePracticeLogging(key, buildSession, history.present, transcript)
 
-  return { state: history.present, dispatch, outcomeOf, undo, canUndo: history.past.length > 0, ai, scenarios, buildPracticeArchive }
+  /**
+   * Adds a snapshot of the table as it is now to this game's Playtest Hub session, with any tables an
+   * older version saved in this browser, which are then removed from it. Goes the same way as the logging.
+   */
+  const saveTable = useCallback(async (tableName: string): Promise<SaveTableResult> => {
+    const name = cleanScenarioName(tableName)
+    if (!name) return { ok: false, error: 'Give the table a name.' }
+    const table = scenarioFromState(readState(), name)
+    if (!table) return { ok: false, error: 'This table could not be saved.' }
+    const browserTables = readBrowserScenarios()
+    const info = { id: newSavedScenarioId(), name, savedAt: Date.now() }
+    // The table as it is now, with the session as it is when the upload goes.
+    const outcome = await upload(() => ({ ...buildSession(), scenarios: [{ info, scenario: table }, ...browserTables] }))
+    if (outcome !== 'saved') return { ok: false, error: SAVE_FAILED[outcome] }
+    if (browserTables.length > 0) forgetBrowserScenarios()
+    return { ok: true, sessionId }
+  }, [buildSession, readState, sessionId, upload])
+
+  return { state: history.present, dispatch, outcomeOf, undo, canUndo: history.past.length > 0, ai, buildSession, saveTable }
 }
 
 /**
@@ -284,8 +316,9 @@ export function useLocalGame(seat: Seat): GameApi & { buildPracticeArchive: (inc
  * each change, and once more when the tab is hidden or closed. Only log lines and chat entries new or
  * changed since the last upload are sent, as the Hub keeps the rest; the results and setup are small
  * and go in full. It stops for good once the Hub refuses the session or says it was deleted there.
+ * Returns how to send a whole session as the newest upload, for a save.
  */
-function usePracticeLogging(key: string, build: (includeScenarios: boolean) => PracticeArchivePayload, state: GameState, transcript: AiEntry[]) {
+function usePracticeLogging(key: string, build: () => PracticeArchivePayload, state: GameState, transcript: AiEntry[]) {
   // Each log line's time and text as last sent, the chat entries sent, and everything else as last sent,
   // each with the revision that sent it: a slower reply to an older upload must not overwrite a newer one.
   const sentLogs = useRef(new Map<number, { revision: number; signature: string }>())
@@ -294,11 +327,31 @@ function usePracticeLogging(key: string, build: (includeScenarios: boolean) => P
   const inFlight = useRef(new Map<number, Map<number, string>>())
   const sentRest = useRef({ revision: 0, rest: '' })
   const revision = useRef(0)
-  const stopped = useRef(false)
+  // Why the Hub stopped taking this session, once it has.
+  const stopped = useRef<'deleted' | 'refused' | null>(null)
   const running = useRef(false)
   const again = useRef(false)
+  // A save is waiting for the lock: logging lets it go first, and catches up after it.
+  const saveWaiting = useRef(false)
   // Bumped a while after an upload fails, to try again even if nothing else changes.
   const [retry, setRetry] = useState(0)
+
+  /** Sends an upload as the newest revision, and notes what the Hub then has. */
+  const send = useCallback(async (session: PracticeArchivePayload, closing: boolean): Promise<SyncOutcome> => {
+    const upload = ++revision.current
+    inFlight.current.set(upload, new Map(session.logs.map((entry) => [entry.logId, signature(entry)])))
+    const outcome = await syncPracticeSession(key, upload, session, closing)
+    inFlight.current.delete(upload)
+    if (outcome === 'saved') {
+      for (const entry of session.logs) {
+        if ((sentLogs.current.get(entry.logId)?.revision ?? 0) < upload) sentLogs.current.set(entry.logId, { revision: upload, signature: signature(entry) })
+      }
+      for (const entry of session.transcript ?? []) sentChat.current.add(entry.id)
+      if (sentRest.current.revision < upload) sentRest.current = { revision: upload, rest: restOf(session) }
+    }
+    if (outcome === 'deleted' || outcome === 'refused') stopped.current = outcome
+    return outcome
+  }, [key])
 
   const sync = useCallback(async (closing = false) => {
     if (running.current && !closing) {
@@ -310,10 +363,13 @@ function usePracticeLogging(key: string, build: (includeScenarios: boolean) => P
     if (!closing) running.current = true
     try {
       do {
+        if (saveWaiting.current && !closing) {
+          again.current = true
+          return
+        }
         again.current = false
         if (stopped.current) return
-        const full = build(false)
-        const signature = (entry: { at: number; text: string }) => `${entry.at}|${entry.text}`
+        const full = build()
         const logs = full.logs.filter((entry) => {
           const now = signature(entry)
           if (sentLogs.current.get(entry.logId)?.signature !== now) return true
@@ -321,29 +377,18 @@ function usePracticeLogging(key: string, build: (includeScenarios: boolean) => P
         })
         // A chat entry never changes once it is in the chat.
         const chat = (full.transcript ?? []).filter((entry) => !sentChat.current.has(entry.id))
-        const rest = JSON.stringify([full.players, full.config, full.gameCount, full.results])
+        const rest = restOf(full)
         if (logs.length === 0 && chat.length === 0 && rest === sentRest.current.rest) return
         // The Hub takes an upload only with something in it. A change with nothing else (a new name) goes with the next one.
         if (logs.length === 0 && chat.length === 0 && full.results.length === 0) return
         const { transcript: _all, ...session } = full
-        const upload = ++revision.current
-        inFlight.current.set(upload, new Map(logs.map((entry) => [entry.logId, signature(entry)])))
-        const outcome = await syncPracticeSession(key, upload, { ...session, logs, ...(chat.length > 0 && { transcript: chat }) }, closing)
-        inFlight.current.delete(upload)
-        if (outcome === 'saved') {
-          for (const entry of logs) {
-            if ((sentLogs.current.get(entry.logId)?.revision ?? 0) < upload) sentLogs.current.set(entry.logId, { revision: upload, signature: signature(entry) })
-          }
-          for (const entry of chat) sentChat.current.add(entry.id)
-          if (sentRest.current.revision < upload) sentRest.current = { revision: upload, rest }
-        }
-        if (outcome === 'deleted' || outcome === 'refused') stopped.current = true
+        const outcome = await send({ ...session, logs, ...(chat.length > 0 && { transcript: chat }) }, closing)
         if (outcome === 'failed') window.setTimeout(() => setRetry((n) => n + 1), RETRY_DELAY_MS)
       } while (again.current)
     } finally {
       if (!closing) running.current = false
     }
-  }, [build, key])
+  }, [build, send])
 
   useEffect(() => {
     const timer = window.setTimeout(() => void sync(), SYNC_DELAY_MS)
@@ -362,4 +407,30 @@ function usePracticeLogging(key: string, build: (includeScenarios: boolean) => P
       window.removeEventListener('pagehide', onLeave)
     }
   }, [sync])
+
+  // A save holds the whole session. It waits for a logging upload under way and holds logging until it
+  // is answered, so the two never overlap. (The Hub keeps its tables even if a tab-close upload gets there first.)
+  return useCallback(async (buildSave: () => PracticeArchivePayload): Promise<SyncOutcome> => {
+    saveWaiting.current = true
+    while (running.current) await new Promise((resolve) => window.setTimeout(resolve, 100))
+    saveWaiting.current = false
+    if (stopped.current) return stopped.current
+    running.current = true
+    try {
+      return await send(buildSave(), false)
+    } finally {
+      running.current = false
+      // A change made meanwhile was left for after the save.
+      if (again.current) void sync()
+    }
+  }, [send, sync])
+}
+
+function signature(entry: { at: number; text: string }): string {
+  return `${entry.at}|${entry.text}`
+}
+
+/** What an upload sends in full each time: names, setup, game count and results. */
+function restOf(session: PracticeArchivePayload): string {
+  return JSON.stringify([session.players, session.config, session.gameCount, session.results])
 }

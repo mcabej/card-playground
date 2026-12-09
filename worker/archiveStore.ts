@@ -302,7 +302,11 @@ export class ArchiveStore {
         result = { ok: false }
         return
       }
-      if (claimed && readNumber(claimed, 'revision') >= revision) return
+      if (claimed && readNumber(claimed, 'revision') >= revision) {
+        // A newer upload holds the rest, but only a save sends tables, and a table never changes once saved.
+        if (payload.scenarios) this.upsertScenarios(sessionId, payload.players, payload.scenarios)
+        return
+      }
       this.sql.exec(`
         INSERT INTO practice_keys VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision
       `, sessionId, keyHash, revision)

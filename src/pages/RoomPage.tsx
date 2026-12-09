@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { otherSeat, type Seat } from '../../shared/game.ts'
 import { Board } from '../components/Board.tsx'
+import { SaveRoomSheet } from '../components/SaveRoomSheet.tsx'
 import { playerToken, saveName, savedName } from '../game/identity.ts'
 import { navigate } from '../game/router.ts'
 import { useRoomGame, type RoomConnection } from '../game/useRoomGame.ts'
@@ -19,6 +20,8 @@ export function RoomPage({ roomId }: Props) {
 function RoomView({ roomId, name }: Props & { name: string }) {
   const [token] = useState(playerToken)
   const room = useRoomGame(roomId, token, name)
+  const [saveOpen, setSaveOpen] = useState(false)
+  const closeSave = useCallback(() => setSaveOpen(false), [])
 
   if (room.status === 'full') {
     return (
@@ -36,6 +39,10 @@ function RoomView({ roomId, name }: Props & { name: string }) {
       game={room.game}
       seat={room.seat}
       toolbar={<RoomStatus room={room} seat={room.seat} roomId={roomId} />}
+      menuItems={[
+        { label: 'Save to Playtest Hub', description: 'Keep the table to review or replay', onSelect: () => setSaveOpen(true) },
+      ]}
+      menuSheet={saveOpen ? <SaveRoomSheet saves={room.saves} state={room.game.state} onClose={closeSave} /> : null}
     />
   )
 }

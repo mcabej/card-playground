@@ -1,28 +1,27 @@
 import { useEffect, useId, useState, type FormEvent } from 'react'
-import { EMPTY_PRACTICE_ARCHIVE, type PracticeArchivePayload } from '../../shared/archive.ts'
-import { AdminApiError, readAdminPasscode, saveAdminPasscode, savePracticeSession } from '../game/adminApi.ts'
+import type { GameState } from '../../shared/game.ts'
+import { SCENARIO_NAME_MAX } from '../../shared/savedScenarios.ts'
 import { navigate } from '../game/router.ts'
+import { suggestTableName } from '../game/tableName.ts'
+import type { SaveTableResult } from '../game/useLocalGame.ts'
 
-type Submission = { kind: 'ready'; error?: string } | { kind: 'saving' } | { kind: 'saved'; id: string }
+type Submission = { kind: 'ready'; error?: string } | { kind: 'saving' } | { kind: 'saved'; sessionId: string }
 
 interface Props {
-  buildPracticeArchive: (includeScenarios: boolean) => PracticeArchivePayload
+  state: GameState
+  saveTable: (tableName: string) => Promise<SaveTableResult>
   onClose: () => void
 }
 
-function countLabel(count: number, label: string): string {
-  return `${count} ${label}${count === 1 ? '' : 's'}`
-}
-
-export function SavePracticeSheet({ buildPracticeArchive, onClose }: Props) {
+/**
+ * Saves a snapshot of the practice table to the Playtest Hub. The game's notes, log and results are
+ * logged there as it is played, so the table is all this adds.
+ */
+export function SavePracticeSheet({ state, saveTable, onClose }: Props) {
   const titleId = useId()
-  const [{ scenarios = [], ...session }] = useState(() => buildPracticeArchive(true))
-  const [includeScenarios, setIncludeScenarios] = useState(scenarios.length > 0)
-  const [passcode, setPasscode] = useState(() => readAdminPasscode() ?? '')
+  const [name, setName] = useState(() => suggestTableName(state))
   const [submission, setSubmission] = useState<Submission>({ kind: 'ready' })
   const saving = submission.kind === 'saving'
-  const hasContent = session.logs.length > 0 || session.results.length > 0 || (includeScenarios && scenarios.length > 0)
-  const noteCount = session.logs.filter((entry) => entry.note).length
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -34,16 +33,10 @@ export function SavePracticeSheet({ buildPracticeArchive, onClose }: Props) {
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
-    const credential = passcode.trim()
-    if (submission.kind !== 'ready' || !hasContent || !credential) return
+    if (submission.kind !== 'ready') return
     setSubmission({ kind: 'saving' })
-    try {
-      const id = await savePracticeSession(credential, includeScenarios ? { ...session, scenarios } : session)
-      saveAdminPasscode(credential)
-      setSubmission({ kind: 'saved', id })
-    } catch (error) {
-      setSubmission({ kind: 'ready', error: error instanceof AdminApiError ? error.message : 'Could not save this practice session. Try again.' })
-    }
+    const result = await saveTable(name)
+    setSubmission(result.ok ? { kind: 'saved', sessionId: result.sessionId } : { kind: 'ready', error: result.error })
   }
 
   return (
@@ -51,37 +44,38 @@ export function SavePracticeSheet({ buildPracticeArchive, onClose }: Props) {
       <div className="sheet sheet-small" role="dialog" aria-labelledby={titleId} onClick={(event) => event.stopPropagation()}>
         <header className="sheet-header">
           <h2 className="sheet-name" id={titleId}>Save to Playtest Hub</h2>
-          <button type="button" className="btn btn-ghost" autoFocus disabled={saving} onClick={onClose}>Close</button>
+          <button type="button" className="btn btn-ghost" disabled={saving} onClick={onClose}>Close</button>
         </header>
         {submission.kind === 'saved' ? (
-          <div className="sheet-body">
-            <p role="status">Saved to Playtest Hub.</p>
-            <button type="button" className="btn btn-primary" autoFocus onClick={() => navigate(`/admin/sessions/${encodeURIComponent(submission.id)}`)}>
-              Open in Playtest Hub
-            </button>
-          </div>
+          <>
+            <div className="sheet-body">
+              <p role="status">Saved to Playtest Hub.</p>
+            </div>
+            <footer className="sheet-footer">
+              <button type="button" className="btn" onClick={() => navigate(`/admin/sessions/${encodeURIComponent(submission.sessionId)}`)}>
+                Open in Playtest Hub
+              </button>
+              <button type="button" className="btn btn-primary" autoFocus onClick={onClose}>Done</button>
+            </footer>
+          </>
         ) : (
-          <form className="sheet-body char-form" onSubmit={save}>
-            <p className="sheet-note">
-              This practice game is logged to the Playtest Hub as you play: moves, notes, results and AI chats. Save here to add
-              the scenarios saved in this browser too.
-            </p>
-            <p>{countLabel(noteCount, 'note')} · {countLabel(session.logs.length, 'log line')} · {countLabel(session.results.length, 'recorded result')}</p>
-            <label>
-              <input type="checkbox" checked={includeScenarios} disabled={saving || scenarios.length === 0}
-                onChange={(event) => setIncludeScenarios(event.target.checked)} />
-              {' '}Include saved practice scenarios ({scenarios.length})
-            </label>
-            <label className="form-field">
-              <span className="field-label">Admin passcode</span>
-              <input className="input" type="password" autoComplete="current-password" value={passcode} disabled={saving}
-                onChange={(event) => setPasscode(event.target.value)} />
-            </label>
-            {!hasContent && <p className="sheet-note">{EMPTY_PRACTICE_ARCHIVE}</p>}
-            {submission.kind === 'ready' && submission.error && <p className="admin-error" role="alert">{submission.error}</p>}
-            <button type="submit" className="btn btn-primary" disabled={saving || !hasContent || !passcode.trim()}>
-              {saving ? 'Saving…' : 'Save to Playtest Hub'}
-            </button>
+          <form className="sheet-plain-form" onSubmit={save}>
+            <div className="sheet-body char-form">
+              <label className="form-field">
+                <span className="field-label">Table name</span>
+                <input className="input" value={name} maxLength={SCENARIO_NAME_MAX} autoFocus disabled={saving}
+                  onChange={(event) => setName(event.target.value)} />
+              </label>
+              <p className="sheet-note">
+                Saves the cards, positions and settings. This game's notes, log and results go to the Hub by themselves. Open the table later from the Hub to play it again.
+              </p>
+              {submission.kind === 'ready' && submission.error && <p className="admin-error" role="alert">{submission.error}</p>}
+            </div>
+            <footer className="sheet-footer">
+              <button type="submit" className="btn btn-primary" disabled={saving || !name.trim()}>
+                {saving ? 'Saving…' : 'Save'}
+              </button>
+            </footer>
           </form>
         )}
       </div>
