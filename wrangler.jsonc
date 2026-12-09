@@ -17,6 +17,8 @@
 		"bindings": [{ "name": "ROOMS", "class_name": "GameRoom" }]
 	},
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoom"] }],
+	// The Claude model the AI helper uses. Its API key and passcode are secrets (see README).
+	"vars": { "AI_MODEL": "claude-opus-5-5" },
 	"observability": {
 		"enabled": true
 	},

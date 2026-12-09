@@ -3,7 +3,7 @@ import { isRoomId, newRoomId } from '../../shared/protocol.ts'
 import { saveName, savedName } from '../game/identity.ts'
 import { navigate } from '../game/router.ts'
 
-export function HomePage({ devMode }: { devMode: boolean }) {
+export function HomePage() {
   const [name, setName] = useState(savedName)
   const [code, setCode] = useState('')
   const cleanCode = code.trim().toLowerCase()
@@ -61,11 +61,13 @@ export function HomePage({ devMode }: { devMode: boolean }) {
           </button>
         </form>
 
-        {devMode && (
-          <button type="button" className="btn btn-ghost home-practice" onClick={() => navigate('/local')}>
-            Practice alone (play both sides in this tab)
+        {/* No name needed: both seats are yours, and nothing leaves this tab. */}
+        <div className="home-practice">
+          <button type="button" className="btn btn-block" onClick={() => navigate('/local')}>
+            Practice alone
           </button>
-        )}
+          <p className="home-note">Play both sides in this tab. Nothing is shared or saved online.</p>
+        </div>
       </div>
     </main>
   )

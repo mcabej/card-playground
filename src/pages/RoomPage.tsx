@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { otherSeat, type Seat } from '../../shared/game.ts'
 import { Board } from '../components/Board.tsx'
 import { playerToken, saveName, savedName } from '../game/identity.ts'
@@ -51,21 +51,27 @@ function RoomStatus({ room, seat, roomId }: { room: RoomConnection; seat: Seat; 
   const joined = room.taken.includes(opponent)
   const online = room.online.includes(opponent)
   const theirName = room.game!.state.players[opponent].name
+  // A touch screen never shows the button's title, so the button itself says the link was copied.
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 2000)
+    return () => window.clearTimeout(timer)
+  }, [copied])
 
   return (
     <div className="room-status">
       {room.status === 'reconnecting' && <span className="presence is-warning">Reconnecting…</span>}
       {joined ? (
-        <span className={`presence${online ? ' is-online' : ''}`}>
-          {theirName} {online ? 'online' : 'offline'}
+        <span className={`presence${online ? ' is-online' : ''}`} title={`${theirName} ${online ? 'online' : 'offline'}`}>
+          <span className="presence-name">{theirName}</span> {online ? 'online' : 'offline'}
         </span>
       ) : (
-        <>
-          <span className="presence">Waiting for player 2</span>
-          <button type="button" className="btn btn-primary" onClick={() => copyLink(roomId)}>
-            Copy invite link
-          </button>
-        </>
+        // One button says both that player 2 is missing and how to get them in, so the top bar fits on one line.
+        <button type="button" className="btn btn-primary" title="Copy invite link" onClick={async () => setCopied(await copyLink(roomId))}>
+          {copied ? 'Link copied' : 'Invite player 2'}
+        </button>
       )}
       <span className="room-code" title="Room code">
         Room {roomId}
@@ -74,13 +80,16 @@ function RoomStatus({ room, seat, roomId }: { room: RoomConnection; seat: Seat; 
   )
 }
 
-async function copyLink(roomId: string) {
+/** True if the link is on the clipboard; otherwise the link was shown to copy by hand. */
+async function copyLink(roomId: string): Promise<boolean> {
   const url = `${window.location.origin}/r/${roomId}`
   try {
     await navigator.clipboard.writeText(url)
+    return true
   } catch {
     // The clipboard needs https or localhost; on a plain LAN address, show the link instead.
     window.prompt('Copy this link and send it to the other player:', url)
+    return false
   }
 }
 

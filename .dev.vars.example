@@ -1,0 +1,3 @@
+# Copy to .dev.vars for local dev. Never commit .dev.vars.
+ANTHROPIC_API_KEY="sk-ant-your-key-here"
+AI_PASSCODE="a-long-passcode-you-share-with-players"

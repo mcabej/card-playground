@@ -3,9 +3,11 @@ import type { Seat } from '../../shared/game.ts'
 import { Board } from '../components/Board.tsx'
 import { useLocalGame } from '../game/useLocalGame.ts'
 
-/** Dev mode only: the whole game in this tab, with a switch to play either side. */
-export function LocalPage({ devBadge }: { devBadge: (switcher: ReactNode) => ReactNode }) {
+/** Practice alone: the whole game in this tab, with a switch to play either side. */
+export function LocalPage({ devBadge }: { devBadge?: ReactNode }) {
   const [seat, setSeat] = useState<Seat>('p1')
+  // Off by default, so practice looks like a real game until the player asks to see everything.
+  const [showHidden, setShowHidden] = useState(false)
   const game = useLocalGame(seat)
 
   const switcher = (
@@ -24,5 +26,18 @@ export function LocalPage({ devBadge }: { devBadge: (switcher: ReactNode) => Rea
     </div>
   )
 
-  return <Board game={game} seat={seat} toolbar={devBadge(switcher)} />
+  return (
+    <Board
+      game={game}
+      seat={seat}
+      showHidden={showHidden}
+      toolbar={
+        <>
+          {devBadge}
+          {switcher}
+        </>
+      }
+      menuItems={[{ label: 'Show hidden cards', checked: showHidden, onSelect: () => setShowHidden((on) => !on) }]}
+    />
+  )
 }

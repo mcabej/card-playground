@@ -1,16 +1,20 @@
 import {
+  canPick,
   DRAFT_MODE_INFO,
   DRAFT_MODES,
   draftDone,
   draftedCount,
+  draftSize,
   findZone,
   hasTurns,
-  reserveName,
+  reserveWord,
   reserveZone,
   SCREEN_SYNC_INFO,
   SCREEN_SYNCS,
   zoneId,
   zoneKind,
+  zoneName,
+  zoneWord,
   type DraftMode,
   type GameState,
   type Seat,
@@ -23,18 +27,21 @@ interface Props {
   game: GameApi
   seat: Seat
   opponent: Seat
+  /** Practice only: also draw the cards a player normally can't see. */
+  showHidden?: boolean
   onSelect: (cardId: string) => void
 }
 
 const OFFER_SIZES = [2, 3, 4]
 
 /** The draft: pick characters for your team. The board waits on the battle screen. */
-export function DraftScreen({ game, seat, opponent, onSelect }: Props) {
+export function DraftScreen({ game, seat, opponent, showHidden = false, onSelect }: Props) {
   const { state, dispatch } = game
-  const myPick = state.draftTurn === seat
+  const myPick = canPick(state, seat)
   const them = state.players[opponent].name
   const done = draftDone(state, seat)
   const together = state.screenSync === 'together'
+  const team = zoneId(seat, 'team')
 
   const switchMode = (mode: DraftMode) => {
     if (mode === state.mode) return
@@ -63,7 +70,7 @@ export function DraftScreen({ game, seat, opponent, onSelect }: Props) {
               </button>
             ))}
           </div>
-          <p className="draft-help">{DRAFT_MODE_INFO[state.mode].description}</p>
+          <p className="draft-help">{draftDescription(state)}</p>
         </div>
 
         <DraftStatus state={state} seat={seat} opponent={opponent} />
@@ -73,11 +80,11 @@ export function DraftScreen({ game, seat, opponent, onSelect }: Props) {
             <Zone
               id="pool"
               state={state}
-              label="Draft pool"
+              label={zoneName(state, 'pool')}
               size="md"
-              empty="The pool is empty"
+              empty={`The ${zoneWord(state, 'pool')} is empty`}
               onSelect={onSelect}
-              onQuickAction={(cardId) => dispatch({ type: 'move', cardId, to: zoneId(seat, 'team') })}
+              onQuickAction={(cardId) => dispatch({ type: 'move', cardId, to: team })}
               mouseHint="Right-click a card to draft it"
               className="zone-pool"
             />
@@ -87,31 +94,45 @@ export function DraftScreen({ game, seat, opponent, onSelect }: Props) {
               disabled={!myPick || state.zones.pool.length === 0}
               onClick={() => dispatch({ type: 'randomPick', seat })}
             >
-              Random pick to my team
+              Random pick to my {zoneWord(state, 'team')}
             </button>
           </>
         )}
 
-        {state.mode === 'drawKeep' && <DrawKeep game={game} seat={seat} opponent={opponent} onSelect={onSelect} />}
+        {state.mode === 'drawKeep' && (
+          <DrawKeep game={game} seat={seat} opponent={opponent} showHidden={showHidden} onSelect={onSelect} />
+        )}
 
         {state.mode === 'ownDecks' && <OwnDeckDraw game={game} seat={seat} opponent={opponent} />}
+
+        {showHidden && <HiddenZones state={state} seat={seat} opponent={opponent} onSelect={onSelect} />}
       </main>
 
       <aside className="draft-side">
         <Zone
-          id={zoneId(seat, 'team')}
+          id={team}
           state={state}
-          label="My team"
-          note={`${draftedCount(state, seat)} of ${state.boardLimit}`}
+          label={`My ${zoneName(state, team)}`}
+          note={`${draftedCount(state, seat)} of ${draftSize(state)}`}
           size="sm"
           empty="Characters you draft land here"
           onSelect={onSelect}
           onQuickAction={undraft}
-          mouseHint={`Right-click to put back in the ${reserveName(state.mode)}`}
+          mouseHint={`Right-click to put back in the ${reserveWord(state)}`}
         />
         <p className="draft-help">
-          {them} has drafted {draftedCount(state, opponent)} of {state.boardLimit}
+          {them} has drafted {draftedCount(state, opponent)} of {draftSize(state)}
         </p>
+        {showHidden && (
+          <Zone
+            id={zoneId(opponent, 'team')}
+            state={state}
+            label={`${them}'s ${zoneName(state, zoneId(opponent, 'team'))}`}
+            size="sm"
+            empty="None yet"
+            onSelect={onSelect}
+          />
+        )}
 
         <section className="screen-settings">
           <button
@@ -150,22 +171,40 @@ export function DraftScreen({ game, seat, opponent, onSelect }: Props) {
 /** Whose pick it is, or how far along each player is when there are no turns. */
 function DraftStatus({ state, seat, opponent }: Omit<Props, 'game' | 'onSelect'> & { state: GameState }) {
   const them = state.players[opponent].name
+  // Only "Take turns" has a pick order, so only there does switching it off change anything. It still
+  // matters once your team is ready: you can go on picking.
+  const ruleOff = state.mode === 'sharedPool' && !state.rules.turnOrder && (
+    <p className="rule-off">Turn order is off: either player can pick whenever they like.</p>
+  )
   if (draftDone(state, seat)) {
     const waiting = state.screenSync === 'together' && !draftDone(state, opponent)
+    const ready = `Your ${zoneWord(state, 'team')} is ready.`
     return (
-      <p className="draft-turn is-done">
-        {waiting ? `Your team is ready. Waiting for ${them} to finish drafting.` : 'Your team is ready.'}
-      </p>
+      <>
+        <p className="draft-turn is-done">
+          {waiting ? `${ready} Waiting for ${them} to finish drafting.` : ready}
+        </p>
+        {ruleOff}
+      </>
     )
   }
-  if (!hasTurns(state.mode)) return null
-  const myPick = state.draftTurn === seat
+  if (!hasTurns(state)) return ruleOff || null
+  const myPick = canPick(state, seat)
   return (
     <p className={`draft-turn${myPick ? ' is-mine' : ''}`}>{myPick ? 'Your pick' : `Waiting for ${them} to pick`}</p>
   )
 }
 
-function DrawKeep({ game, seat, opponent, onSelect }: Props) {
+/** The draft method's description, which for "Take turns" without the turn order rule mustn't say players take turns. */
+function draftDescription(state: GameState): string {
+  if (state.mode === 'sharedPool' && !state.rules.turnOrder) {
+    return `Every character is in one shared ${zoneWord(state, 'pool')}. Either player picks any card whenever they like.`
+  }
+  return DRAFT_MODE_INFO[state.mode].description
+}
+
+// The other player's choices, when shown, come right after this, from HiddenZones.
+function DrawKeep({ game, seat, opponent, showHidden, onSelect }: Props) {
   const { state, dispatch } = game
   const myChoices = state.zones[zoneId(seat, 'offer')]
   const theirChoices = state.zones[zoneId(opponent, 'offer')]
@@ -174,7 +213,7 @@ function DrawKeep({ game, seat, opponent, onSelect }: Props) {
   return (
     <>
       <p className="deck-count">
-        My pool: {poolSize} left (hidden) · {state.players[opponent].name} has {theirPool}
+        My {reserveWord(state)}: {poolSize} left{showHidden ? '' : ' (hidden)'} · {state.players[opponent].name} has {theirPool}
       </p>
       <div className="draft-buttons">
         {OFFER_SIZES.map((count) => (
@@ -192,18 +231,63 @@ function DrawKeep({ game, seat, opponent, onSelect }: Props) {
       <Zone
         id={zoneId(seat, 'offer')}
         state={state}
-        label="My choices: keep one"
+        label={`My ${zoneName(state, zoneId(seat, 'offer'))}: keep one`}
         size="md"
-        empty="Draw to see your choices"
+        empty={`Draw to see your ${zoneWord(state, 'offer')}`}
         onSelect={onSelect}
         onQuickAction={(cardId) => dispatch({ type: 'move', cardId, to: zoneId(seat, 'team') })}
         mouseHint="Right-click a card to keep it"
         className="zone-pool"
       />
-      {theirChoices.length > 0 && (
+      {theirChoices.length > 0 && !showHidden && (
         <p className="deck-count">
           {state.players[opponent].name} is choosing from {theirChoices.length}
         </p>
+      )}
+    </>
+  )
+}
+
+interface HiddenZonesProps {
+  state: GameState
+  seat: Seat
+  opponent: Seat
+  /** Small cards throughout, for the battle screen's side panel. */
+  compact?: boolean
+  onSelect: (cardId: string) => void
+}
+
+/**
+ * Practice's Show hidden cards: the other player's choices, and both decks, which are otherwise
+ * only counted. Being secret zones, they can be looked at but not dragged out of or into.
+ */
+export function HiddenZones({ state, seat, opponent, compact = false, onSelect }: HiddenZonesProps) {
+  const them = state.players[opponent].name
+  return (
+    <>
+      {state.zones[zoneId(opponent, 'offer')].length > 0 && (
+        <Zone
+          id={zoneId(opponent, 'offer')}
+          state={state}
+          label={`${them}'s ${zoneName(state, zoneId(opponent, 'offer'))}`}
+          size={compact ? 'sm' : 'md'}
+          empty=""
+          onSelect={onSelect}
+          className={compact ? '' : 'zone-pool'}
+        />
+      )}
+      {state.mode !== 'sharedPool' && (
+        <>
+          <Zone id={zoneId(seat, 'deck')} state={state} label={`My ${zoneName(state, zoneId(seat, 'deck'))}`} size="sm" empty="Empty" onSelect={onSelect} />
+          <Zone
+            id={zoneId(opponent, 'deck')}
+            state={state}
+            label={`${them}'s ${zoneName(state, zoneId(opponent, 'deck'))}`}
+            size="sm"
+            empty="Empty"
+            onSelect={onSelect}
+          />
+        </>
       )}
     </>
   )
@@ -217,7 +301,7 @@ export function OwnDeckDraw({ game, seat, opponent, compact = false }: Omit<Prop
   return (
     <>
       <p className="deck-count">
-        My deck: {mine} cards left · {state.players[opponent].name} has {theirs}
+        My {reserveWord(state)}: {mine} cards left · {state.players[opponent].name} has {theirs}
       </p>
       <div className="draft-buttons">
         <button type="button" className="btn btn-primary" disabled={mine === 0} onClick={() => dispatch({ type: 'draw', seat, count: 1 })}>

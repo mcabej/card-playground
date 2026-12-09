@@ -12,7 +12,9 @@ export function usePath(): string {
   return path
 }
 
-export function navigate(path: string) {
-  window.history.pushState(null, '', path)
+/** Goes to `path`. `replace` swaps out the current history entry, so Back skips it. */
+export function navigate(path: string, replace = false) {
+  if (replace) window.history.replaceState(null, '', path)
+  else window.history.pushState(null, '', path)
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
