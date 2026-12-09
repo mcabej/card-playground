@@ -1,6 +1,6 @@
 # Card Playground
 
-A shared online card table for prototyping our card game, designed for iPad. Draft your team, move cards on the battle board, and track HP and energy by hand. The table has a few optional rules you can toggle as you play.
+A shared online card table for prototyping and playtesting card games, designed for iPad. Draft your team, move cards on the battle board, and track HP and energy by hand. The table has a few optional rules you can toggle as you play.
 
 [Play online](https://joe-card-game.mcabej.workers.dev)
 
