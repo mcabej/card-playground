@@ -75,7 +75,12 @@ export function AdminBalanceTab({ access, sessions, visible, onOpenSession }: {
                     {stats.characters.map((row) => (
                       <tr key={row.name}>
                         <th scope="row">{row.name}</th><td>{row.games}</td><td>{row.wins}</td><td>{row.losses}</td><td>{row.draws}</td>
-                        <td>{row.winRate.toFixed(1)}%</td><td>{row.defeated}</td><td>{row.playRate.toFixed(1)}%</td>
+                        <td>
+                          <span className="admin-rate">
+                            <span className="admin-meter" aria-hidden="true"><span style={{ width: `${row.winRate}%` }} /></span>
+                            {row.winRate.toFixed(1)}%
+                          </span>
+                        </td><td>{row.defeated}</td><td>{row.playRate.toFixed(1)}%</td>
                       </tr>
                     ))}
                   </tbody>
