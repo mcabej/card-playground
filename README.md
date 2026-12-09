@@ -13,7 +13,7 @@ A shared online card table for prototyping and playtesting card games, designed 
 ## Save your work
 
 - Open **Cards → Card sets** to save or export your characters. Saved sets live in the current browser.
-- Open **Game → Save or load table** to keep card positions and settings. Room scenarios expire with the room. In practice mode, you can download scenarios as files and load them in a room or in practice.
+- Open **Game → Save to Playtest Hub** to keep the table: card positions and settings, under a name. To play a saved table again, open it in the Playtest Hub. No passcode is needed: notes, the log and results reach the Hub by themselves.
 
 ## Playtest Hub (`/admin`)
 
@@ -21,7 +21,7 @@ Shared rooms and practice games automatically archive playtest notes, the full g
 
 Select **Playtest Hub** on the start page and enter `ADMIN_PASSCODE`. When it is unset, use `AI_PASSCODE`. Set an optional separate admin passcode in `.dev.vars` for local development or with `npx wrangler secret put ADMIN_PASSCODE` on Cloudflare.
 
-On any archived scenario, select **Launch room** to start a new shared room from that setup, or **Open in practice** to play both sides yourself. In Practice, choose **Game → Save to Playtest Hub** to add the scenarios saved in the browser to the session. This needs the admin passcode.
+On any archived scenario, select **Launch room** to start a new shared room from that setup, or **Open in practice** to play both sides yourself. In a room or in Practice, choose **Game → Save to Playtest Hub** to add a named snapshot of the table to the session.
 
 ## Run locally
 

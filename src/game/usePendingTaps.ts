@@ -14,7 +14,6 @@ import {
   type TapTarget,
   type Taps,
 } from './pendingTaps.ts'
-import type { SavedScenarios } from './savedScenarios.ts'
 import type { AiChat, GameApi } from './useLocalGame.ts'
 
 /** What the board's dispatch and Undo ask of the waiting taps. */
@@ -38,30 +37,6 @@ export function aiAfterTaps(ai: AiChat | null, control: TapControl): AiChat | nu
     ask: (id, text, passcode) => {
       control.beforeAction()
       return ai.ask(id, text, passcode)
-    },
-  }
-}
-
-/**
- * Saved scenarios, sending waiting taps before a save (so the saved table has them) and before a
- * load (so they don't land on the loaded table). A file load is a numbered move: Undo is about it next.
- */
-export function scenariosAfterTaps(scenarios: SavedScenarios, control: TapControl): SavedScenarios {
-  return {
-    ...scenarios,
-    save: (name) => {
-      control.beforeAction()
-      return scenarios.save(name)
-    },
-    load: (id, name) => {
-      control.beforeAction()
-      return scenarios.load(id, name)
-    },
-    loadFile: (scenario) => {
-      control.beforeAction()
-      const id = scenarios.loadFile(scenario)
-      control.afterAction(id)
-      return id
     },
   }
 }

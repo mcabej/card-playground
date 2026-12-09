@@ -110,6 +110,8 @@ export function isPracticeKey(value: unknown): value is string {
 
 export const MAX_PRACTICE_ARCHIVE_LENGTH = 6 * 1024 * 1024
 export const MAX_PRACTICE_ARCHIVE_LOGS = 5000
+/** The table being saved, plus every table an older version kept in the browser. */
+export const MAX_PRACTICE_ARCHIVE_SCENARIOS = MAX_SAVED_SCENARIOS + 1
 export const EMPTY_PRACTICE_ARCHIVE = 'Nothing to save yet. Make a move, write a note, record a result, or include a saved scenario first.'
 export const PRACTICE_ARCHIVE_TOO_LARGE = `This practice session is too large to save. The upload limit is ${MAX_PRACTICE_ARCHIVE_LENGTH / (1024 * 1024)} MiB.`
 
@@ -156,8 +158,8 @@ export function parsePracticeArchivePayload(value: unknown): PracticeArchivePars
 
   let scenarios: PracticeArchivePayload['scenarios']
   if (value.scenarios !== undefined) {
-    if (!Array.isArray(value.scenarios) || value.scenarios.length > MAX_SAVED_SCENARIOS) {
-      return fail(`Expected a list of up to ${MAX_SAVED_SCENARIOS} saved practice scenarios.`)
+    if (!Array.isArray(value.scenarios) || value.scenarios.length > MAX_PRACTICE_ARCHIVE_SCENARIOS) {
+      return fail(`Expected a list of up to ${MAX_PRACTICE_ARCHIVE_SCENARIOS} saved practice scenarios.`)
     }
     scenarios = []
     const savedIds = new Set<string>()

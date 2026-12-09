@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   archiveLogEntry, EMPTY_PRACTICE_ARCHIVE, extractConfigSnapshot, formatNotesMarkdown, formatSessionMarkdown,
-  MAX_PRACTICE_ARCHIVE_LOGS, parsePracticeArchivePayload, summarizeConfig, type ArchivedNote, type PracticeArchivePayload, type SessionDetail,
+  MAX_PRACTICE_ARCHIVE_LOGS, MAX_PRACTICE_ARCHIVE_SCENARIOS, parsePracticeArchivePayload, summarizeConfig, type ArchivedNote, type PracticeArchivePayload, type SessionDetail,
 } from './archive.ts'
 import { applyAction, createGame, LOG_LINE_MAX, MAX_RESULTS, PLAYER_NAME_MAX, type CharacterDef } from './game.ts'
-import { MAX_SAVED_SCENARIOS } from './savedScenarios.ts'
 import { scenarioFromState } from './scenario.ts'
 
 const character: CharacterDef = {
@@ -158,8 +157,8 @@ describe('practice archive payload', () => {
     expect(parsePracticeArchivePayload({ ...payload, results: Array(MAX_RESULTS + 1) })).toMatchObject({
       ok: false, error: expect.stringContaining(String(MAX_RESULTS)),
     })
-    expect(parsePracticeArchivePayload({ ...payload, scenarios: Array(MAX_SAVED_SCENARIOS + 1) })).toMatchObject({
-      ok: false, error: expect.stringContaining(String(MAX_SAVED_SCENARIOS)),
+    expect(parsePracticeArchivePayload({ ...payload, scenarios: Array(MAX_PRACTICE_ARCHIVE_SCENARIOS + 1) })).toMatchObject({
+      ok: false, error: expect.stringContaining(String(MAX_PRACTICE_ARCHIVE_SCENARIOS)),
     })
   })
 })

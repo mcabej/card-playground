@@ -81,6 +81,8 @@ export async function syncPracticeSession(key: string, revision: number, session
       headers: { 'Content-Type': 'application/json' },
       body,
       keepalive: keepalive && new Blob([body]).size <= KEEPALIVE_LIMIT,
+      // A stalled upload counts as failed, so it never holds back the next one (or a save) for long.
+      signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
     })
     if (response.status === 403 || response.status === 400 || response.status === 413) return 'refused'
     if (!response.ok) return 'failed'
@@ -90,6 +92,8 @@ export async function syncPracticeSession(key: string, revision: number, session
     return 'failed'
   }
 }
+
+const SYNC_TIMEOUT_MS = 20_000
 
 /** Browsers cap all keepalive bodies in flight at 64 KiB; this leaves room for another. */
 const KEEPALIVE_LIMIT = 48 * 1024
