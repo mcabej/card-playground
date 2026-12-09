@@ -106,7 +106,7 @@ function AdminGate({ busy, error, onUnlock }: {
         {busy && <p className="admin-muted" role="status">Checking access to the archive…</p>}
         {error && <p className="admin-error" role="alert">{error}</p>}
         <p className="home-note">Use <code>ADMIN_PASSCODE</code>. If it’s unset, use <code>AI_PASSCODE</code>.</p>
-        <button type="button" className="btn btn-ghost" onClick={() => navigate('/')}>Back to start</button>
+        <button type="button" className="btn btn-ghost" onClick={() => navigate('/')}><span aria-hidden="true">←</span> Card Playground</button>
       </div>
     </main>
   )
@@ -167,13 +167,21 @@ function AdminHub({ credentials, sessionId, onLock }: {
   return (
     <main className="admin-page" ref={page}>
       <div className="admin-shell">
+        <div className="admin-topbar">
+          <button type="button" className="btn btn-ghost" onClick={() => navigate('/')}>
+            <span aria-hidden="true">←</span> Card Playground
+          </button>
+          <button type="button" className="btn btn-ghost" title="Forget the passcode on this device"
+            onClick={() => onLock(credentials)}>Sign out</button>
+        </div>
         <header className="admin-header">
-          <h1>Playtest Hub</h1>
-          <div className="admin-actions">
-            <button type="button" className="btn" disabled={overview.pending} onClick={reload}>Refresh</button>
-            <button type="button" className="btn btn-ghost" onClick={() => navigate('/')}>Start page</button>
-            <button type="button" className="btn btn-ghost" onClick={() => onLock(credentials)}>Lock</button>
+          <div className="admin-title">
+            <h1>Playtest Hub</h1>
+            <p className="admin-muted">Notes, results and saved scenarios from every playtest.</p>
           </div>
+          <button type="button" className="btn" disabled={overview.pending} onClick={reload}>
+            {overview.pending ? 'Refreshing…' : 'Refresh'}
+          </button>
         </header>
         <dl className="admin-metrics admin-overview-metrics">
           <Metric label="Sessions" value={counts.sessions}>
@@ -186,7 +194,7 @@ function AdminHub({ credentials, sessionId, onLock }: {
         </dl>
         <LoadMessage pending={overview.pending} error={overview.error} />
         <nav aria-label="Playtest Hub">
-          <ViewPicker label="Archive views" value={sessionId === null ? tab : 'sessions'} options={TABS} onChange={showList} />
+          <ViewPicker label="Archive views" variant="tabs" value={sessionId === null ? tab : 'sessions'} options={TABS} onChange={showList} />
         </nav>
         {tab === 'notes' && <AdminNotesTab access={access} sessions={sessions} visible={sessionId === null} onOpenSession={openSession} />}
         {tab === 'balance' && <AdminBalanceTab access={access} sessions={sessions} visible={sessionId === null} onOpenSession={openSession} />}

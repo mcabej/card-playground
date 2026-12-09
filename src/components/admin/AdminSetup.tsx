@@ -73,7 +73,7 @@ export function AdminSetup({ config }: { config: SessionConfigSnapshot }) {
       <section className="admin-stack" aria-label="Character roster">
         <h3>Character roster <span className="admin-muted">({config.characters.length})</span></h3>
         {config.characters.length ? (
-          <div className="admin-setup-grid">
+          <div className="admin-roster">
             {config.characters.map((character) => (
               <article className="admin-card" key={character.id}>
                 <h4>{character.name}</h4>
@@ -82,7 +82,7 @@ export function AdminSetup({ config }: { config: SessionConfigSnapshot }) {
                 {character.abilities.length > 0 && <ul className="admin-abilities">
                   {character.abilities.map((ability, index) => (
                     <li key={index}>
-                      <div className="admin-inline"><strong>{ability.name}</strong><span className="admin-energy">{ability.cost} energy</span></div>
+                      <div className="admin-inline"><strong>{ability.name}</strong><span className="admin-badge admin-energy">{ability.cost} energy</span></div>
                       <p className="admin-prewrap">{ability.text}</p>
                     </li>
                   ))}

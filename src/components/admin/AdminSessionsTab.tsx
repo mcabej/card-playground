@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { SessionSummary } from '../../../shared/archive.ts'
 import { filterSessions, sourceLabel } from '../../game/adminHelpers.ts'
-import { Badges, Empty, SearchField, StatusBadge, Timestamp, ViewPicker } from './AdminUi.tsx'
+import { Badges, Empty, OpenSessionButton, SearchField, StatusBadge, Timestamp, ViewPicker } from './AdminUi.tsx'
 
 type Status = 'all' | SessionSummary['status']
 const STATUSES: readonly { value: Status; label: string }[] = [
@@ -20,7 +20,7 @@ export function AdminSessionsTab({ sessions, visible, onOpenSession }: {
     <section className="admin-stack" aria-label="Sessions" hidden={!visible}>
       <div className="admin-filters">
         <SearchField value={q} placeholder="Room, player or badge" onChange={setQuery} />
-        <div className="admin-field">
+        <div className="admin-field admin-field-fit">
           <span aria-hidden="true">Status</span>
           <ViewPicker label="Session status" value={status} options={STATUSES} onChange={setStatus} />
         </div>
@@ -28,7 +28,7 @@ export function AdminSessionsTab({ sessions, visible, onOpenSession }: {
       {filtered.length ? (
         <div className="admin-list">
           {filtered.map((session) => (
-            <article className="admin-card" key={session.id}>
+            <article className="admin-card admin-session-card" key={session.id}>
               <div className="admin-card-heading">
                 <div>
                   <div className="admin-inline">
@@ -37,7 +37,7 @@ export function AdminSessionsTab({ sessions, visible, onOpenSession }: {
                   </div>
                   <p>{session.players.p1} vs {session.players.p2}</p>
                 </div>
-                <button type="button" className="btn" onClick={() => onOpenSession(session.id)}>Open session</button>
+                <OpenSessionButton id={session.id} onOpen={onOpenSession} />
               </div>
               <div className="admin-inline admin-muted">
                 <span>Created <Timestamp at={session.createdAt} /></span>

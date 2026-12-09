@@ -7,7 +7,7 @@ import { downloadTextFile, matchesSearch, sourceLabel } from '../../game/adminHe
 import { stagePracticeScenario } from '../../game/pendingScenario.ts'
 import { navigate } from '../../game/router.ts'
 import { useAdminResource, type AdminDataAccess } from '../../game/useAdminResource.ts'
-import { Badges, DeleteControl, Empty, LoadMessage, SearchField, SessionSelect, SourceBadge, Timestamp } from './AdminUi.tsx'
+import { Badges, DeleteControl, Empty, LoadMessage, OpenSessionButton, SearchField, SessionSelect, SourceBadge, Timestamp } from './AdminUi.tsx'
 
 export function AdminScenariosTab({ access, sessions, visible, onOpenSession, onArchiveChange }: {
   access: AdminDataAccess
@@ -124,22 +124,26 @@ function ScenarioRow({ access, item, onOpenSession, onDeleted }: {
           </div>
         </div>
         <div className="admin-actions">
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run('launch')}>
-            {action === 'launch' ? 'Starting…' : 'Launch room'}
-          </button>
           <button type="button" className="btn" disabled={busy} onClick={() => void run('practice')}>
             {action === 'practice' ? 'Opening…' : 'Open in practice'}
           </button>
-          <button type="button" className="btn" aria-expanded={expanded} aria-controls={detailsId}
-            disabled={busy} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide details' : 'Inspect'}</button>
-          <button type="button" className="btn" disabled={busy} onClick={() => void run('download')}>
-            {action === 'download' ? 'Preparing…' : 'Download JSON'}
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run('launch')}>
+            {action === 'launch' ? 'Starting…' : 'Launch room'}
           </button>
-          {onOpenSession && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onOpenSession(item.sessionId)}>Open session</button>}
+        </div>
+      </div>
+      <div className="admin-card-footer">
+        <p className="admin-muted">Saved{item.byName ? ` by ${item.byName}` : ''} · <Timestamp at={item.savedAt} /></p>
+        <div className="admin-actions admin-secondary-actions">
+          <button type="button" className="btn btn-ghost" aria-expanded={expanded} aria-controls={detailsId}
+            disabled={busy} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide details' : 'Inspect'}</button>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void run('download')}>
+            {action === 'download' ? 'Preparing…' : 'Download .json'}
+          </button>
+          {onOpenSession && <OpenSessionButton id={item.sessionId} onOpen={onOpenSession} disabled={busy} />}
           <DeleteControl label="Delete" busy={action === 'delete'} disabled={busy} onDelete={() => void run('delete')} />
         </div>
       </div>
-      <p className="admin-muted">Saved{item.byName ? ` by ${item.byName}` : ''} · <Timestamp at={item.savedAt} /></p>
       {actionError && <p className="admin-error" role="alert">{actionError}</p>}
       <div id={detailsId} className="admin-inspection admin-stack" hidden={!expanded}>
         {expanded && <LoadMessage pending={inspection.pending} error={inspection.error} />}

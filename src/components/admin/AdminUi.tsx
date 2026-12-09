@@ -32,6 +32,14 @@ export function Metric({ label, value, children }: { label: string; value: numbe
   return <div className="admin-metric"><dt>{label}</dt><dd>{value}</dd>{children && <dd className="admin-metric-note">{children}</dd>}</div>
 }
 
+export function OpenSessionButton({ id, onOpen, disabled }: { id: string; onOpen: (id: string) => void; disabled?: boolean }) {
+  return (
+    <button type="button" className="btn btn-ghost admin-open" disabled={disabled} onClick={() => onOpen(id)}>
+      Open session <span aria-hidden="true">→</span>
+    </button>
+  )
+}
+
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="admin-empty">{children}</p>
 }
@@ -42,14 +50,16 @@ export function LoadMessage({ pending, error }: { pending: boolean; error: strin
     : pending && <p className="admin-loading" role="status">Loading archive…</p>
 }
 
-export function ViewPicker<T extends string>({ label, value, options, onChange }: {
+export function ViewPicker<T extends string>({ label, value, options, onChange, variant = 'segmented' }: {
   label: string
   value: T
   options: readonly { value: T; label: string }[]
   onChange: (value: T) => void
+  /** Tabs switch between whole views. The segmented style is for small filters. */
+  variant?: 'tabs' | 'segmented'
 }) {
   return (
-    <div className="segmented admin-segmented" role="group" aria-label={label}>
+    <div className={variant === 'tabs' ? 'admin-tabs' : 'segmented admin-segmented'} role="group" aria-label={label}>
       {options.map((option) => (
         <button type="button" key={option.value} className={value === option.value ? 'is-active' : undefined}
           aria-pressed={value === option.value} onClick={() => onChange(option.value)}>{option.label}</button>

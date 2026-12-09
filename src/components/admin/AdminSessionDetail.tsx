@@ -57,11 +57,11 @@ export function AdminSessionDetail({ id, access, onBack, onDeleted, onArchiveCha
 
   return (
     <section className="admin-stack" aria-label="Session detail">
-      <div><button className="btn btn-ghost" type="button" onClick={onBack}>← Back</button></div>
+      <div><button className="btn btn-ghost admin-back" type="button" onClick={onBack}><span aria-hidden="true">←</span> Back</button></div>
       <LoadMessage pending={pending} error={error} />
       {session && (
         <>
-          <header className="admin-card">
+          <header className="admin-card admin-session-header">
             <div className="admin-card-heading">
               <div>
                 <div className="admin-inline"><h2>{sourceLabel(session)}</h2><StatusBadge status={session.status} /></div>
@@ -81,7 +81,7 @@ export function AdminSessionDetail({ id, access, onBack, onDeleted, onArchiveCha
             <Badges values={session.configBadges} />
             {deleteError && <p className="admin-error" role="alert">{deleteError}</p>}
           </header>
-          <ViewPicker label="Session views" value={view} options={views} onChange={setView} />
+          <ViewPicker label="Session views" variant="tabs" value={view} options={views} onChange={setView} />
           {view === 'setup' && <AdminSetup config={session.config} />}
           {view === 'notes' && <SessionNotes notes={session.notes} />}
           {view === 'log' && <SessionLog logs={session.logs} />}
@@ -151,7 +151,7 @@ function SessionLog({ logs }: { logs: readonly ArchivedLogEntry[] }) {
       {entries.length ? (
         <ol className="admin-log">
           {entries.map((entry) => (
-            <li key={entry.logId}>
+            <li key={entry.logId} className={entry.note ? 'is-note' : undefined}>
               <div className="admin-inline admin-muted">
                 <strong>{entry.author}</strong>
                 <Timestamp at={entry.at} />
