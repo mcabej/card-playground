@@ -17,23 +17,14 @@ interface Props {
 export function MarkerControls({ card, markerTypes, canChange, taps, onManage }: Props) {
   const target = (type: MarkerType) => ({ kind: 'marker' as const, cardId: card.id, markerId: type.id })
   const valueOf = (type: MarkerType) => taps.valueOf(target(type))
+  const hasMarkers = markerTypes.length > 0
 
-  if (markerTypes.length === 0) {
-    if (!canChange) return null
-    return (
-      <section className="sheet-section">
-        <h3>Markers</h3>
-        <button type="button" className="btn markers-manage" onClick={onManage}>
-          Add a marker type…
-        </button>
-      </section>
-    )
-  }
+  if (!hasMarkers && !canChange) return null
 
   return (
     <section className="sheet-section">
       <h3>Markers</h3>
-      <ul className="marker-controls">
+      {hasMarkers && <ul className="marker-controls">
         {markerTypes.map((type) => {
           const value = valueOf(type)
           return (
@@ -84,10 +75,10 @@ export function MarkerControls({ card, markerTypes, canChange, taps, onManage }:
             </li>
           )
         })}
-      </ul>
+      </ul>}
       {canChange && (
-        <button type="button" className="btn btn-ghost markers-manage" onClick={onManage}>
-          Edit marker types…
+        <button type="button" className={hasMarkers ? 'btn btn-ghost markers-manage' : 'btn markers-manage'} onClick={onManage}>
+          {hasMarkers ? 'Edit marker types…' : 'Add a marker type…'}
         </button>
       )}
     </section>

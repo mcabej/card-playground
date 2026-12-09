@@ -68,7 +68,7 @@ export function RandomControl({ state, seat, dispatch }: Props) {
   const [dice, setDice] = useState(readDice)
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
-  const arrow = useRef<HTMLButtonElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   // When the quick button last rolled, on a clock that only counts up, for the double-tap guard.
   const lastRoll = useRef<number | null>(null)
@@ -78,12 +78,12 @@ export function RandomControl({ state, seat, dispatch }: Props) {
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false)
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false)
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       setOpen(false)
-      arrow.current?.focus()
+      trigger.current?.focus()
     }
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKey)
@@ -103,9 +103,9 @@ export function RandomControl({ state, seat, dispatch }: Props) {
     saveDice(choice)
   }
   // Every action here closes the panel, so the result banner has the table to itself. Focus goes
-  // back to the arrow first, so it isn't lost when the button tapped disappears.
+  // back to the trigger first, so it isn't lost when the button tapped disappears.
   const act = (action: Action) => {
-    arrow.current?.focus()
+    trigger.current?.focus()
     setOpen(false)
     dispatch(action)
   }
@@ -146,16 +146,16 @@ export function RandomControl({ state, seat, dispatch }: Props) {
             <circle cx="9" cy="9" r="1.4" fill="currentColor" />
             <circle cx="12" cy="12" r="1.4" fill="currentColor" />
           </svg>
-          {diceName(dice)}
+          <span className="topbar-label">Roll</span> {diceName(dice)}
         </button>
         <button
-          ref={arrow}
+          ref={trigger}
           type="button"
           className="btn random-more"
-          aria-label="Dice, coin and random pick"
-          title="Dice, coin and random pick"
+          title="More dice, coin flip and random pick"
+          aria-label="More random tools"
           aria-expanded={open}
-          aria-controls={panelId}
+          aria-controls={open ? panelId : undefined}
           onClick={() => setOpen((open) => !open)}
         >
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">

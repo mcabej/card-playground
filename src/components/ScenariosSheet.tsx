@@ -27,6 +27,7 @@ type Confirm = { kind: 'load' | 'delete'; id: string; name: string } | { kind: '
  * can be up to 4 bytes in UTF-8, so this never refuses a file the parser would take.
  */
 const MAX_FILE_BYTES = MAX_SCENARIO_FILE_LENGTH * 4
+export const SAVE_LOAD_TITLE = 'Save or load table'
 
 /** Save the whole table under a name and bring it back later, for both players. */
 export function ScenariosSheet({ scenarios, outcomeOf, state, seat, onClose }: Props) {
@@ -196,16 +197,16 @@ export function ScenariosSheet({ scenarios, outcomeOf, state, seat, onClose }: P
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet scenarios-sheet" role="dialog" aria-label="Scenarios" onClick={(event) => event.stopPropagation()}>
+      <div className="sheet scenarios-sheet" role="dialog" aria-label={SAVE_LOAD_TITLE} onClick={(event) => event.stopPropagation()}>
         <header className="sheet-header">
-          <h2 className="sheet-name">Scenarios</h2>
+          <h2 className="sheet-name">{SAVE_LOAD_TITLE}</h2>
           <button type="button" className="btn btn-ghost" autoFocus onClick={onClose}>
             Close
           </button>
         </header>
         <div className="sheet-body">
           <p>
-            A scenario is the whole table saved under a name: the cards, where they are, the markers, trackers and turn.{' '}
+            A saved table keeps the cards, positions, settings, markers, trackers and turn.{' '}
             {inRoom ? 'Both players see the same list.' : 'They are kept in this browser.'}
           </p>
           {(busy || pending?.waiting.kind === 'action') && (
